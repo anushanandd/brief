@@ -8,11 +8,11 @@ export type PeriodRecap = { window: ChartWindow, start: string, end: string,
  */
 partial: boolean, 
 /**
- * Purchases less reimbursements.
+ * Purchases, fees and taxes, less what repaid them.
  */
 spending: number, income: number, 
 /**
- * Income less spending, fees, and taxes.
+ * Income and repayments beyond what they repaid, less spending.
  */
 net: number, 
 /**

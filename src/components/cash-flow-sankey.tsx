@@ -19,13 +19,13 @@ type PositionedFlow = Flow & { y: number; height: number; center: number }
 
 /**
  * The chart's two sides as Rust grouped them: each lists its largest groups and one "Other",
- * so the chart stays a few rows tall, then fees and taxes, then the gap or what was left.
+ * so the chart stays a few rows tall, then the gap or what was left.
  */
 export function cashFlowSankeyModel(values: CashFlowSankeyValues) {
   const sources: Flow[] = values.sources
     .filter(({ value }) => value > 0)
     .map((flow) => ({ ...flow, tone: 'positive' as const }))
-  const uses: Flow[] = [...values.purchases, ...(values.charges ? [values.charges] : [])]
+  const uses: Flow[] = values.purchases
     .filter(({ value }) => value > 0)
     .map((flow) => ({ ...flow, tone: 'negative' as const }))
   // Rust found what came in, what went out, and the gap or remainder between them.

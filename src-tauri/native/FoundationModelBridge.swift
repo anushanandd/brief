@@ -207,7 +207,7 @@ private func ledgerTools(_ host: LedgerHost) -> [any Tool] {
       host: host),
     LedgerTool<DateRange>(
       name: "cashFlow",
-      description: "Totals income, spending, fees, taxes, and net cash flow for a date range.",
+      description: "Totals income, spending (fees and taxes included), and net cash flow for a date range.",
       host: host),
     LedgerTool<TransactionSearch>(
       name: "searchTransactions",

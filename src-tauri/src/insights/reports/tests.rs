@@ -15,7 +15,7 @@ fn classification(kind: &str) -> Value {
         kind => kind,
     };
     json!({
-        "kind": kind, "mark": mark, "spending": kind == "expense",
+        "kind": kind, "mark": mark, "spending": matches!(kind, "expense" | "fee" | "tax"),
         "credit": kind == "reimbursement", "zelle": false,
     })
 }
@@ -193,12 +193,12 @@ fn fees_net_their_refunds_and_cash_flow_reconciles_with_its_sankey() {
             transaction(
                 "fee",
                 -10.0,
-                json!({ "merchant": "Bank fee", "classification": classification("fee") }),
+                json!({ "merchant": "Bank fee", "category": "Fees", "classification": classification("fee") }),
             ),
             transaction(
                 "reversed-fee",
                 4.0,
-                json!({ "merchant": "Bank fee reversal", "classification": {
+                json!({ "merchant": "Bank fee reversal", "category": "Fees", "classification": {
                     "kind": "fee", "mark": "refund", "spending": false, "credit": false, "zelle": false,
                 } }),
             ),
@@ -220,7 +220,8 @@ fn fees_net_their_refunds_and_cash_flow_reconciles_with_its_sankey() {
     let cash = read(&view, request(Chart::CashFlow, None));
     assert_eq!(cash.report.unwrap().summary.total, Some(104.0));
     let flow = cash.flow.unwrap();
-    // A fee refund reduces fees, and a repayment with no spending to offset counts as income.
+    // A fee is spending and its refund reduces it, and a repayment with no spending to offset
+    // counts as income.
     assert_eq!((flow.inflow, flow.outflow), (130.0, 26.0));
     assert_eq!((flow.retained, flow.gap), (104.0, 0.0));
     assert_eq!(
@@ -230,11 +231,12 @@ fn fees_net_their_refunds_and_cash_flow_reconciles_with_its_sankey() {
             .collect::<Vec<_>>(),
         [("Payroll", 100.0), ("Refunds and repayments", 30.0)]
     );
-    assert_eq!(flow.purchases[0].label, "Dining");
-    let charges = flow.charges.unwrap();
     assert_eq!(
-        (charges.label.as_str(), charges.value),
-        ("Fees and taxes", 6.0)
+        flow.purchases
+            .iter()
+            .map(|item| (item.label.as_str(), item.value))
+            .collect::<Vec<_>>(),
+        [("Dining", 20.0), ("Fees", 6.0)]
     );
 }
 
@@ -275,7 +277,6 @@ fn a_refund_nets_out_of_the_category_it_repaid() {
         (flow.inflow, flow.outflow, flow.retained),
         (500.0, 80.0, 420.0)
     );
-    assert!(flow.charges.is_none());
 }
 
 #[test]
@@ -959,11 +960,7 @@ fn every_breakdown_sums_to_its_total_to_the_cent() {
                         "{context}: inflow"
                     );
                     assert_eq!(
-                        items(&flow.purchases)
-                            + flow
-                                .charges
-                                .as_ref()
-                                .map_or(0, |charges| items(std::slice::from_ref(charges))),
+                        items(&flow.purchases),
                         cents(flow.outflow),
                         "{context}: outflow"
                     );

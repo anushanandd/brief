@@ -12,11 +12,10 @@ use chrono::{Datelike, Duration, NaiveDate};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::calendar;
+use super::{calendar, recap};
 use super::{Insights, View};
 use crate::finance_contract::Transaction;
 use crate::numeric::{from_minor, minor_units};
-use crate::transaction_policy::Kind;
 
 const MAX_ROWS: usize = 25;
 /// What a forecast tool answers when the saved data is too old to say what's ahead.
@@ -280,73 +279,36 @@ impl<'a> Ledger<'a> {
 
     fn spending_by_category(&self, arguments: &Value) -> Result<Value, String> {
         let (start, end) = self.range(arguments)?;
-        let mut categories = BTreeMap::<String, (i64, usize)>::new();
-        for (_, transaction) in self.made_in(start, end) {
-            match transaction.kind() {
-                Some(Kind::Expense) if transaction.amount < 0.0 => {}
-                Some(Kind::Reimbursement) if transaction.amount > 0.0 => {}
-                _ => continue,
-            }
-            for (category, amount) in transaction.parts() {
-                let entry = categories.entry(category.to_owned()).or_default();
-                entry.0 -= minor_units(amount);
-                entry.1 += 1;
-            }
-        }
-        let mut rows = categories.into_iter().collect::<Vec<_>>();
-        rows.sort_by_key(|(_, (amount, _))| std::cmp::Reverse(*amount));
-        let total = rows.iter().map(|(_, (amount, _))| amount).sum::<i64>();
+        let totals = recap::totals(self.made_in(start, end).map(|(_, transaction)| transaction));
+        let mut rows = totals.categories.iter().collect::<Vec<_>>();
+        rows.sort_by_key(|(_, amount)| std::cmp::Reverse(**amount));
         Ok(json!({
             "start": calendar::iso(start),
             "end": calendar::iso(end),
-            "totalSpending": from_minor(total.max(0)),
-            "categories": rows.into_iter().map(|(category, (amount, count))| json!({
+            "totalSpending": from_minor(totals.spending()),
+            "categories": rows.into_iter().map(|(category, amount)| json!({
                 "category": category,
-                "spending": from_minor(amount),
-                "transactions": count,
+                "spending": from_minor(*amount),
+                "transactions": totals.counts.get(category).copied().unwrap_or_default(),
             })).collect::<Vec<_>>(),
         }))
     }
 
     fn cash_flow(&self, arguments: &Value) -> Result<Value, String> {
         let (start, end) = self.range(arguments)?;
-        let (mut income, mut spending, mut reimbursements, mut fees, mut taxes) = (0, 0, 0, 0, 0);
+        let made = || self.made_in(start, end).map(|(_, transaction)| transaction);
+        let totals = recap::totals(made());
         // Spending someone else paid for is still yours, but no cash left your accounts.
-        let mut covered = 0;
-        for (_, transaction) in self.made_in(start, end) {
-            let amount = minor_units(transaction.amount);
-            let paid_by_someone_else = transaction.paid_by_someone_else();
-            match transaction.kind() {
-                Some(Kind::Income | Kind::Dividend | Kind::Interest) if amount > 0 => {
-                    income += amount
-                }
-                Some(Kind::Expense) => {
-                    spending -= amount;
-                    if paid_by_someone_else {
-                        covered -= amount;
-                    }
-                }
-                Some(Kind::Reimbursement) if amount > 0 => {
-                    reimbursements += amount;
-                    if paid_by_someone_else {
-                        covered -= amount;
-                    }
-                }
-                Some(Kind::Fee) => fees -= amount,
-                Some(Kind::Tax) => taxes -= amount,
-                _ => {}
-            }
-        }
-        let personal = (spending - reimbursements).max(0);
-        let cash_spent = (personal - covered.max(0)).max(0);
+        let covered =
+            recap::totals(made().filter(|transaction| transaction.paid_by_someone_else()));
+        let personal = totals.spending();
+        let cash_spent = (personal - covered.spending()).max(0);
         Ok(json!({
             "start": calendar::iso(start),
             "end": calendar::iso(end),
-            "income": from_minor(income),
+            "income": from_minor(totals.income),
             "spendingAfterReimbursements": from_minor(personal),
-            "fees": from_minor(fees),
-            "taxes": from_minor(taxes),
-            "netCashFlow": from_minor(income - cash_spent - fees - taxes),
+            "netCashFlow": from_minor(totals.income + totals.refunded() - cash_spent),
         }))
     }
 
@@ -629,6 +591,7 @@ impl<'a> Ledger<'a> {
 mod tests {
     use super::*;
     use crate::insights::calendar::NamedZone;
+    use crate::transaction_policy::Kind;
 
     /// The synthetic seed as read, with a name given to Checking, and its insights on request.
     fn view(insights: bool) -> View {

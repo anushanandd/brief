@@ -6,12 +6,11 @@ use chrono::{Datelike, Duration, NaiveDate};
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::calendar;
 use super::forecast::{EventState, ExpectedEvent};
+use super::{calendar, recap};
 use crate::finance_contract::Account;
 use crate::finance_contract::Transaction;
 use crate::numeric::{from_minor, minor_units};
-use crate::transaction_policy::Kind;
 
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -60,28 +59,22 @@ pub struct Plan {
     pub runway_months: Option<f64>,
 }
 
-/// Expense and reimbursement amounts per category in each calendar month, in cents, each
-/// purchase in the month it was made, pending or posted.
-fn monthly_spending(transactions: &[Transaction]) -> BTreeMap<NaiveDate, BTreeMap<String, i64>> {
-    let mut months = BTreeMap::<NaiveDate, BTreeMap<String, i64>>::new();
+/// Each calendar month's net spending, as Home's recap counts it, each purchase in the month
+/// it was made, pending or posted.
+fn monthly_spending(transactions: &[Transaction]) -> BTreeMap<NaiveDate, recap::Totals> {
+    let mut months = BTreeMap::<NaiveDate, Vec<&Transaction>>::new();
     for transaction in transactions {
-        let Some(date) = calendar::Basis::Made.day(transaction) else {
-            continue;
-        };
-        match transaction.kind() {
-            Some(Kind::Expense) if transaction.amount < 0.0 => {}
-            // Reimbursements reduce the spending they repay, never below zero in total.
-            Some(Kind::Reimbursement) if transaction.amount > 0.0 => {}
-            _ => continue,
-        }
-        let month = months
-            .entry(calendar::add_months_first(date, 0))
-            .or_default();
-        for (category, amount) in transaction.parts() {
-            *month.entry(category.to_owned()).or_default() -= minor_units(amount);
+        if let Some(date) = calendar::Basis::Made.day(transaction) {
+            months
+                .entry(calendar::add_months_first(date, 0))
+                .or_default()
+                .push(transaction);
         }
     }
     months
+        .into_iter()
+        .map(|(month, rows)| (month, recap::totals(rows.into_iter())))
+        .collect()
 }
 
 pub fn plan(
@@ -95,7 +88,8 @@ pub fn plan(
     let days_in_month = month_end.day() as i64;
     let days_elapsed = today.day() as i64;
     let months = monthly_spending(transactions);
-    let current = months.get(&month_start).cloned().unwrap_or_default();
+    let none = recap::Totals::default();
+    let current = months.get(&month_start).unwrap_or(&none);
     let complete = (1..=3)
         .map(|offset| calendar::add_months_first(month_start, -offset))
         .collect::<Vec<_>>();
@@ -109,11 +103,12 @@ pub fn plan(
         }
         complete
             .iter()
-            .filter_map(|month| months.get(month)?.get(category))
+            .filter_map(|month| months.get(month)?.categories.get(category))
             .sum::<i64>()
             / history_months
     };
     let mut categories = current
+        .categories
         .iter()
         .map(|(category, spent)| {
             let spent = (*spent).max(0);
@@ -131,7 +126,7 @@ pub fn plan(
             .total_cmp(&left.spent)
             .then_with(|| left.category.cmp(&right.category))
     });
-    let spent = current.values().sum::<i64>().max(0);
+    let spent = current.spending();
 
     let cash_accounts = accounts
         .iter()
@@ -175,7 +170,7 @@ pub fn plan(
         complete
             .iter()
             .filter_map(|month| months.get(month))
-            .map(|month| month.values().sum::<i64>().max(0))
+            .map(recap::Totals::spending)
             .sum::<i64>()
             / history_months
     });

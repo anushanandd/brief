@@ -248,13 +248,9 @@ pub struct CashFlow {
     /// Income by the Income report's groups (payroll, payment apps, interest, a payer), and
     /// refunds that came to more than what they repaid in the window.
     pub sources: Vec<FlowItem>,
-    /// Spending by category, net of the refunds and reimbursements that repaid it, as Spending
+    /// Spending by category, fees and taxes included, net of what repaid it, as Home's recap
     /// counts it.
     pub purchases: Vec<FlowItem>,
-    /// Fees and taxes together, net of their refunds; none when they came to nothing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub charges: Option<FlowItem>,
     pub inflow: f64,
     pub outflow: f64,
     /// More went out than came in.
@@ -701,9 +697,10 @@ fn window(
 const FLOW_GROUPS: usize = 5;
 
 /// Where the money in `entries` came from and went. Income is grouped as the Income report
-/// groups it. Refunds and reimbursements reduce the category they repay, as Spending counts
-/// them; fee and tax refunds reduce fees and taxes; a group refunded below zero counts as money
-/// in. Values are in whole cents, so the surplus or shortfall equals the report's total.
+/// groups it. Purchases, fees and taxes are spending by category, and what repays them reduces
+/// the category, as Home's recap counts them (`recap::nets_spending`); a group refunded below
+/// zero counts as money in. Values are in whole cents, so the surplus or shortfall equals the
+/// report's total.
 fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
     let ids = entries
         .iter()
@@ -712,7 +709,6 @@ fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
     let mut income = Vec::<(String, FlowTransaction)>::new();
     // Money out is positive: a purchase adds to its category, and a refund takes away.
     let mut spending = Vec::<(String, FlowTransaction)>::new();
-    let mut charges = Vec::<(String, FlowTransaction)>::new();
     for transaction in &view.snapshot.transactions {
         let Some(classification) = transaction.classification.as_ref() else {
             continue;
@@ -729,8 +725,29 @@ fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
                 .unwrap_or(fallback)
                 .to_owned()
         };
-        match classification.kind {
-            Kind::Income | Kind::Dividend | Kind::Interest => income.push((
+        if super::recap::nets_spending(transaction) {
+            for (index, (category, part)) in transaction.parts().into_iter().enumerate() {
+                spending.push((
+                    Some(category.trim())
+                        .filter(|category| !category.is_empty())
+                        .unwrap_or("Other")
+                        .to_owned(),
+                    FlowTransaction {
+                        id: if index == 0 {
+                            format!("purchase-transaction:{}", transaction.id)
+                        } else {
+                            format!("purchase-transaction:{}:{index}", transaction.id)
+                        },
+                        label: named("Purchase"),
+                        value: from_minor(-minor_units(part)),
+                        date,
+                    },
+                ));
+            }
+            continue;
+        }
+        if let Kind::Income | Kind::Dividend | Kind::Interest = classification.kind {
+            income.push((
                 income_group(transaction, &classification.mark, classification.zelle),
                 FlowTransaction {
                     id: format!("source-transaction:{}", transaction.id),
@@ -744,37 +761,7 @@ fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
                     value: from_minor(minor_units(transaction.amount)),
                     date,
                 },
-            )),
-            Kind::Expense | Kind::Reimbursement => {
-                for (index, (category, part)) in transaction.parts().into_iter().enumerate() {
-                    spending.push((
-                        Some(category.trim())
-                            .filter(|category| !category.is_empty())
-                            .unwrap_or("Other")
-                            .to_owned(),
-                        FlowTransaction {
-                            id: if index == 0 {
-                                format!("purchase-transaction:{}", transaction.id)
-                            } else {
-                                format!("purchase-transaction:{}:{index}", transaction.id)
-                            },
-                            label: named("Purchase"),
-                            value: from_minor(-minor_units(part)),
-                            date,
-                        },
-                    ));
-                }
-            }
-            Kind::Fee | Kind::Tax => charges.push((
-                "Fees and taxes".to_owned(),
-                FlowTransaction {
-                    id: format!("charge-transaction:{}", transaction.id),
-                    label: named("Charge"),
-                    value: from_minor(-minor_units(transaction.amount)),
-                    date,
-                },
-            )),
-            _ => {}
+            ));
         }
     }
     // What refunds left below nothing came in: each such group, its transactions turned to
@@ -802,18 +789,16 @@ fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
             .collect::<Vec<_>>()
     };
     let purchases = out(flow_items(spending, "purchase"));
-    let charges = out(flow_items(charges, "charges")).pop();
     income.extend(refunded);
     let sources = folded(flow_items(income, "source"), "source", "Other income");
     let purchases = folded(purchases, "purchase", "Other categories");
     let cents =
         |items: &[FlowItem]| -> i64 { items.iter().map(|item| minor_units(item.value)).sum() };
     let inflow = cents(&sources);
-    let outflow = cents(&purchases) + charges.as_ref().map_or(0, |item| minor_units(item.value));
+    let outflow = cents(&purchases);
     CashFlow {
         sources,
         purchases,
-        charges,
         inflow: from_minor(inflow),
         outflow: from_minor(outflow),
         gap: from_minor((outflow - inflow).max(0)),
