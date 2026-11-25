@@ -115,11 +115,15 @@ function ActivityLedgerPage({ data }: { data: FinanceSnapshot }) {
     setOpenId(openFromSearch(search.open))
   }
   const openerRef = useRef<HTMLElement | null>(null)
-  const shown = Object.keys(flipped).length
-    ? ledger.sorted.map((activity) =>
-        activity.id in flipped ? { ...activity, other: flipped[activity.id] } : activity,
-      )
-    : ledger.sorted
+  const shown = useMemo(
+    () =>
+      Object.keys(flipped).length
+        ? ledger.sorted.map((activity) =>
+            activity.id in flipped ? { ...activity, other: flipped[activity.id] } : activity,
+          )
+        : ledger.sorted,
+    [flipped, ledger.sorted],
+  )
   const selection = useActivitySelection(data, shown)
   const { checked, selected, toggleChecked, toggleAllChecked, clearChecked, editSelection } =
     selection

@@ -71,7 +71,11 @@ export function useActivityFilters(data: FinanceSnapshot) {
     [data, reportEntries, search.analysis, search.review, externalLogosEnabled, valuesHidden],
   )
   const today = localDateKey(Date.now() / 1000)
-  const ledger = activityLedger({ data, rows, search, draft, sort, today })
+  // Derived once per input, so a row focus re-renders without rebuilding the list.
+  const ledger = useMemo(
+    () => activityLedger({ data, rows, search, draft, sort, today }),
+    [data, rows, search, draft, sort, today],
+  )
 
   // Opening moves focus to the first filter, so the arrows and Enter continue there.
   const toggleFilters = useCallback(() => {

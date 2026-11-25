@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { COMMAND_HINT_DELAY_MS } from '../components/command-key-hints'
+import { transaction } from '../data/fixtures/records'
 import { FinanceProvider } from '../hooks/finance-provider'
 import { LiveMarketProvider } from '../hooks/live-market-provider'
 import { ActionProvider } from '../lib/action-system'
@@ -27,10 +28,19 @@ vi.mock('@number-flow/react', () => ({
 // Rust's totals by how many rows were asked about; any other set reads what Rust wrote for the
 // preview. Selections the seed has no totals for answer from here.
 const cannedTotals = vi.hoisted(() => new Map<number, ActivityTotals | Error>())
+// Synthetic rows added to the seed's, for journeys over a long ledger.
+const extraRows = vi.hoisted(() => ({ count: 0 }))
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>()
   return {
     ...actual,
+    getFinanceSnapshot: async () => {
+      const view = await actual.getFinanceSnapshot()
+      const extra = Array.from({ length: extraRows.count }, (_, index) =>
+        transaction({ id: `synthetic-${index}`, date: '2026-08-01', amount: -5 }),
+      )
+      return { ...view, transactions: [...view.transactions, ...extra] }
+    },
     getActivityTotals: async (ids: readonly string[]) => {
       const canned = cannedTotals.get(ids.length)
       if (canned instanceof Error) throw canned
@@ -81,6 +91,7 @@ beforeAll(() => {
 const mounted = new Set<() => Promise<void>>()
 afterEach(async () => {
   vi.useRealTimers()
+  extraRows.count = 0
   for (const unmount of mounted) await unmount()
   document.body.replaceChildren()
 })
@@ -169,6 +180,42 @@ it.each([
   await press('Escape')
   expect(document.querySelector('dialog[open]')).toBeNull()
   expect(document.activeElement).toBe(row)
+  await unmount()
+})
+
+it('/activities: focusing another row keeps the drawn rows bounded', async () => {
+  extraRows.count = 600
+  const { rows, unmount } = await mount('/activities', 'Activity entries')
+  for (let page = 0; page < 9; page += 1) {
+    await act(async () => document.querySelector<HTMLElement>('.activity-load-more')?.click())
+    await settle()
+  }
+  const [first, second] = rows()
+  if (!first || !second) throw new Error('The ledger draws rows')
+  await act(async () => first.focus())
+  await settle()
+  const drawn = rows().length
+
+  // Rows drawn for a moment and taken away again count too, so every row added is recorded.
+  let added = 0
+  const observer = new MutationObserver((records) => {
+    for (const record of records)
+      for (const node of record.addedNodes)
+        if (node instanceof HTMLElement)
+          added +=
+            Number(node.matches('[data-keyboard-row]')) +
+            node.querySelectorAll('[data-keyboard-row]').length
+  })
+  observer.observe(document.body, { childList: true, subtree: true })
+  await act(async () => second.focus())
+  await settle()
+  observer.disconnect()
+
+  expect(document.activeElement).toBe(second)
+  expect(document.querySelectorAll('[data-activity-page]')).toHaveLength(10)
+  expect(drawn).toBeLessThanOrEqual(3 * 60)
+  expect(rows()).toHaveLength(drawn)
+  expect(added).toBe(0)
   await unmount()
 })
 
