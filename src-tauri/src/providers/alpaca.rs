@@ -729,6 +729,24 @@ pub(super) fn quote_midpoint(value: &Value) -> Option<f64> {
     (bid.is_finite() && ask.is_finite() && bid > 0.0 && ask > 0.0).then_some((bid + ask) / 2.0)
 }
 
+/// Whether a trade sets the last sale price, by the conditions Alpaca's own bars leave out of a
+/// close. Extended-hours (`T`) and odd-lot (`I`) trades count: they are most of what IEX prints
+/// outside the session. `B` is an average-price trade only on tapes A and B.
+pub(super) fn updates_last(trade: &Value) -> bool {
+    const SKIPPED: [&str; 15] = [
+        "C", "G", "H", "M", "N", "P", "Q", "R", "U", "V", "W", "Z", "4", "7", "9",
+    ];
+    let tape = trade["z"].as_str();
+    !trade["c"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|condition| {
+            SKIPPED.contains(&condition) || (condition == "B" && matches!(tape, Some("A" | "B")))
+        })
+}
+
 pub(super) fn weekly_reference_window(now: DateTime<Utc>) -> (String, String, String) {
     let target = session::new_york_date(now) - Duration::days(7);
     (
@@ -786,8 +804,9 @@ pub(super) fn parse_market_snapshots(
                 .and_then(quote_midpoint)
                 .map(|price| (price, time("/latestQuote/t")));
             let trade = snapshot
-                .pointer("/latestTrade/p")
-                .and_then(Value::as_f64)
+                .get("latestTrade")
+                .filter(|trade| updates_last(trade))
+                .and_then(|trade| trade["p"].as_f64())
                 .map(|price| (price, time("/latestTrade/t")));
             let bar = |name: &str| {
                 snapshot

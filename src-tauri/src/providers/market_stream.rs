@@ -1,5 +1,5 @@
 //! App-owned transports. Consumers select data; they never replace subscriptions.
-use super::alpaca::quote_midpoint;
+use super::alpaca::{quote_midpoint, updates_last};
 use super::*;
 use chrono::FixedOffset;
 use std::sync::Arc;
@@ -81,10 +81,11 @@ fn listed<'a>(item: &'a Value, requested: &[String]) -> Option<&'a str> {
         .filter(|symbol| requested.iter().any(|value| value == symbol))
 }
 
-/// A trade's price, or an overnight quote's midpoint unless the quote is crossed.
+/// A trade's price when it sets the last sale, or an overnight quote's midpoint unless the
+/// quote is crossed.
 fn stream_price(item: &Value, feed: &str) -> Option<f64> {
     if feed != "overnight" {
-        item["p"].as_f64()
+        item["p"].as_f64().filter(|_| updates_last(item))
     } else if item["bp"].as_f64() > item["ap"].as_f64() {
         None
     } else {
@@ -993,6 +994,31 @@ mod tests {
 
         state.forget("TEST");
         assert!(state.quotes.is_empty() && state.bars.is_empty());
+    }
+
+    #[test]
+    fn trades_that_do_not_set_the_last_sale_are_skipped() {
+        let trade = |conditions: &[&str], tape: &str| {
+            json!({"T": "t", "S": "TEST", "p": 90.0, "c": conditions, "z": tape,
+                "t": "2026-09-18T14:00:02Z"})
+        };
+        assert_eq!(stream_price(&trade(&["@", "W"], "C"), "sip"), None);
+        assert_eq!(
+            stream_price(&trade(&["@", "T", "I"], "C"), "sip"),
+            Some(90.0)
+        );
+        assert_eq!(stream_price(&trade(&["B"], "A"), "sip"), None);
+        assert_eq!(stream_price(&trade(&["B"], "C"), "sip"), Some(90.0));
+        // A snapshot's latest trade that doesn't set the last sale gives way to the minute bar.
+        let snapshots = super::super::alpaca::parse_market_snapshots(
+            &json!({ "TEST": {
+                "latestTrade": trade(&["@", "W"], "C"),
+                "minuteBar": { "c": 100.0, "t": "2026-09-18T14:00:00Z" }
+            }}),
+            "iex",
+        );
+        assert_eq!(snapshots["TEST"].price, 100.0);
+        assert_eq!(snapshots["TEST"].as_of, "2026-09-18T14:00:00Z");
     }
 
     #[test]
