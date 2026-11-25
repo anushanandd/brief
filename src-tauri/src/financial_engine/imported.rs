@@ -18,8 +18,9 @@ pub(crate) fn reconciles(account: &Account) -> bool {
 
 pub(super) struct Imported {
     pub(super) plaid_transactions: Vec<PlaidTransaction>,
-    /// The earliest imported day per Plaid account, where its balance history now begins.
-    pub(super) history_starts: BTreeMap<String, NaiveDate>,
+    /// Each statement's first and last posted day, per Plaid cash or card account, which its
+    /// balance history may extend back through (`chained_start`).
+    pub(super) statement_spans: BTreeMap<String, Vec<(NaiveDate, NaiveDate)>>,
     pub(super) transactions: Vec<Transaction>,
     pub(super) trades: Vec<Trade>,
     /// Per Plaid cash or card account whose statements reach Plaid's days.
@@ -314,7 +315,7 @@ pub(super) fn project_imported(
 ) -> Imported {
     let mut imported = Imported {
         plaid_transactions: Vec::new(),
-        history_starts: BTreeMap::new(),
+        statement_spans: BTreeMap::new(),
         transactions: Vec::new(),
         trades: Vec::new(),
         reconciliation: Vec::new(),
@@ -438,7 +439,19 @@ pub(super) fn project_imported(
                 extra: checked.extra,
             });
         }
-        if plaid_cash.is_some() {
+        if let Some(raw) = plaid_cash {
+            imported.statement_spans.insert(
+                raw.to_owned(),
+                rows.iter()
+                    .filter_map(|rows| {
+                        let days = rows
+                            .iter()
+                            .filter(|row| !row.pending)
+                            .map(|row| row.posted_on);
+                        Some((days.clone().min()?, days.max()?))
+                    })
+                    .collect(),
+            );
             // A bank types an ATM withdrawal outright, even when its descriptor names only the
             // store whose machine it was.
             imported.cash_withdrawals.extend(
@@ -461,11 +474,6 @@ pub(super) fn project_imported(
         for planned in plan.rows {
             match plaid_cash {
                 Some(raw) => {
-                    let start = imported
-                        .history_starts
-                        .entry(raw.to_owned())
-                        .or_insert(planned.row.posted_on);
-                    *start = (*start).min(planned.row.posted_on);
                     imported.plaid_transactions.push(plaid_record(
                         planned.id,
                         raw,

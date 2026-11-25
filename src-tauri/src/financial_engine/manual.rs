@@ -7,7 +7,7 @@ use chrono::{Duration, NaiveDate};
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::{decimal_f64, money, scaled};
+use super::{decimal_f64, money, scaled, MAX_HISTORY_DAYS};
 use crate::finance_contract::{
     Account, MarketProjection, Performance, PerformancePoint, Point, Snapshot, StatementPosition,
     Trade, Transaction,
@@ -25,9 +25,6 @@ pub struct ClosedAccount {
     pub r#type: String,
     pub closed_on: String,
 }
-
-/// Daily history is bounded; a manual account entered further back starts here.
-const MAX_HISTORY_DAYS: i64 = 366 * 15;
 
 /// Applies closed and manual accounts to a snapshot as it is read, returning the accounts
 /// that were closed. Net worth and the combined row are summed again from what remains.

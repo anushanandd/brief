@@ -120,11 +120,35 @@ pub(super) fn with_flow_points(
     filled.into_iter().collect()
 }
 
+/// The longest gap between one statement's last day and the next one's first that still
+/// counts as unbroken history.
+const STATEMENT_GAP_DAYS: i64 = 45;
+
+/// The first day of the statements that run unbroken back from `start`: a statement joins when
+/// it ends within `STATEMENT_GAP_DAYS` of the earliest day joined so far. Earlier statements
+/// leave out flows nobody reported, so the balance line doesn't reach them.
+// shortcut: an account with no activity for more than 45 days reads as a gap and stops history
+// there; upgrade when a statement's own period dates are read.
+fn chained_start(start: NaiveDate, spans: &[(NaiveDate, NaiveDate)]) -> NaiveDate {
+    let mut start = start;
+    loop {
+        let earlier = spans
+            .iter()
+            .filter(|(_, through)| *through + Duration::days(STATEMENT_GAP_DAYS) >= start)
+            .map(|(from, _)| *from)
+            .fold(start, NaiveDate::min);
+        if earlier == start {
+            return start;
+        }
+        start = earlier;
+    }
+}
+
 pub(super) fn reconstructed_plaid_histories(
     accounts: &[PlaidAccount],
     transactions: &[PlaidTransaction],
     history_starts: &BTreeMap<String, String>,
-    imported_starts: &BTreeMap<String, NaiveDate>,
+    statement_spans: &BTreeMap<String, Vec<(NaiveDate, NaiveDate)>>,
     today: NaiveDate,
 ) -> BTreeMap<String, Vec<(String, Decimal)>> {
     let earliest_allowed = today - Duration::days(729);
@@ -141,17 +165,21 @@ pub(super) fn reconstructed_plaid_histories(
                 .or_else(|| {
                     transactions
                         .iter()
-                        .filter(|transaction| transaction.account_id == account.account_id)
+                        .filter(|transaction| {
+                            transaction.account_id == account.account_id
+                                && !transaction.transaction_id.starts_with("statement:")
+                        })
                         .filter_map(plaid_posted_date)
                         .filter_map(|date| NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok())
                         .min()
                 })
                 .unwrap_or(today)
                 .clamp(earliest_allowed, today);
-            // Imported statements extend history past Plaid's window.
-            let start = imported_starts
+            // Imported statements extend history past Plaid's window while they run unbroken.
+            let start = statement_spans
                 .get(&account.account_id)
-                .map_or(start, |imported| start.min(*imported));
+                .map_or(start, |spans| chained_start(start, spans))
+                .max(today - Duration::days(MAX_HISTORY_DAYS));
             let mut effects = BTreeMap::new();
             for transaction in transactions.iter().filter(|transaction| {
                 transaction.account_id == account.account_id && !transaction.pending

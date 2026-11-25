@@ -634,6 +634,38 @@ fn statements_fill_plaid_history_before_its_first_transaction() {
 }
 
 #[test]
+fn balance_history_stops_at_a_gap_in_statements() {
+    let mut input = sync();
+    input.statements = vec![
+        statement_file(
+            "plaid:cash",
+            "Date,Description,Amount\n08/30/2026,CAFE,-10.00\n08/01/2026,MARKET,-20.00\n",
+        ),
+        // Seven months before the next statement begins, with nothing in between.
+        statement_file(
+            "plaid:cash",
+            "Date,Description,Amount\n01/20/2026,BOOKS,-30.00\n01/05/2026,DEPOSIT,40.00\n",
+        ),
+    ];
+    let value = project_json(&input, &BTreeMap::new(), projection_time()).unwrap();
+    let history = value["accountBalanceHistory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|history| history["accountId"] == "plaid:cash")
+        .unwrap();
+    assert_eq!(history["points"][0]["date"], "2026-08-01");
+    // The unchained rows stay in the ledger.
+    let dates = value["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["date"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(dates.contains(&"2026-01-05") && dates.contains(&"2026-01-20"));
+}
+
+#[test]
 fn investment_statements_add_trades_and_hide_rows_for_missing_accounts() {
     let mut input = sync();
     input.statements = vec![

@@ -60,7 +60,9 @@ const SPENDING_COLORS: [&str; 6] = [
     "#477d75", "#4f78a8", "#b58a3f", "#7d6da5", "#a45f79", "#79924b",
 ];
 pub(crate) use imported::{provider_activity, reconciles};
-pub(crate) const CALCULATION_VERSION: u32 = 45;
+pub(crate) const CALCULATION_VERSION: u32 = 46;
+/// Daily history is bounded; anything that starts further back starts here.
+const MAX_HISTORY_DAYS: i64 = 366 * 15;
 
 pub fn project(
     sync: &ProviderSync,
@@ -99,7 +101,7 @@ pub fn project(
 
     let Imported {
         plaid_transactions: imported_plaid,
-        history_starts: imported_starts,
+        statement_spans,
         transactions: imported_transactions,
         trades: imported_trades,
         reconciliation: statement_reconciliation,
@@ -126,7 +128,7 @@ pub fn project(
         &parsed.plaid_accounts,
         &plaid_transactions,
         &sync.plaid.transaction_history_start,
-        &imported_starts,
+        &statement_spans,
         today,
     );
     let account_names = parsed
