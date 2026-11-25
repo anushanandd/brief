@@ -74,7 +74,7 @@ it('shows a compact provider failure without exposing raw provider payloads', ()
         providers: [
           {
             provider: 'Plaid',
-            endpoint: '/accounts/balance/get',
+            endpoint: '/accounts/get',
             kind: 'provider',
             httpStatus: 429,
             errorCode: 'INSTITUTION_RATE_LIMIT',
@@ -90,7 +90,7 @@ it('shows a compact provider failure without exposing raw provider payloads', ()
 
   expect(html).toContain('Plaid · INSTITUTION_RATE_LIMIT')
   expect(html).toContain('retry after')
-  expect(html).not.toContain('/accounts/balance/get')
+  expect(html).not.toContain('/accounts/get')
 })
 
 it('shows what each provider used and how long each stage took', () => {
