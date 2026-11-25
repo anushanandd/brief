@@ -5,6 +5,18 @@ export function shortcutInput(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest(inputSelector))
 }
 
+const fieldCommandKeys = new Set(['z', 'a', 'c', 'v', 'x', 'backspace'])
+
+/**
+ * Keys a focused text field keeps for itself: typing, arrows (which move the insertion point
+ * with any modifier), and Command's undo, select all, copy, paste, cut, and delete.
+ */
+export function fieldKeeps(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>) {
+  if (!event.metaKey && !event.ctrlKey && !event.altKey) return true
+  if (event.key.startsWith('Arrow')) return true
+  return event.metaKey && fieldCommandKeys.has(event.key.toLowerCase())
+}
+
 export function shortcutOverlayOpen() {
   return Array.from(
     document.querySelectorAll(

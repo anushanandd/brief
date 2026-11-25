@@ -39,7 +39,8 @@ export function menuAccelerator(binding: ActionBinding | undefined) {
   const modifiers = parts.slice(0, -1)
   const arrow = key.startsWith('Arrow')
   if (!modifiers.includes('Meta') || (arrow && !modifiers.includes('Control'))) return null
-  if (staticMenuBindings.has(chord)) return null
+  // Edit ▸ Undo owns ⌘Z, so a field's own undo works; the page runs the app's outside fields.
+  if (staticMenuBindings.has(chord) || chord === 'Meta+z') return null
   const named =
     acceleratorKeys[key] ?? (arrow ? key : /^[a-z0-9]$/i.test(key) ? key.toUpperCase() : undefined)
   if (!named) return null

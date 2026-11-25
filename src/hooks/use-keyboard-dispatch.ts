@@ -6,7 +6,7 @@ import {
   resolveBinding,
   type AppAction,
 } from '../lib/action-system'
-import { openModal, shortcutInput, shortcutOverlayOpen } from '../lib/keyboard'
+import { fieldKeeps, openModal, shortcutInput, shortcutOverlayOpen } from '../lib/keyboard'
 import { contextualListActions } from '../lib/keyboard-regions'
 
 /** Controls that act on Enter themselves, so a list's "open" leaves the key to them. */
@@ -113,9 +113,7 @@ export function useKeyboardDispatch(
       const available = actionsFor(actions, focusRegion, event)
       const isEditing = shortcutInput(event.target)
       const token = normalizeActionToken(event)
-      const modified = event.metaKey || event.ctrlKey || event.altKey
-      // Command arrows move the insertion point in a text field, so they stay with the field.
-      if (isEditing && (!modified || event.key.startsWith('Arrow'))) return
+      if (isEditing && fieldKeeps(event)) return
 
       if (event.key === 'Escape' && (keyGuideOpen || keySequence.length)) {
         event.preventDefault()

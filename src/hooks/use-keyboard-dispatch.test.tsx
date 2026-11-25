@@ -203,3 +203,12 @@ it('leaves Space and Return on a control inside the dialog to the control', asyn
   press(document.body, ' ')
   expect(ran).toEqual(['viewer.close'])
 })
+
+it('leaves ⌘Z to a text field, and undoes the last edit anywhere else', async () => {
+  const field = document.body.appendChild(document.createElement('textarea'))
+  await mount()
+  expect(press(field, 'z', { metaKey: true }).defaultPrevented).toBe(false)
+  expect(ran).toEqual([])
+  press(document.body, 'z', { metaKey: true })
+  expect(ran).toEqual(['edits.undo'])
+})

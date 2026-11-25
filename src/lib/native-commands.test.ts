@@ -36,6 +36,7 @@ it('gives menu key equivalents only to Command shortcuts that never edit text', 
   expect(menuAccelerator({ sequence: ['g', 'h'], label: 'g h' })).toBeNull()
   // The static menu already owns these.
   expect(menuAccelerator({ sequence: ['Meta+h'], label: '⌘H' })).toBeNull()
+  expect(menuAccelerator({ sequence: ['Meta+z'], label: '⌘Z' })).toBeNull()
 })
 
 it('lists app and page commands once, by section, leaving focus-bound ones to the palette', () => {
