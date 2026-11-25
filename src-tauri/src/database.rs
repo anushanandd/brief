@@ -43,7 +43,7 @@ const COLLECTIONS: [&str; 11] = [
     "brokeragePerformance",
     "possibleDuplicateAccounts",
 ];
-pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 26;
+pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 27;
 const DATABASE_APPLICATION_ID: u32 = 0x4252_4946; // BRIF
 
 pub struct Database {

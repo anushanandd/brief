@@ -106,10 +106,6 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
                    warnings_json TEXT NOT NULL CHECK (json_valid(warnings_json)), error_code TEXT,
                    details_json TEXT NOT NULL CHECK (json_valid(details_json))
                  ) STRICT;
-                 CREATE TABLE workspace (
-                   id INTEGER PRIMARY KEY CHECK (id = 1),
-                   value_json TEXT NOT NULL CHECK (json_valid(value_json))
-                 ) STRICT;
                  CREATE INDEX sync_runs_finished_at ON sync_runs(finished_at DESC);
                  CREATE TABLE finance_settings (
                    id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -155,13 +151,7 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
 
     if version < 3 {
         connection
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS workspace (
-                   id INTEGER PRIMARY KEY CHECK (id = 1),
-                   value_json TEXT NOT NULL CHECK (json_valid(value_json))
-                 ) STRICT;
-                 DROP INDEX IF EXISTS account_links_snaptrade_unique;",
-            )
+            .execute_batch("DROP INDEX IF EXISTS account_links_snaptrade_unique;")
             .map_err(db_error)?;
     }
     if version < 4 {
@@ -357,6 +347,10 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
             )
             .map_err(db_error)?;
     }
+    // Version 27 drops the workspace table versions 3 to 26 created, which nothing read or wrote.
+    connection
+        .execute_batch("DROP TABLE IF EXISTS workspace;")
+        .map_err(db_error)?;
     Ok(())
 }
 

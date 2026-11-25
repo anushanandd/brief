@@ -10,6 +10,12 @@ pub(crate) fn database_at(path: &Path, version: u32, state: &FinanceState) {
     drop(database);
     let connection = Connection::open(path).unwrap();
     let run = |sql: &str| connection.execute_batch(sql).unwrap();
+    if version < 27 {
+        run("CREATE TABLE IF NOT EXISTS workspace (
+               id INTEGER PRIMARY KEY CHECK (id = 1),
+               value_json TEXT NOT NULL CHECK (json_valid(value_json))
+             ) STRICT;");
+    }
     if (22..26).contains(&version) {
         run(
             "CREATE TABLE research_log (id TEXT PRIMARY KEY, query TEXT NOT NULL) STRICT;
@@ -72,7 +78,7 @@ pub(crate) fn user_version(path: &Path) -> u32 {
 
 #[test]
 fn intermediate_versions_migrate_to_the_current_schema_and_a_second_open_writes_nothing() {
-    for version in [4, 10, 15, 20, 21, 23, 25] {
+    for version in [4, 10, 15, 20, 21, 23, 25, 26] {
         let path =
             std::env::temp_dir().join(format!("brief-v{version}-{}.sqlite3", uuid::Uuid::new_v4()));
         let mut state = crate::storage::empty_state().unwrap();
@@ -113,6 +119,16 @@ fn intermediate_versions_migrate_to_the_current_schema_and_a_second_open_writes_
             )
             .unwrap();
         assert_eq!(research, 0, "from {version}");
+        // So is the workspace table nothing used.
+        let workspace: i64 = database
+            .connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'workspace'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(workspace, 0, "from {version}");
         let start = chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
         assert!(database.saved_summary("*", start).unwrap().is_none());
         drop(database);
