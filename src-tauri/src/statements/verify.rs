@@ -103,9 +103,10 @@ pub(super) fn check(rows: &[StatementRow], total: Option<Decimal>) -> Outcome {
     } else {
         (total_matches, balance_explained)
     };
+    // One balance has nothing before it to follow from, so it checks nothing.
     let status = if total_matches == Some(false) {
         Status::Failed
-    } else if balance_rows > 0 {
+    } else if balance_rows > 1 {
         if balance_explained == balance_rows {
             Status::Verified
         } else {

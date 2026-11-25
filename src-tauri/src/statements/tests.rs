@@ -95,6 +95,17 @@ fn balances_that_do_not_follow_are_partly_verified() {
 }
 
 #[test]
+fn one_balance_is_not_verified() {
+    let csv = "Date,Description,Amount,Balance\n03/09/2026,COFFEE SHOP,-4.75,\n\
+               03/05/2026,PAYROLL,1000.00,1208.00\n";
+    let parsed = parse(csv.as_bytes()).unwrap();
+    assert_eq!(parsed.check.status, Status::Unverified);
+    // A total that matches still verifies it.
+    let parsed = parse(format!("Total,995.25\n\n{csv}").as_bytes()).unwrap();
+    assert_eq!(parsed.check.status, Status::Verified);
+}
+
+#[test]
 fn a_statement_without_totals_or_balances_is_unverified_and_month_first_dates_are_flagged() {
     let csv = "Posted,Payee,Amount\n03/04/2026,GROCER,-23.40\n03/02/2026,CAFE,-3.10\n";
     let parsed = parse(csv.as_bytes()).unwrap();
