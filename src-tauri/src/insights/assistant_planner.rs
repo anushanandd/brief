@@ -1,15 +1,18 @@
 //! The assistant's planner: what a question asks, settled in Rust before the on-device model
-//! sees it. Relative dates ("last month", "since March") become explicit days. Tools are
-//! scored by the question's words and the names in the user's ledger. When one tool clearly
-//! leads, Rust runs it and the model only phrases the result; otherwise the model is offered
-//! the leading tools.
+//! sees it. Relative dates ("last month", "since March") become explicit days, and a question
+//! comparing two periods gets both. Tools are scored by the question's words and the names in
+//! the user's ledger. When one tool clearly leads, Rust runs it, once per period, and the model
+//! only phrases the result; otherwise the model is offered the leading tools.
 //!
 //! Planning exists because the model reads about 4,096 tokens per question, tool definitions
 //! included (`OFFERED`). Routing reads words, not the question's embedding: embedding it would
 //! add a native call per question that tests can't run, and
 //! `the_planner_routes_every_eval_question_and_resolves_its_dates` checks every eval question's
 //! route without the model.
+use std::sync::LazyLock;
+
 use chrono::{Datelike, Duration, Months, NaiveDate};
+use regex::Regex;
 use serde_json::{json, Value};
 
 use super::{assistant_tools, calendar, View};
@@ -28,10 +31,11 @@ pub struct Range {
 pub struct Plan {
     /// The tools offered to the model, leading first, at most `OFFERED`.
     pub tools: Vec<&'static str>,
-    /// The days the question names, which date-taking tools are given.
-    pub range: Option<Range>,
-    /// The one query Rust runs itself, when the leading tool is clear and its arguments known.
-    pub direct: Option<(&'static str, Value)>,
+    /// The periods the question names, at most two, which date-taking tools are given.
+    pub ranges: Vec<Range>,
+    /// The queries Rust runs itself, one per period, when the leading tool is clear and its
+    /// arguments known.
+    pub direct: Vec<(&'static str, Value)>,
 }
 
 /// Tools whose arguments are a date range.
@@ -69,6 +73,17 @@ const MONTHS: [&str; 12] = [
     "november",
     "december",
 ];
+
+/// Amounts as a question writes them ("$2,000", "50 dollars"), whose digits are never a year.
+static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\$\s?\d[\d,.]*|\d[\d,.]*\s*(?:dollars|bucks|usd)\b")
+        .expect("valid amount pattern")
+});
+
+/// The question's words without its amounts, normalized.
+fn words_of(question: &str) -> String {
+    normal(&AMOUNT.replace_all(question, " "))
+}
 
 /// The question lowercased, its words separated by single spaces and padded with one on each
 /// side, so a phrase matches only as whole words.
@@ -180,9 +195,10 @@ const UNITS: [&str; 4] = ["week", "month", "quarter", "year"];
 /// The days a question's date phrase means, given today: "last month", "this year", "since
 /// March", "the past 90 days", "in 2025", "yesterday", "Q3 2026", "the first quarter", and
 /// "September 2026". A question with no such phrase, or one this can't settle, has none, and
-/// the model reads the question as written.
+/// the model reads the question as written. An amount is never a year, and a bare year is one
+/// only after a word like "in".
 pub fn resolve_dates(question: &str, today: NaiveDate) -> Option<Range> {
-    let text = normal(question);
+    let text = words_of(question);
     let words = text.split_whitespace().collect::<Vec<_>>();
     let at = |index: usize| words.get(index).copied().unwrap_or("");
     let range = |start: NaiveDate, end: NaiveDate, phrase: &[&str]| {
@@ -300,7 +316,12 @@ pub fn resolve_dates(question: &str, today: NaiveDate) -> Option<Range> {
                 );
             }
         }
-        if let Some(year) = year_number(word) {
+        let introduced = index > 0
+            && matches!(
+                at(index - 1),
+                "in" | "during" | "for" | "of" | "from" | "through"
+            );
+        if let Some(year) = year_number(word).filter(|_| introduced) {
             return range(
                 NaiveDate::from_ymd_opt(year, 1, 1)?,
                 NaiveDate::from_ymd_opt(year, 12, 31)?,
@@ -309,6 +330,19 @@ pub fn resolve_dates(question: &str, today: NaiveDate) -> Option<Range> {
         }
     }
     None
+}
+
+/// The periods a question names: one, or two it compares ("September than August"). Three or
+/// more settle none, and the model's dates stand.
+pub fn ranges(question: &str, today: NaiveDate) -> Vec<Range> {
+    let mut found = Vec::new();
+    while let Some(range) = resolve_dates(&without_dates(question, &found), today) {
+        if found.len() == 2 {
+            return Vec::new();
+        }
+        found.push(range);
+    }
+    found
 }
 
 /// Words that name nothing on their own, left out when names from the ledger are matched.
@@ -456,24 +490,22 @@ impl Names {
     }
 }
 
-/// The question's text with its resolved date phrase taken out, so "since March" in a
-/// spending question points to spending, not to a merchant named March.
-fn without_dates(question: &str, range: Option<&Range>) -> String {
-    let text = normal(question);
-    match range {
-        Some(range) if !range.phrase.is_empty() => {
-            text.replacen(&format!(" {} ", range.phrase), " ", 1)
-        }
-        _ => text,
+/// The question's words with its amounts and resolved date phrases taken out, so "since March"
+/// in a spending question points to spending, not to a merchant named March.
+fn without_dates(question: &str, ranges: &[Range]) -> String {
+    let mut text = words_of(question);
+    for range in ranges.iter().filter(|range| !range.phrase.is_empty()) {
+        text = text.replacen(&format!(" {} ", range.phrase), " ", 1);
     }
+    text
 }
 
 /// Each tool's score for a question, leading first: for each hint word it uses, two when no
 /// other tool lists that word and one when others do; two for each hint phrase; and, for each
 /// kind of name from the user's ledger the question uses, that kind's weight for the tool
 /// (`Kind::tools`). Ties keep the order of `assistant_tools::TOOLS`.
-pub fn scores(question: &str, view: &View, range: Option<&Range>) -> Vec<(&'static str, u32)> {
-    let text = without_dates(question, range);
+pub fn scores(question: &str, view: &View, ranges: &[Range]) -> Vec<(&'static str, u32)> {
+    let text = without_dates(question, ranges);
     let words = text.split_whitespace().collect::<Vec<_>>();
     let matched = Names::of(view).matched(&text);
     let shared = |hint: &str| {
@@ -529,13 +561,13 @@ fn arguments(tool: &str, text: &str, range: Option<&Range>, view: &View) -> Opti
     }
 }
 
-/// Plans a question: its dates, the tools to offer, and the query Rust runs itself when the
-/// leading tool is clear (it leads the next by `CLEAR_LEAD`), its arguments are settled, and
-/// the question isn't one the ledger can't answer.
+/// Plans a question: its dates, the tools to offer, and the queries Rust runs itself, one per
+/// period, when the leading tool is clear (it leads the next by `CLEAR_LEAD`), its arguments
+/// are settled, and the question isn't one the ledger can't answer.
 pub fn plan(question: &str, view: &View, today: NaiveDate) -> Plan {
-    let range = resolve_dates(question, today);
-    let text = without_dates(question, range.as_ref());
-    let scored = scores(question, view, range.as_ref());
+    let ranges = ranges(question, today);
+    let text = without_dates(question, &ranges);
+    let scored = scores(question, view, &ranges);
     let mut tools = scored
         .iter()
         .filter(|(_, score)| *score > 0)
@@ -552,12 +584,22 @@ pub fn plan(question: &str, view: &View, today: NaiveDate) -> Plan {
     let direct = (clear && answerable)
         .then(|| {
             let tool = scored[0].0;
-            arguments(tool, &text, range.as_ref(), view).map(|arguments| (tool, arguments))
+            let periods = match ranges.as_slice() {
+                [] => vec![None],
+                ranges => ranges.iter().map(Some).collect(),
+            };
+            let mut runs = periods
+                .into_iter()
+                .map(|range| arguments(tool, &text, range, view).map(|arguments| (tool, arguments)))
+                .collect::<Option<Vec<_>>>()?;
+            runs.dedup();
+            Some(runs)
         })
-        .flatten();
+        .flatten()
+        .unwrap_or_default();
     Plan {
         tools,
-        range,
+        ranges,
         direct,
     }
 }
@@ -633,6 +675,52 @@ mod tests {
         // Nothing to resolve stays unresolved.
         assert_eq!(resolved("What is my checking balance?"), None);
         assert_eq!(resolved("since then"), None);
+    }
+
+    #[test]
+    fn an_amount_is_not_a_year() {
+        assert_eq!(resolved("Did any charge exceed $2000?"), None);
+        assert_eq!(resolved("Did any charge exceed $2,000.00?"), None);
+        assert_eq!(resolved("more than 2000 dollars"), None);
+        assert_eq!(resolved("Was rent 2050 bucks?"), None);
+        assert_eq!(resolved("What did I buy for $2000?"), None);
+        assert_eq!(resolved("Was anything in 2050 dollars?"), None);
+        assert_eq!(resolved("What did I earn 2025?"), None);
+        assert_eq!(resolved("in 2025"), span("2025-01-01", "2025-12-31"));
+        assert_eq!(
+            resolved("Income for 2025"),
+            span("2025-01-01", "2025-12-31")
+        );
+        assert_eq!(
+            resolved("Did I pay more than $2000 in 2025?"),
+            span("2025-01-01", "2025-12-31")
+        );
+    }
+
+    #[test]
+    fn a_question_can_name_two_periods_but_not_three() {
+        let spans = |question: &str| {
+            ranges(question, day("2026-10-17"))
+                .into_iter()
+                .map(|range| (calendar::iso(range.start), calendar::iso(range.end)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            spans("Did I spend more in September than in August?"),
+            [
+                ("2026-09-01".into(), "2026-09-30".into()),
+                ("2026-08-01".into(), "2026-08-31".into())
+            ]
+        );
+        assert_eq!(
+            spans("Did I earn more in 2025 than in 2026?"),
+            [
+                ("2025-01-01".into(), "2025-12-31".into()),
+                ("2026-01-01".into(), "2026-12-31".into())
+            ]
+        );
+        assert_eq!(spans("What did I spend last month?").len(), 1);
+        assert!(spans("Spending in July, in August, and in September?").is_empty());
     }
 
     #[test]

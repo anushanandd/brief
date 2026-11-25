@@ -29,6 +29,15 @@ struct Eval {
     /// The days the planner resolves the question's date phrase to, when it has one.
     #[serde(default)]
     range: Option<DateRange>,
+    /// The two periods a question compares, in its order; `arguments` are the first's.
+    #[serde(default)]
+    ranges: Vec<DateRange>,
+}
+
+impl Eval {
+    fn ranges(&self) -> Vec<&DateRange> {
+        self.range.iter().chain(&self.ranges).collect()
+    }
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -109,15 +118,25 @@ fn every_eval_question_has_a_tool_answer_with_its_figures() {
             "{} names what its answer says",
             eval.id
         );
-        // What the answer must say passes the figure check against this query.
-        let call = crate::foundation_model::ToolCall::new(tool, eval.arguments.clone(), result);
+        // What the answer must say passes the figure check against this query, run once more
+        // for a second period it compares.
+        let mut calls = vec![crate::foundation_model::ToolCall::new(
+            tool,
+            eval.arguments.clone(),
+            result,
+        )];
+        for range in eval.ranges().into_iter().skip(1) {
+            let mut arguments = eval.arguments.clone();
+            arguments["start"] = range.start.clone().into();
+            arguments["end"] = range.end.clone().into();
+            let result = ledger.call(tool, &arguments);
+            calls.push(crate::foundation_model::ToolCall::new(
+                tool, arguments, result,
+            ));
+        }
         for forms in &eval.says {
             assert!(
-                crate::foundation_model::figures::unverified(
-                    &forms[0],
-                    std::slice::from_ref(&call)
-                )
-                .is_empty(),
+                crate::foundation_model::figures::unverified(&forms[0], &calls).is_empty(),
                 "{}: {} is unverified",
                 eval.id,
                 forms[0]
@@ -281,36 +300,39 @@ fn the_planner_routes_every_eval_question_and_resolves_its_dates() {
     let evals = evals();
     for eval in &evals {
         let plan = plan(&eval.question, &view, career::today());
-        let range = plan.range.as_ref().map(|range| DateRange {
-            start: range.start.to_string(),
-            end: range.end.to_string(),
-        });
-        if range != eval.range {
+        let ranges = plan
+            .ranges
+            .iter()
+            .map(|range| DateRange {
+                start: range.start.to_string(),
+                end: range.end.to_string(),
+            })
+            .collect::<Vec<_>>();
+        if ranges.iter().collect::<Vec<_>>() != eval.ranges() {
             wrong.push(format!(
-                "{}: dates {range:?}, expected {:?}",
-                eval.id, eval.range
+                "{}: dates {ranges:?}, expected {:?}",
+                eval.id,
+                eval.ranges()
             ));
         }
         let Some(tool) = &eval.tool else {
-            if plan.direct.is_some() {
+            if !plan.direct.is_empty() {
                 wrong.push(format!("{}: unanswerable, but run directly", eval.id));
             }
             continue;
         };
         *per_tool.entry(tool.as_str()).or_default() += 1;
         if plan.tools.first() != Some(&tool.as_str()) {
-            let scores = crate::insights::assistant_planner::scores(
-                &eval.question,
-                &view,
-                plan.range.as_ref(),
-            );
+            let scores =
+                crate::insights::assistant_planner::scores(&eval.question, &view, &plan.ranges);
             wrong.push(format!(
                 "{}: {tool} is not first in {:?}",
                 eval.id,
                 &scores[..4]
             ));
         }
-        if let Some((name, arguments)) = &plan.direct {
+        // The first period's run holds the figures the eval expects.
+        if let Some((name, arguments)) = plan.direct.first() {
             direct += 1;
             let result = ledger.call(name, arguments);
             for (pointer, expected) in &eval.expect {
