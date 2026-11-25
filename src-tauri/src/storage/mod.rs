@@ -126,6 +126,9 @@ pub struct Storage {
     pub data: FinanceState,
     pending: Option<PendingRefresh>,
     recovery: Option<Recovery>,
+    /// The copy recovery shows, which restoring installs whole; absent when what it shows came
+    /// from an earlier version's JSON.
+    recovery_source: Option<PathBuf>,
     /// When the retained copy was last refreshed for a small edit, and at which revision.
     edit_backup: Option<(Instant, u64)>,
     /// The last derived view, reused while nothing it depends on has changed.
@@ -874,10 +877,13 @@ impl Storage {
                 .map(|state| (error.clone(), state)),
             _ => None,
         };
+        let mut recovery_source = None;
         let (database, data, recovery) = match loaded {
             Ok((database, data)) => (database, data, None),
             Err(_) if not_copied.is_some() => {
                 let (error, state) = not_copied.expect("checked");
+                // Restoring installs the database itself, upgraded, with its log.
+                recovery_source = Some(path.clone());
                 (
                     Database::open(Path::new(":memory:"))?,
                     state,
@@ -898,9 +904,9 @@ impl Storage {
                 let backup = generations::candidates(&directory)
                     .into_iter()
                     .find_map(|candidate| {
-                        read_backup(&candidate.path, &directory)
-                            .ok()
-                            .map(|state| (candidate.label, state))
+                        let state = read_backup(&candidate.path, &directory).ok()?;
+                        recovery_source = Some(candidate.path);
+                        Some((candidate.label, state))
                     })
                     .or_else(|| {
                         read(&directory.join("finance-state.backup.json"))
@@ -944,6 +950,7 @@ impl Storage {
             data,
             pending: None,
             recovery,
+            recovery_source,
             edit_backup: None,
             view: std::cell::RefCell::new(None),
             places_path: directory.join("places.sqlite3"),

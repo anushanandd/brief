@@ -151,6 +151,27 @@ fn corrupted_primary_opens_read_only_backup_and_restores_without_discarding_orig
         )
         .unwrap();
     storage.commit_value(&id, snapshot.clone()).unwrap();
+    // Saved beside the log, so only a copy of the whole database carries them.
+    let statement = crate::database::BankStatement {
+        id: "statement-july".into(),
+        item_id: "item-synthetic".into(),
+        account_id: "plaid:checking".into(),
+        account_name: "Synthetic Checking".into(),
+        year: 2026,
+        month: 7,
+        date_posted: None,
+        fetched_at: "2026-08-01T12:00:00Z".into(),
+        bytes: 0,
+    };
+    storage
+        .save_bank_statement(&statement, &"a".repeat(64), b"%PDF-synthetic")
+        .unwrap();
+    storage
+        .save_market_sessions(&crate::summary::Closed {
+            sessions: vec![sessions::session_record("2026-10-06", 1)],
+            events: vec![],
+        })
+        .unwrap();
     let id = storage
         .stage(
             &uuid::Uuid::new_v4().to_string(),
@@ -181,9 +202,28 @@ fn corrupted_primary_opens_read_only_backup_and_restores_without_discarding_orig
         .is_err());
     assert!(storage.save_annotations(BTreeMap::new(), true).is_ok());
     assert_eq!(fs::read(&storage.path).unwrap(), b"synthetic corrupt state");
+    let kept = Database::open_read_only(&storage.backup_path())
+        .unwrap()
+        .log_summary()
+        .unwrap()
+        .changesets;
     let restored = storage.recover(true).unwrap();
     assert!(restored.get("recovery").is_none());
-    assert_eq!(load_database(&storage.path).unwrap().1.revision, 1);
+    // The copy's state, at the next revision, as any restore saves it.
+    assert_eq!(load_database(&storage.path).unwrap().1.revision, 2);
+    // The chosen copy is installed whole: its log, with the restore after it, its bank
+    // statements, and its market sessions.
+    assert_eq!(storage.log_summary().unwrap().changesets, kept + 1);
+    assert_eq!(storage.bank_statement_ids().unwrap().len(), 1);
+    let day = |value: &str| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap();
+    assert_eq!(
+        storage
+            .database
+            .market_sessions(day("2026-10-01"), day("2026-10-09"))
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(
         fs::read_dir(directory.join(crate::storage::generations::DIRECTORY))
             .unwrap()

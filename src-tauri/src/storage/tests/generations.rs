@@ -170,8 +170,13 @@ fn a_newer_database_is_left_unchanged_and_recovery_offers_the_newest_copy_this_b
 
     storage.recover(true).unwrap();
     assert!(storage.recovery.is_none());
-    assert_eq!(load_database(&path).unwrap().1.revision, 1);
-    // The newer original is kept beside it.
+    let (_, restored) = load_database(&path).unwrap();
+    assert_eq!(restored.snapshot.updated_at, "2026-11-09T12:00:00Z");
+    assert_eq!(
+        restored.revision, 2,
+        "the next revision, as any restore saves it"
+    );
+    // The newer original is kept in backups.
     assert!(fs::read_dir(directory.join(copies::DIRECTORY))
         .unwrap()
         .flatten()

@@ -71,13 +71,19 @@ impl Storage {
         if restore && !recovery.can_restore {
             return Err("No valid retained snapshot is available".into());
         }
+        let source = self.recovery_source.clone().filter(|_| restore);
         let next = validate_state(if restore {
             self.data.clone()
         } else {
             empty_state()?
         })?;
-        // Retain the original bytes before replacing anything, including a newer-version file.
-        for path in [&self.path, &self.backup_path()] {
+        // Retain the original bytes before replacing anything, including a newer-version file;
+        // a restore retains the database itself as it installs the copy.
+        let originals = match source {
+            Some(_) => vec![self.backup_path()],
+            None => vec![self.path.clone(), self.backup_path()],
+        };
+        for path in &originals {
             if path.exists() {
                 super::generations::retain(self.data_directory()?, |retained| {
                     fs::copy(path, retained).map(drop).map_err(|_| {
@@ -86,22 +92,29 @@ impl Storage {
                 })?;
             }
         }
-        let temporary = super::generations::scratch(self.data_directory()?);
-        let mut database = Database::open(temporary.path())?;
-        database.checkpoint(
-            &next,
-            if restore {
-                Reason::Restore
-            } else {
-                Reason::Start
-            },
-        )?;
-        drop(database);
-        fs::rename(temporary.path(), &self.path).map_err(|error| error.to_string())?;
-        self.database = Database::open(&self.path)?;
-        self.data = next;
-        self.recovery = None;
-        self.pending = None;
+        if let Some(source) = source {
+            // The chosen copy whole: its log, statements, sessions, and summaries.
+            self.import_backup(&source, None, None)?;
+        } else {
+            // Only an earlier version's JSON, or a fresh start: a database holding the state.
+            let temporary = super::generations::scratch(self.data_directory()?);
+            let mut database = Database::open(temporary.path())?;
+            database.checkpoint(
+                &next,
+                if restore {
+                    Reason::Restore
+                } else {
+                    Reason::Start
+                },
+            )?;
+            drop(database);
+            fs::rename(temporary.path(), &self.path).map_err(|error| error.to_string())?;
+            self.database = Database::open(&self.path)?;
+            self.data = next;
+            self.recovery = None;
+            self.pending = None;
+        }
+        self.recovery_source = None;
         // Primary is now valid. A failed backup is safe to retry on the next durable write.
         let _ = self.back_up();
         self.snapshot()

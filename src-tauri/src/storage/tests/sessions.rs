@@ -15,7 +15,7 @@ fn event(id: &str, session: &str) -> crate::summary::Event {
 }
 
 /// A synthetic session record as saved: one holding, one fund group.
-fn session_record(session: &str, method: u32) -> crate::summary::SessionRecord {
+pub(super) fn session_record(session: &str, method: u32) -> crate::summary::SessionRecord {
     serde_json::from_value(serde_json::json!({
         "session": session, "method": method, "computedAt": "2026-10-06T21:00:00+00:00",
         "marketPct": -0.9, "marketZ": -1.1,
