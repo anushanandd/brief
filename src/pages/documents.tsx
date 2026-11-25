@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { open as choose } from '@tauri-apps/plugin-dialog'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { AutofillField, acceptAutofill, autofillCompletion } from '../components/autofill'
@@ -202,21 +202,38 @@ function useCommit() {
 }
 
 /** Reads files and folders, from a picker or dropped on the window, reporting progress. */
-function useImport() {
+export function useImport() {
   const commit = useCommit()
   const [progress, setProgress] = useState<{ done: number; total: number }>()
   const [result, setResult] = useState<DocumentImport>()
+  const [dragging, setDragging] = useState(false)
+  const drop = useEffectEvent((paths: string[]) => void run(paths))
   useEffect(() => {
     if (!isTauri()) return undefined
-    let stop: (() => void) | undefined
+    let disposed = false
+    const stops: Array<() => void> = []
+    // A listener can attach after the page has left; it's removed as it arrives.
+    const keep = (unlisten: () => void) => {
+      if (disposed) unlisten()
+      else stops.push(unlisten)
+    }
     void import('@tauri-apps/api/event').then(({ listen }) =>
       listen<{ done: number; total: number }>('documents-progress', ({ payload }) =>
         setProgress(payload.done < payload.total ? payload : undefined),
-      ).then((unlisten) => {
-        stop = unlisten
-      }),
+      ).then(keep),
     )
-    return () => stop?.()
+    void import('@tauri-apps/api/webview').then(({ getCurrentWebview }) =>
+      getCurrentWebview()
+        .onDragDropEvent(({ payload }) => {
+          setDragging(payload.type === 'enter' || payload.type === 'over')
+          if (payload.type === 'drop') drop(payload.paths)
+        })
+        .then(keep),
+    )
+    return () => {
+      disposed = true
+      for (const stop of stops) stop()
+    }
   }, [])
   const run = async (paths: string[]) => {
     if (!paths.length) return
@@ -237,7 +254,7 @@ function useImport() {
       setProgress(undefined)
     }
   }
-  return { run, progress, result, dismiss: () => setResult(undefined) }
+  return { run, progress, result, dragging, dismiss: () => setResult(undefined) }
 }
 
 /** Reads again, one at a time, the documents a newer reader reads better. */
@@ -265,30 +282,11 @@ export function DocumentsPage() {
   const search = useSearch({ from: '/documents' })
   const importer = useImport()
   const reread = useRereadAll()
-  const [dragging, setDragging] = useState(false)
   const [find, setFind] = useState('')
   const findRef = useSearchShortcuts(find, setFind)
   const [viewing, setViewing] = useState(false)
   const closeViewer = useCallback(() => setViewing(false), [])
   const open = search.document
-
-  useEffect(() => {
-    if (!isTauri()) return undefined
-    let stop: (() => void) | undefined
-    void import('@tauri-apps/api/webview').then(({ getCurrentWebview }) =>
-      getCurrentWebview()
-        .onDragDropEvent(({ payload }) => {
-          setDragging(payload.type === 'enter' || payload.type === 'over')
-          if (payload.type === 'drop') void importer.run(payload.paths)
-        })
-        .then((unlisten) => {
-          stop = unlisten
-        }),
-    )
-    return () => stop?.()
-    // The importer's run is stable enough for the listener's lifetime.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   const addFiles = async (directory: boolean) => {
     const picked = await choose({
@@ -433,7 +431,7 @@ export function DocumentsPage() {
   const unchecked = shown.reduce((total, document) => total + toCheck(document), 0)
 
   return (
-    <div className={`page documents-page${dragging ? ' is-dropping' : ''}`}>
+    <div className={`page documents-page${importer.dragging ? ' is-dropping' : ''}`}>
       <WorkspaceHeader
         title="Documents"
         status={
@@ -592,7 +590,7 @@ export function DocumentsPage() {
         ) : null}
       </div>
       {selected && viewing ? <DocumentViewer document={selected} onClose={closeViewer} /> : null}
-      {dragging ? (
+      {importer.dragging ? (
         <div className="documents-drop" aria-hidden="true">
           <FolderPlus size={16} />
           <span>Drop to add to Documents</span>
