@@ -194,14 +194,19 @@ impl Storage {
             .collect()
     }
 
-    /// Saved statements for an account, oldest import first, parsed.
+    /// Saved statements for an account, oldest import first, parsed as the projection reads
+    /// them.
     fn saved_for(&self, account_id: &str) -> Vec<(&StatementFile, Parsed)> {
         let mut saved = self
             .data
             .statements
             .iter()
             .filter(|file| file.account_id == account_id)
-            .filter_map(|file| Some((file, statements::parse(&file.contents).ok()?)))
+            .filter_map(|file| {
+                let mut parsed = statements::parse(&file.contents).ok()?;
+                parsed.keep_until_imported(&file.imported_at);
+                Some((file, parsed))
+            })
             .collect::<Vec<_>>();
         saved.sort_by(|left, right| {
             (left.0.imported_at.as_str(), left.0.id.as_str())
@@ -215,7 +220,9 @@ impl Storage {
         file_name: String,
         contents: Vec<u8>,
     ) -> Result<(StatementPreview, StatementDraft), String> {
-        let parsed = statements::parse(&contents)?;
+        let mut parsed = statements::parse(&contents)?;
+        // As the import will, which stamps the file now.
+        parsed.keep_until_imported(&chrono::Utc::now().to_rfc3339());
         let id = statements::content_id(&contents);
         let activity = self.provider_activity();
         let eligible = self.eligible_accounts(&parsed);

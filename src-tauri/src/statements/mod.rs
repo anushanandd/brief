@@ -151,6 +151,18 @@ impl Parsed {
     pub fn has_trades(&self) -> bool {
         self.rows.iter().any(|row| row.activity.is_trade())
     }
+
+    /// Leaves out rows dated after the day the file was imported (`imported_at`, RFC 3339), a
+    /// day past its UTC date to cover time zones ahead of UTC. True when any were left out.
+    pub fn keep_until_imported(&mut self, imported_at: &str) -> bool {
+        let latest = chrono::DateTime::parse_from_rfc3339(imported_at)
+            .ok()
+            .and_then(|imported| imported.date_naive().succ_opt());
+        let before = self.rows.len();
+        self.rows
+            .retain(|row| latest.is_none_or(|latest| row.posted_on <= latest));
+        self.rows.len() < before
+    }
 }
 
 #[derive(Debug, Deserialize)]

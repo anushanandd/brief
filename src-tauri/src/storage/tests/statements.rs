@@ -107,10 +107,21 @@ fn statement_rows_dated_after_their_import_are_left_out_with_a_warning() {
     storage.save_settings(settings, false).unwrap();
     let csv = "Date,Description,Amount\n08/20/2026,PAYROLL EXAMPLE,250.00\n\
                01/02/2099,FUTURE EXAMPLE,-10.00\n";
-    let (_, draft) = storage
+    let (preview, draft) = storage
         .preview_statement("savings.csv".into(), csv.as_bytes().to_vec())
         .unwrap();
+    // The preview counts what the import will add.
+    let fit = |preview: &StatementPreview| {
+        preview
+            .accounts
+            .iter()
+            .find(|fit| fit.account_id == "manual:savings")
+            .unwrap()
+            .counts
+    };
+    assert_eq!(fit(&preview).added, 1);
     storage.import_statement(draft, "manual:savings").unwrap();
+    assert_eq!(storage.statement_summaries()[0].counts.added, 1);
     let descriptions = storage.data.snapshot.transactions.iter().map(|row| {
         row.description
             .as_deref()

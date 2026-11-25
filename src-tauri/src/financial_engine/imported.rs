@@ -349,15 +349,7 @@ pub(super) fn project_imported(
     for file in files {
         match statements::parse(&file.contents) {
             Ok(mut parsed) => {
-                // A day past the import's UTC date covers time zones ahead of UTC.
-                let latest = chrono::DateTime::parse_from_rfc3339(&file.imported_at)
-                    .ok()
-                    .and_then(|imported| imported.date_naive().succ_opt());
-                let before = parsed.rows.len();
-                parsed
-                    .rows
-                    .retain(|row| latest.is_none_or(|latest| row.posted_on <= latest));
-                if parsed.rows.len() < before {
+                if parsed.keep_until_imported(&file.imported_at) {
                     warnings.push("Statement rows dated after their import are left out".into());
                 }
                 by_account
