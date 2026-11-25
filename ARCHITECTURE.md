@@ -28,7 +28,7 @@ Live market prices take a separate path. They can overlay the saved snapshot on 
 
 ## Rules every part keeps
 
-**Money is computed once, in Rust.** Totals, forecasts, classifications, and reports are computed in Rust, and React only formats them. Each question has one answer everyone reads: the transaction policy pairs transfers (`pair_transfers`), and no other code matches the two sides of a transfer; one replay of the trades (`financial_engine::replay`) gives every sale's shares, every open lot, and every wash sale, and no other code matches a sale to a purchase.
+**Money is computed once, in Rust.** Totals, forecasts, classifications, and reports are computed in Rust, and React only formats them. Each question has one answer everyone reads: the transaction policy pairs transfers (`pair_transfers`), and no other code matches the two sides of a transfer; the policy's `spending` flag says what is spending, and net spending is summed once (`recap::totals`); `calendar::Basis` says which day a row belongs to; the cash line (`cashline`) alone holds bills ahead against cash; one replay of the trades (`financial_engine::replay`) gives every sale's shares, every open lot, and every wash sale, and no other code matches a sale to a purchase.
 
 **Nothing is invented.** A missing, unsupported, or non-USD value stays unavailable. It's never turned into zero, and a total that's missing a part says so. A card statement whose sign nothing settles waits for the user's answer, and a balance history reaches back only through statements that run unbroken into the provider's days (`statements::plan`, `financial_engine::history`).
 
