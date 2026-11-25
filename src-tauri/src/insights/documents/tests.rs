@@ -367,6 +367,67 @@ fn contractor_pay_carries_self_employment_tax_and_a_1099_nec_states_it() {
     assert_eq!(year.income.as_ref().unwrap().self_employment, 4_300.0);
 }
 
+fn w2(id: &str, form: &str, issuer: &str, boxes: &[(&str, f64)]) -> Document {
+    Document {
+        corrected: form == "W-2c",
+        fields: boxes
+            .iter()
+            .map(|(key, amount)| field(key, Some(*amount), None))
+            .collect(),
+        ..document(id, Kind::TaxForm, form, issuer, 2026, "2027-01-31")
+    }
+}
+
+fn wages(documents: &[Document]) -> (f64, f64, Vec<String>) {
+    let result = run(documents, &[], &accounts(), "2026-10-15");
+    let income = result.years[0].income.clone().unwrap();
+    assert_eq!(income.wages_from, "w2");
+    (income.wages, income.medicare_wages, result.superseded)
+}
+
+#[test]
+fn a_corrected_w2_replaces_only_the_boxes_it_states() {
+    let original = w2(
+        "a",
+        "W-2",
+        "Example Robotics",
+        &[("box1", 100_000.0), ("box2", 20_000.0), ("box5", 104_000.0)],
+    );
+    let correction = w2("b", "W-2c", "Example Robotics Inc", &[("box1", 98_000.0)]);
+    assert_eq!(
+        wages(&[original.clone(), correction]),
+        (98_000.0, 104_000.0, vec![original.id])
+    );
+}
+
+#[test]
+fn two_scans_of_one_w2_count_once() {
+    let boxes = [("box1", 100_000.0), ("box2", 20_000.0), ("box5", 104_000.0)];
+    let pdf = w2("a", "W-2", "Example Robotics", &boxes);
+    let photo = w2("b", "W-2", "Example Robotics", &boxes);
+    assert_eq!(
+        wages(&[pdf, photo.clone()]),
+        (100_000.0, 104_000.0, vec![photo.id])
+    );
+}
+
+#[test]
+fn two_w2s_from_one_employer_both_count() {
+    let first = w2(
+        "a",
+        "W-2",
+        "Example Robotics",
+        &[("box1", 60_000.0), ("box2", 9_000.0)],
+    );
+    let second = w2(
+        "b",
+        "W-2",
+        "Example Robotics",
+        &[("box1", 40_000.0), ("box2", 6_000.0)],
+    );
+    assert_eq!(wages(&[first, second]), (100_000.0, 0.0, Vec::new()));
+}
+
 #[test]
 fn an_employer_seen_only_in_deposits_is_named_not_counted_as_no_wages() {
     let transactions = vec![row(

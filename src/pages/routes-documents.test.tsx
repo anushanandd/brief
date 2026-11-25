@@ -73,6 +73,7 @@ it('lists a year’s documents beside what the year should bring', async () => {
       toReview: 1,
       outdated: [],
       evidence: [],
+      superseded: [],
     },
   }
   const html = (await renderRoute('/documents')).replaceAll('<!-- -->', '')
@@ -130,6 +131,7 @@ it('leaves self-employment tax unknown in a year without a wage base', async () 
       toReview: 0,
       outdated: [],
       evidence: [],
+      superseded: [],
     },
   }
   const html = (await renderRoute('/documents')).replaceAll('<!-- -->', '')
@@ -142,10 +144,20 @@ it('shows a summary only with its source, and offers to read again what an older
     document({ taxYear: 2026, summary: 'A pay statement from Example Services for August.' }),
   ]
   scenario.insights = {
-    documents: { years: [], pay: [], keep: [], toReview: 0, outdated: [id('a')], evidence: [] },
+    documents: {
+      years: [],
+      pay: [],
+      keep: [],
+      toReview: 0,
+      outdated: [id('a')],
+      evidence: [],
+      superseded: [id('a')],
+    },
   }
   const opened = (await renderRoute(`/documents?document=${id('a')}`)).replaceAll('<!-- -->', '')
   expect(opened).toContain('A pay statement from Example Services for August.')
+  // A form another counts in place of says so.
+  expect(opened).toContain('A corrected form or another copy counts in its place')
   expect(opened).toContain('Apple Intelligence, on this Mac')
   const html = (await renderRoute('/documents')).replaceAll('<!-- -->', '')
   expect(html).toContain('data-command="documents.read-all"')

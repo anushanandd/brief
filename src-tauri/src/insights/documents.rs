@@ -29,6 +29,9 @@ pub struct Documents {
     pub outdated: Vec<String>,
     /// Transactions a document confirms: a pay statement's deposit, or a statement row.
     pub evidence: Vec<Evidence>,
+    /// Tax forms another counts in their place: an original a corrected form replaced, or a
+    /// second copy of one form.
+    pub superseded: Vec<String>,
 }
 
 /// A transaction a document states: the same amount, in the account the document names,
@@ -191,6 +194,93 @@ fn day(text: Option<&str>) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(text?, "%Y-%m-%d").ok()
 }
 
+fn is_form(document: &Document, family: &str) -> bool {
+    document
+        .form
+        .as_deref()
+        .is_some_and(|form| form.starts_with(family))
+}
+
+/// One tax form as it counts: its figures, with any correction's laid over them.
+struct Form {
+    document: Document,
+    /// The documents it counts in place of.
+    replaces: Vec<String>,
+}
+
+/// The year's tax forms of one family (`W-2`, `1099-NEC`) as they count. Forms from one payer
+/// with the same box 1 and box 2 are copies of one form; a corrected form replaces the boxes
+/// it states and keeps the rest; two different forms from one payer both count.
+fn forms(documents: &[Document], year: i32, family: &str) -> Vec<Form> {
+    let mut payers = Vec::<(String, Vec<&Document>)>::new();
+    for document in documents.iter().filter(|document| {
+        document.kind == Kind::TaxForm
+            && document.tax_year == Some(year)
+            && is_form(document, family)
+    }) {
+        let issuer = document.issuer.clone().unwrap_or_default();
+        match payers
+            .iter_mut()
+            .find(|(known, _)| same_payer(known, &issuer))
+        {
+            Some((_, group)) => group.push(document),
+            None => payers.push((issuer, vec![document])),
+        }
+    }
+    let cents = |document: &Document, key: &str| document.amount(key).map(minor_units);
+    let mut forms = Vec::new();
+    for (_, group) in payers {
+        let (corrections, originals): (Vec<_>, Vec<_>) =
+            group.into_iter().partition(|document| document.corrected);
+        let mut counted = Vec::<Form>::new();
+        for original in originals {
+            match counted.iter_mut().find(|form| {
+                ["box1", "box2"]
+                    .iter()
+                    .all(|key| cents(&form.document, key) == cents(original, key))
+            }) {
+                Some(form) => form.replaces.push(original.id.clone()),
+                None => counted.push(Form {
+                    document: original.clone(),
+                    replaces: Vec::new(),
+                }),
+            }
+        }
+        for correction in corrections {
+            // shortcut: a correction from a payer with several different forms applies to the
+            // first, until the reader reads the control number that says which.
+            let Some(form) = counted.first_mut() else {
+                counted.push(Form {
+                    document: correction.clone(),
+                    replaces: Vec::new(),
+                });
+                continue;
+            };
+            for field in correction
+                .fields
+                .iter()
+                .filter(|field| field.amount.is_some() || field.text.is_some())
+            {
+                match form
+                    .document
+                    .fields
+                    .iter_mut()
+                    .find(|saved| saved.key == field.key)
+                {
+                    Some(saved) => *saved = field.clone(),
+                    None => form.document.fields.push(field.clone()),
+                }
+            }
+            form.replaces.push(std::mem::replace(
+                &mut form.document.id,
+                correction.id.clone(),
+            ));
+        }
+        forms.extend(counted);
+    }
+    forms
+}
+
 pub struct Inputs<'a> {
     pub documents: &'a [Document],
     pub transactions: &'a [Transaction],
@@ -225,6 +315,12 @@ pub fn documents(inputs: Inputs<'_>, today: NaiveDate) -> Documents {
         years,
         pay,
         evidence,
+        superseded: [today.year(), today.year() - 1]
+            .into_iter()
+            .flat_map(|year| ["W-2", "1099-NEC"].map(|family| forms(documents, year, family)))
+            .flatten()
+            .flat_map(|form| form.replaces)
+            .collect(),
         keep: documents.iter().map(keep).collect(),
         to_review: documents
             .iter()
@@ -534,6 +630,7 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
         }
     }
     let wage_base = super::tax::social_security_wage_base(year);
+    let w2s = forms(documents, year, "W-2");
     latest
         .into_iter()
         .filter_map(|(employer, document)| {
@@ -580,17 +677,11 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
                     boxes.push((key, label, value));
                 }
             }
-            let w2 = documents.iter().find(|candidate| {
-                candidate.kind == Kind::TaxForm
-                    && candidate
-                        .form
-                        .as_deref()
-                        .is_some_and(|form| form.starts_with("W-2"))
-                    && candidate.tax_year == Some(year)
-                    && candidate
-                        .issuer
-                        .as_deref()
-                        .is_some_and(|issuer| same_payer(issuer, &employer))
+            let w2 = w2s.iter().map(|form| &form.document).find(|candidate| {
+                candidate
+                    .issuer
+                    .as_deref()
+                    .is_some_and(|issuer| same_payer(issuer, &employer))
             });
             Some(W2Prediction {
                 employer,
@@ -627,11 +718,7 @@ fn tax_year(
     let mut employers = Vec::<(String, &'static str)>::new();
     for document in documents.iter().filter(|document| {
         document.tax_year == Some(year)
-            && (document.kind == Kind::Payslip
-                || document
-                    .form
-                    .as_deref()
-                    .is_some_and(|form| form.starts_with("W-2")))
+            && (document.kind == Kind::Payslip || is_form(document, "W-2"))
     }) {
         if let Some(issuer) = &document.issuer {
             if !employers.iter().any(|(known, _)| same_payer(known, issuer)) {
@@ -648,13 +735,7 @@ fn tax_year(
     }
     let known_employers = documents
         .iter()
-        .filter(|document| {
-            document.kind == Kind::Payslip
-                || document
-                    .form
-                    .as_deref()
-                    .is_some_and(|form| form.starts_with("W-2"))
-        })
+        .filter(|document| document.kind == Kind::Payslip || is_form(document, "W-2"))
         .filter_map(|document| document.issuer.clone())
         .collect::<Vec<_>>();
     // Each contractor's pay in cents, and for last year the part still to come this year.
@@ -728,16 +809,8 @@ fn income(
     contractors: &BTreeMap<String, (i64, i64)>,
     filing_status: Option<&str>,
 ) -> Option<Income> {
-    let w2s = documents
-        .iter()
-        .filter(|document| {
-            document.tax_year == Some(year)
-                && document
-                    .form
-                    .as_deref()
-                    .is_some_and(|form| form.starts_with("W-2"))
-        })
-        .collect::<Vec<_>>();
+    let w2s = forms(documents, year, "W-2");
+    let w2s = w2s.iter().map(|form| &form.document).collect::<Vec<_>>();
     let all_in = !employers.is_empty()
         && employers.iter().all(|(employer, _)| {
             w2s.iter().any(|w2| {
@@ -791,17 +864,8 @@ fn income(
         };
         (both("box1"), both("box3"), both("box5"), "payStatements")
     };
-    let nec = documents
-        .iter()
-        .filter(|document| {
-            document.kind == Kind::TaxForm
-                && document.tax_year == Some(year)
-                && document
-                    .form
-                    .as_deref()
-                    .is_some_and(|form| form.starts_with("1099-NEC"))
-        })
-        .collect::<Vec<_>>();
+    let nec = forms(documents, year, "1099-NEC");
+    let nec = nec.iter().map(|form| &form.document).collect::<Vec<_>>();
     let arrived = contractors
         .iter()
         .filter(|(name, _)| {

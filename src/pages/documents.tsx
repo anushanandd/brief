@@ -1046,6 +1046,9 @@ function DocumentPanel({
         {keep ? (
           <span>{keep.until ? `Keep until ${formatDay(keep.until)}` : keep.reason}</span>
         ) : null}
+        {insights?.superseded.includes(document.id) ? (
+          <span>A corrected form or another copy counts in its place</span>
+        ) : null}
       </p>
       {lead?.amount != null ? (
         <p className="documents-headline">
