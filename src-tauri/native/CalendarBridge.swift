@@ -176,8 +176,9 @@ private func hex(_ found: EKCalendar) -> String? {
     format: "#%02X%02X%02X", Int(color[0] * 255), Int(color[1] * 255), Int(color[2] * 255))
 }
 
-/// `{start, end, calendarIds, notes?}`: events on those days in those calendars, leaving out
-/// events declined. Notes are read only when asked for, to match Brief's own events.
+/// `{start, end, calendarIds, notes?, attendees?, all?}`: events on those days in those
+/// calendars, leaving out events declined. Notes are read only when asked for, to match Brief's
+/// own events; `attendees: false` skips the Contacts lookups, and `all: true` lifts the cap.
 @_cdecl("brief_calendar_events")
 public func briefCalendarEvents(_ request: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
   queue.sync {
@@ -190,14 +191,17 @@ public func briefCalendarEvents(_ request: UnsafePointer<CChar>?) -> UnsafeMutab
       store.calendar(withIdentifier: $0)
     }
     if calendars.isEmpty { return json([]) }
+    let withAttendees = request["attendees"] as? Bool != false
+    let limit = request["all"] as? Bool == true ? Int.max : maxEvents
     let contacts =
-      CNContactStore.authorizationStatus(for: .contacts) == .authorized ? CNContactStore() : nil
+      withAttendees && CNContactStore.authorizationStatus(for: .contacts) == .authorized
+      ? CNContactStore() : nil
     var found = [[String: Any]]()
     // A predicate spans at most four years; the renderer asks for a month or a trip.
     for event in store.events(matching: store.predicateForEvents(
       withStart: start, end: end, calendars: calendars))
     {
-      if found.count >= maxEvents { break }
+      if found.count >= limit { break }
       let me = event.attendees?.first(where: \.isCurrentUser)
       if me?.participantStatus == .declined { continue }
       var row: [String: Any] = [
@@ -217,6 +221,10 @@ public func briefCalendarEvents(_ request: UnsafePointer<CChar>?) -> UnsafeMutab
       if let url = event.url?.absoluteString { row["url"] = url }
       if let notes = event.notes, request["notes"] as? Bool == true { row["notes"] = notes }
       if let location = event.location, !location.isEmpty { row["location"] = location }
+      if !withAttendees {
+        found.append(row)
+        continue
+      }
       let attendees = (event.attendees ?? []).filter { !$0.isCurrentUser }.map {
         participant -> [String: Any] in
         var attendee: [String: Any] = ["name": participant.name ?? ""]

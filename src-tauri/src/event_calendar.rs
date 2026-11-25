@@ -715,10 +715,16 @@ impl TravelCache {
     }
 
     /// Keeps what a read found, and says whether it changed; one that panicked keeps the last
-    /// events for the hour.
+    /// events for the hour. EventKit returns events in no set order, and an event spanning two
+    /// searches comes back from both.
     fn finish(&mut self, events: Option<Vec<Event>>) -> bool {
         self.reading = false;
         self.read = Some(std::time::Instant::now());
+        let events = events.map(|mut events| {
+            events.sort_by(|a, b| (&a.start, &a.id).cmp(&(&b.start, &b.id)));
+            events.dedup();
+            events
+        });
         let Some(events) = events.filter(|events| *events != *self.travel.events) else {
             return false;
         };
@@ -780,10 +786,12 @@ fn read_travel() -> Vec<Event> {
     let mut events = Vec::new();
     let mut start = today - Duration::days(365 * TRAVEL_YEARS);
     while start <= today {
-        // An EventKit search spans at most four years.
+        // An EventKit search spans at most four years. Every event, since the cap is for the
+        // page's reads, and no attendees, since trips never read them.
         let end = (start + Duration::days(3 * 365)).min(today);
         let request = serde_json::json!({
             "start": start, "end": end, "calendarIds": ids, "notes": false,
+            "attendees": false, "all": true,
         })
         .to_string();
         if let Some(found) =
@@ -1305,5 +1313,20 @@ mod tests {
         assert_eq!(*cache.travel.events, [stay]);
         assert!(cache.finish(Some(Vec::new())));
         assert_eq!(cache.travel.generation, 2);
+    }
+
+    #[test]
+    fn travel_generation_ignores_event_order() {
+        let mut cache = TravelCache::default();
+        let flight = existing("flight", None, "2026-10-01", "Flight to Chicago (UA 100)");
+        let stay = existing("stay", None, "2026-10-02", "Stay at Example Inn");
+        assert!(cache.finish(Some(vec![flight.clone(), stay.clone()])));
+        assert!(!cache.finish(Some(vec![stay.clone(), flight.clone()])));
+        assert!(
+            !cache.finish(Some(vec![stay.clone(), flight.clone(), stay.clone()])),
+            "an event two reads both found counts once"
+        );
+        assert_eq!(cache.travel.generation, 1);
+        assert_eq!(*cache.travel.events, [flight, stay]);
     }
 }
