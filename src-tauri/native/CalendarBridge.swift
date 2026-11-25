@@ -118,17 +118,19 @@ public func briefCalendarSources() -> UnsafeMutablePointer<CChar>? {
   }
 }
 
-/// `{id?, sourceId?}`: the saved calendar when it still exists. Given `sourceId`, else a
-/// calendar the user already named "Brief" in that account that Brief can write to (Google
-/// accounts don't let apps make calendars, so one made in Google Calendar is used), else a new
-/// "Brief" calendar in it. A "Brief" calendar in another account, perhaps one shared with
+/// `{id?, sourceId?}`: the saved calendar when it still exists and Brief can write to it.
+/// Given `sourceId`, else a calendar the user already named "Brief" in that account that Brief
+/// can write to (Google accounts don't let apps make calendars, so one made in Google Calendar
+/// is used), else a new "Brief" calendar in it. A "Brief" calendar in another account, perhaps one shared with
 /// someone, is never used. Answers `{id, title, source}`, `{missing: true}`, or `{error}`.
 @_cdecl("brief_calendar_ensure")
 public func briefCalendarEnsure(_ request: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
   queue.sync {
     let store = store()
     let request = input(request) ?? [:]
-    if let id = request["id"] as? String, let found = store.calendar(withIdentifier: id) {
+    if let id = request["id"] as? String, let found = store.calendar(withIdentifier: id),
+      found.allowsContentModifications
+    {
       return json(describe(found))
     }
     guard let sourceId = request["sourceId"] as? String else { return json(["missing": true]) }

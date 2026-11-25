@@ -1041,9 +1041,11 @@ pub(crate) async fn create_brief_calendar(
         return Err("Brief doesn't have full access to Calendar".into());
     }
     let saved = state.storage()?.data.settings.calendar_id.clone();
-    ensure(saved, Some(source_id))
+    let calendar = ensure(saved, Some(source_id))
         .await?
-        .ok_or_else(|| "Couldn't make the Brief calendar".into())
+        .ok_or("Couldn't make the Brief calendar")?;
+    state.storage()?.save_calendar_id(calendar.id.clone())?;
+    Ok(calendar)
 }
 
 #[tauri::command]

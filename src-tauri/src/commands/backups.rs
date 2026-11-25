@@ -243,9 +243,9 @@ mod tests {
                 .add_documents(vec![(document.clone(), sealed)], &key)
                 .unwrap();
             storage.open_document_copy(&document.id, &key).unwrap();
-            let mut settings = storage.data.settings.clone();
-            settings.calendar_id = Some("calendar-synthetic".into());
-            storage.save_settings(settings, false).unwrap();
+            storage
+                .save_calendar_id("calendar-synthetic".into())
+                .unwrap();
             let statement = crate::database::BankStatement {
                 id: "statement-july".into(),
                 item_id: "item-synthetic".into(),
@@ -340,8 +340,10 @@ mod tests {
         let state = AppState::for_tests(&root.join("data"));
         {
             let mut storage = state.storage().unwrap();
+            storage
+                .save_calendar_id("calendar-synthetic".into())
+                .unwrap();
             let mut settings = storage.data.settings.clone();
-            settings.calendar_id = Some("calendar-synthetic".into());
             settings.data_folder = Some(crate::settings::DataFolder {
                 path: chosen.to_string_lossy().into_owned(),
                 masked: false,

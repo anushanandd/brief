@@ -681,16 +681,22 @@ impl Storage {
         self.places_path.with_file_name("embeddings.sqlite3")
     }
 
-    /// Replaces durable finance settings. An import only fills values that are still unset.
+    /// Replaces durable finance settings. An import only fills values that are still unset. A
+    /// save may clear the Brief calendar's id but never set another: only
+    /// `save_calendar_id` points sync at a calendar, so the webview can't aim Brief's writes at
+    /// a calendar of the user's.
     pub fn save_settings(
         &mut self,
-        settings: crate::settings::FinanceSettings,
+        mut settings: crate::settings::FinanceSettings,
         importing: bool,
     ) -> Result<Value, String> {
         if self.recovery.is_some() && importing {
             return self.snapshot();
         }
         self.ensure_writable()?;
+        settings.calendar_id = settings
+            .calendar_id
+            .and(self.data.settings.calendar_id.clone());
         let settings =
             crate::settings::within_review_limit(settings, &self.data.snapshot.transactions)
                 .normalized()?;
@@ -699,11 +705,24 @@ impl Storage {
         } else {
             settings
         };
+        self.replace_settings(next)?;
+        self.snapshot()
+    }
+
+    /// Points calendar sync at the Brief calendar EventKit found or made.
+    pub fn save_calendar_id(&mut self, id: String) -> Result<(), String> {
+        self.ensure_writable()?;
+        let mut next = self.data.settings.clone();
+        next.calendar_id = Some(id);
+        self.replace_settings(next.normalized()?)
+    }
+
+    fn replace_settings(&mut self, next: crate::settings::FinanceSettings) -> Result<(), String> {
         if next != self.data.settings {
             self.backup_before_edit()?;
             self.record(change::Change::Settings(Box::new(next)))?;
         }
-        self.snapshot()
+        Ok(())
     }
 
     /// Saves what Wallet held when read, or clears it, and projects saved provider data again.

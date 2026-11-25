@@ -492,6 +492,34 @@ fn consecutive_small_edits_share_one_retained_copy_until_the_revision_changes() 
 }
 
 #[test]
+fn the_renderer_cannot_point_sync_at_another_calendar() {
+    use crate::settings::FinanceSettings;
+    let mut storage = Storage::new(directory().join("store")).unwrap();
+    let pointed = |id: Option<&str>| FinanceSettings {
+        calendar_sync: true,
+        calendar_id: id.map(str::to_owned),
+        ..Default::default()
+    };
+    storage
+        .save_settings(pointed(Some("calendar-other")), false)
+        .unwrap();
+    assert_eq!(storage.data.settings.calendar_id, None);
+    assert!(storage.data.settings.calendar_sync);
+    storage.save_calendar_id("calendar-brief".into()).unwrap();
+    for importing in [false, true] {
+        storage
+            .save_settings(pointed(Some("calendar-other")), importing)
+            .unwrap();
+        assert_eq!(
+            storage.data.settings.calendar_id.as_deref(),
+            Some("calendar-brief")
+        );
+    }
+    storage.save_settings(pointed(None), false).unwrap();
+    assert_eq!(storage.data.settings.calendar_id, None);
+}
+
+#[test]
 fn settings_and_annotations_persist_apply_at_read_time_and_are_erased() {
     use crate::settings::FinanceSettings;
 
