@@ -248,6 +248,31 @@ fn a_backup_carries_documents_and_opens_them_on_another_mac_with_its_passphrase(
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn an_opened_copy_takes_its_types_extension() {
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    let key = DocumentKey::generate();
+    let contents = b"%PDF-synthetic".to_vec();
+    let saved = Document {
+        file_name: "Statement.html".into(),
+        media_type: "application/pdf".into(),
+        ..document(&contents)
+    };
+    let id = saved.id.clone();
+    storage
+        .add_documents(vec![(saved, key.seal(&id, &contents).unwrap())], &key)
+        .unwrap();
+    let opened = storage.open_document_copy(&id, &key).unwrap();
+    assert_eq!(
+        opened.file_name().unwrap().to_string_lossy(),
+        "Statement.pdf"
+    );
+    assert_eq!(fs::read(opened).unwrap(), contents);
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn tables(path: &std::path::Path) -> Vec<String> {
     let connection = rusqlite::Connection::open(path).unwrap();
     let mut statement = connection

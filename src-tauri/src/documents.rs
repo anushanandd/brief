@@ -177,6 +177,24 @@ impl Document {
         self.field(key).and_then(|field| field.ytd)
     }
 
+    /// A safe name for a copy of the original, with the extension its type takes rather than
+    /// the one it was imported with, so the Mac opens it as what it is.
+    pub fn copy_name(&self) -> String {
+        let extension = match self.media_type.as_str() {
+            "application/pdf" => "pdf",
+            "image/jpeg" => "jpg",
+            "image/png" => "png",
+            "image/heic" => "heic",
+            "text/csv" => "csv",
+            _ => "xlsx",
+        };
+        let stem = self
+            .file_name
+            .rsplit_once('.')
+            .map_or(self.file_name.as_str(), |(stem, _)| stem);
+        crate::files::safe_name(&format!("{stem}.{extension}"))
+    }
+
     /// Checks the saved form before it is persisted.
     pub fn validate(&self) -> Result<(), String> {
         let short =

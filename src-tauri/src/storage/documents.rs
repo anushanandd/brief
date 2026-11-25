@@ -207,7 +207,7 @@ impl Storage {
             .ok_or("That document was removed")?;
         let contents = self.document_contents(id, key)?;
         self.write_opened(
-            &crate::files::safe_name(&document.file_name),
+            &document.copy_name(),
             &contents,
             "Could not prepare the document",
         )
