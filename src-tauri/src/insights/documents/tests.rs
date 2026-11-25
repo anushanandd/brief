@@ -610,6 +610,24 @@ fn a_bonus_statement_counts_once_and_regular_pay_carries_forward() {
 }
 
 #[test]
+fn a_statement_that_does_not_balance_is_not_projected_from() {
+    let mut statement = pay_period(
+        "a",
+        ("2026-09-16", "2026-09-30", "2026-09-30"),
+        [4_000.0, 400.0, 500.0],
+        [72_000.0, 7_200.0, 9_000.0],
+    );
+    statement.checks = vec![crate::documents::Check {
+        label: "This period".into(),
+        passed: false,
+    }];
+    assert_eq!(pay_projections(2026, &[statement.clone()]), None);
+    // Once the user has looked over every figure, it is what it says.
+    statement.reviewed = true;
+    assert!(pay_projections(2026, &[statement]).is_some());
+}
+
+#[test]
 fn a_new_hires_partial_first_check_does_not_set_regular_pay() {
     let first = pay_period(
         "a",

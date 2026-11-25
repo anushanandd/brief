@@ -413,9 +413,9 @@ fn period_of(date: NaiveDate, periods: u32) -> u32 {
 /// statement that year, and regular pay for each period left. Regular pay is the period of
 /// the lower middle of the last three statements that print one, so a bonus or vest counts
 /// once, in the year so far. An employer whose statements don't print a period, the
-/// period's gross and federal withholding, and their year-to-date amounts can't be carried
-/// forward, so the whole projection is unavailable (`None`) rather than short by that
-/// employer.
+/// period's gross and federal withholding, and their year-to-date amounts, or whose latest
+/// statement doesn't balance, can't be carried forward, so the whole projection is
+/// unavailable (`None`) rather than short by that employer.
 pub fn pay_projections(year: i32, documents: &[Document]) -> Option<Vec<PayProjection>> {
     let mut statements = BTreeMap::<String, Vec<&Document>>::new();
     for document in documents.iter().filter(|document| {
@@ -447,10 +447,19 @@ pub fn pay_projections(year: i32, documents: &[Document]) -> Option<Vec<PayProje
                     .partial_cmp(&key(right))
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
+            // A reading that doesn't balance to net pay misread a figure, unless the user has
+            // since looked over every one.
+            let balanced = |document: &Document| {
+                document.reviewed || document.checks.iter().all(|check| check.passed)
+            };
             let document = *statements.last()?;
+            if !balanced(document) {
+                return None;
+            }
             let mut recent = statements
                 .iter()
                 .rev()
+                .filter(|statement| balanced(statement))
                 .filter_map(|statement| {
                     let periods = periods_per_year(
                         day(statement.period_start.as_deref())?,
