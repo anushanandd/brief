@@ -148,7 +148,8 @@ pub struct Workplace {
     pub unlabeled: f64,
     /// Matching and other employer money, which doesn't count against the limit.
     pub employer: f64,
-    /// The last day an export shows a contribution this year.
+    /// The last day `deferred` covers: the export's last contribution this year, or the
+    /// latest pay statement's date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub through: Option<NaiveDate>,
@@ -431,9 +432,9 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
     }
 
     // Pay statements: by year, what each period took for the 401(k) and for stock purchases,
-    // and each employer's latest year-to-date deferrals.
+    // and each employer's latest year-to-date and period deferrals.
     let mut pay_periods = BTreeMap::<i32, (i64, i64)>::new();
-    let mut latest_pay = BTreeMap::<String, (NaiveDate, i64)>::new();
+    let mut latest_pay = BTreeMap::<String, (NaiveDate, i64, i64)>::new();
     for document in documents
         .iter()
         .filter(|document| document.kind == DocumentKind::Payslip)
@@ -454,23 +455,29 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
             };
             minor_units(value.unwrap_or_default())
         };
+        let deferral = cents("pretax401k", false) + cents("roth401k", false);
         let period = pay_periods.entry(date.year()).or_default();
-        period.0 += cents("pretax401k", false) + cents("roth401k", false);
+        period.0 += deferral;
         period.1 += cents("espp", false);
         if date.year() == year {
             let employer = document.issuer.clone().unwrap_or_default();
+            let employer = latest_pay
+                .keys()
+                .find(|known| super::documents::same_payer(known, &employer))
+                .cloned()
+                .unwrap_or(employer);
             let deferred = cents("pretax401k", true) + cents("roth401k", true);
             if latest_pay
                 .get(&employer)
-                .is_none_or(|(known, _)| *known < date)
+                .is_none_or(|(known, ..)| *known < date)
             {
-                latest_pay.insert(employer, (date, deferred));
+                latest_pay.insert(employer, (date, deferred, deferral));
             }
         }
     }
     let paid_this_year = latest_pay
         .values()
-        .map(|(_, deferred)| deferred)
+        .map(|(_, deferred, _)| deferred)
         .sum::<i64>();
     let workplace = (plans.values().any(|plan| *plan == Plan::Workplace) || paid_this_year > 0)
         .then(|| {
@@ -483,20 +490,32 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
                     }
             });
             // Pay statements' year-to-date figure covers paychecks the plan export hasn't yet.
+            // Whichever source is ahead gives the total, the day it runs through, and the
+            // paycheck that repeats, so none is counted twice.
             let exported = deferrals.values().sum::<i64>();
-            let deferred = exported.max(paid_this_year);
             let dates = deferrals.keys().copied().collect::<Vec<_>>();
+            let from_pay_statements = paid_this_year > exported;
+            let (deferred, through, last) = if from_pay_statements {
+                let (date, _, period) = latest_pay
+                    .values()
+                    .max_by_key(|(date, ..)| *date)
+                    .copied()
+                    .unwrap_or_default();
+                (paid_this_year, Some(date), Some(period))
+            } else {
+                let last = dates.last().and_then(|date| deferrals.get(date)).copied();
+                (exported, latest, last)
+            };
             let year_end = NaiveDate::from_ymd_opt(year, 12, 31).expect("valid date");
-            let paychecks_left = cadence(&dates).zip(dates.last()).map(|(gap, last)| {
+            let paychecks_left = cadence(&dates).zip(through).map(|(gap, through)| {
                 let mut count = 0;
-                let mut next = *last + Duration::days(gap);
+                let mut next = through + Duration::days(gap);
                 while next <= year_end {
                     count += 1;
                     next += Duration::days(gap);
                 }
                 count
             });
-            let last = dates.last().and_then(|date| deferrals.get(date)).copied();
             let projected = paychecks_left
                 .zip(last)
                 .map(|(left, last)| deferred + i64::from(left) * last);
@@ -512,10 +531,10 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
                     .collect(),
                 limit,
                 deferred: from_minor(deferred),
-                from_pay_statements: paid_this_year > exported,
+                from_pay_statements,
                 unlabeled: from_minor(unlabeled),
                 employer: from_minor(employer),
-                through: latest,
+                through,
                 paychecks_left,
                 projected: projected.map(from_minor),
                 per_paycheck_to_max: per_paycheck_to_max.map(from_minor),

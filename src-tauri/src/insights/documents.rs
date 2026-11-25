@@ -136,7 +136,7 @@ pub struct Income {
 }
 
 /// Whether two names are the same payer: a shared word of four letters or more.
-fn same_payer(left: &str, right: &str) -> bool {
+pub(super) fn same_payer(left: &str, right: &str) -> bool {
     let words = |text: &str| {
         text.to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
