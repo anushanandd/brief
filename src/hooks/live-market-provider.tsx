@@ -9,6 +9,7 @@ import {
   compatibleMarketProjection,
   forSnapshot,
   subscribeLiveMarket,
+  withMarketBackfill,
   withMarketFrame,
   withMarketWeek,
   type LiveMarketState,
@@ -44,6 +45,11 @@ function useLiveMarketState() {
       setState((current) => withMarketWeek(current, history, changes, symbolKey)),
     [symbolKey],
   )
+  const acceptBackfill = useCallback(
+    (points: MarketHistory, changes?: ChartChanges) =>
+      setState((current) => withMarketBackfill(current, points, changes, symbolKey)),
+    [symbolKey],
+  )
   const rejectMarket = useCallback((error: string) => {
     setState((current) => ({ ...current, error }))
     appendRuntimeLog('Alpaca', 'Current market values unavailable', 'negative', error)
@@ -63,8 +69,9 @@ function useLiveMarketState() {
       acceptMarket,
       rejectMarket,
       acceptHistory,
+      acceptBackfill,
     )
-  }, [enabled, symbolKey, acceptMarket, rejectMarket, acceptHistory])
+  }, [enabled, symbolKey, acceptMarket, rejectMarket, acceptHistory, acceptBackfill])
   // Keyed on the view Rust computed, so an edit re-reads a frame projected at its settings.
   const viewKey = snapshotKey(base.data)
   const saved = useQuery({

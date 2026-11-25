@@ -7,7 +7,7 @@ import type { ChartChanges } from './schema'
 const MAX_LIVE_POINTS = 7 * 24 * 60
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 
-const minute = (time: number) => Math.floor(time / 60) * 60
+export const minute = (time: number) => Math.floor(time / 60) * 60
 
 export function appendLiveChartPoint(
   points: LivelinePoint[],

@@ -584,7 +584,12 @@ export async function startMarketStream(
   onUpdate: (market: MarketSnapshots) => void,
   onError: (message: string) => void,
   onHistory: (series: MarketHistory, changes?: ChartChanges) => void = () => undefined,
+  onBackfill: (points: MarketHistory, changes?: ChartChanges) => void = () => undefined,
 ): Promise<void> {
+  const changesOf = (payload: object) =>
+    'chartChanges' in payload && payload.chartChanges && typeof payload.chartChanges === 'object'
+      ? fromRust<ChartChanges>(payload.chartChanges)
+      : undefined
   const updates = new Channel<unknown>((payload) => {
     if (!payload || typeof payload !== 'object') return
     if ('kind' in payload && payload.kind === 'update' && 'market' in payload) {
@@ -595,13 +600,11 @@ export async function startMarketStream(
       // A malformed history only costs the detail; the live frame stays. Rust always sends
       // one, empty when it has no week, so its arrival settles the changes.
       const parsed = marketHistorySchema.safeParse(payload.chartSeries)
-      const changes =
-        'chartChanges' in payload &&
-        payload.chartChanges &&
-        typeof payload.chartChanges === 'object'
-          ? fromRust<ChartChanges>(payload.chartChanges)
-          : undefined
-      onHistory(parsed.success ? parsed.data : {}, changes)
+      onHistory(parsed.success ? parsed.data : {}, changesOf(payload))
+    } else if ('kind' in payload && payload.kind === 'backfill' && 'chartPoints' in payload) {
+      // A stream start's minutes, all at once; a malformed one only costs their detail.
+      const parsed = marketHistorySchema.safeParse(payload.chartPoints)
+      if (parsed.success) onBackfill(parsed.data, changesOf(payload))
     } else if (
       'kind' in payload &&
       payload.kind === 'error' &&

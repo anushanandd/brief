@@ -142,6 +142,9 @@ pub struct MarketStreamTick {
     /// backfill, or coalesced points): their changes would read the chart as of a minute
     /// already gone, so only the last carries them.
     pub latest: bool,
+    /// A stream start's backfill, sent at once: each changed minute with every symbol's price
+    /// then, oldest first. Empty for a live tick.
+    pub backfill: Vec<MarketFrame>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

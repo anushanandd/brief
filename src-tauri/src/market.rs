@@ -7,8 +7,9 @@
 //! The startup frame and each stream's first frame draw from the same cached bars, so a
 //! restarted stream keeps its detail. The fresh week and month arrive as a separate message;
 //! until then the renderer keeps the saved frame's changes rather than show one read from a
-//! partial line. The Holdings chart has its own pipeline and never replaces these
-//! subscriptions.
+//! partial line. Each stream start's day of minute bars arrives as one `backfill` message;
+//! live bars after it come one a minute, so a correction repairs its own minute. The Holdings
+//! chart has its own pipeline and never replaces these subscriptions.
 
 mod intraday;
 
@@ -349,6 +350,25 @@ impl LiveLines {
         }
     }
 
+    /// A run of points on each line at once, each replacing the one in its minute.
+    fn merge(&mut self, points: &BTreeMap<String, Vec<Value>>) {
+        for (id, incoming) in points {
+            let line = self.0.entry(id.clone()).or_default();
+            let mut by_minute: BTreeMap<i64, (i64, f64)> = line
+                .iter()
+                .map(|point| (point.0.div_euclid(60) * 60, *point))
+                .collect();
+            for point in incoming {
+                if let (Some(time), Some(value)) = (point["time"].as_i64(), point["value"].as_f64())
+                {
+                    let minute = time.div_euclid(60) * 60;
+                    by_minute.insert(minute, (minute, value));
+                }
+            }
+            *line = by_minute.into_values().collect();
+        }
+    }
+
     /// Each value chart's change over each window ending `now`, at these lines. Net worth
     /// draws the accounts' line, which leaves out the spending cards.
     fn changes(
@@ -448,6 +468,30 @@ fn market_chart_values(
         }
     }
     values
+}
+
+/// Each line's points at a backfill's minutes, oldest first: the committed snapshot valued at
+/// each minute's prices.
+fn backfill_points(
+    snapshot: &Snapshot,
+    settings: &crate::settings::FinanceSettings,
+    frames: &[providers::MarketFrame],
+    feed: &str,
+    actions: &[providers::CorporateAction],
+    today: chrono::NaiveDate,
+) -> Result<BTreeMap<String, Vec<Value>>, String> {
+    let mut points = BTreeMap::<String, Vec<Value>>::new();
+    for frame in frames {
+        let Ok(time) = DateTime::parse_from_rfc3339(&frame.as_of) else {
+            continue;
+        };
+        let quotes = live_quotes(&frame.snapshots, feed, snapshot, actions);
+        let projection = project(snapshot, settings, &quotes, true, today)?;
+        for (id, point) in market_chart_values(&projection, settings, time.timestamp()) {
+            points.entry(id).or_default().push(point);
+        }
+    }
+    Ok(points)
 }
 
 fn market_chart_series(
@@ -689,6 +733,41 @@ pub(crate) async fn start_market_stream(
                 let today = chrono::Local::now().date_naive();
                 let market = live_market(&tick.market, committed, actions);
                 let projection = project(committed, settings, &market.snapshots, false, today)?;
+                if !tick.backfill.is_empty() {
+                    // A stream start's minutes join the lines at once; live bars below stay one
+                    // a minute, so a correction still repairs its own minute.
+                    let points = backfill_points(
+                        committed,
+                        settings,
+                        &tick.backfill,
+                        &market.feed,
+                        actions,
+                        today,
+                    )?;
+                    let mut held = lines.lock().map_err(|_| "Market chart state unavailable")?;
+                    held.merge(&points);
+                    let now = points
+                        .values()
+                        .flatten()
+                        .filter_map(|point| point["time"].as_i64())
+                        .max()
+                        .unwrap_or_else(|| Utc::now().timestamp());
+                    let net_worth = crate::insights::rollup::without_cards(
+                        &projection.accounts,
+                        projection.net_worth,
+                        settings,
+                    );
+                    let changes = held.changes(&*storage.read_view()?, settings, net_worth, now);
+                    drop(held);
+                    drop(storage);
+                    return updates
+                        .send(serde_json::json!({
+                            "kind": "backfill",
+                            "chartPoints": points,
+                            "chartChanges": changes,
+                        }))
+                        .map_err(|error| error.to_string());
+                }
                 let chart_point = if let (Some(as_of), Some(chart_snapshots)) =
                     (tick.chart_as_of, tick.chart_snapshots)
                 {
@@ -1049,6 +1128,41 @@ mod tests {
         assert_eq!(value(&split_snapshot(10.0, 1_000.0), 100.0), Some(10_000.0));
         // Once the shares are a hundred at the new price, the quote applies.
         assert_eq!(value(&split_snapshot(100.0, 100.0), 101.0), Some(10_100.0));
+    }
+
+    #[test]
+    fn a_backfill_draws_every_minute_and_joins_the_lines_once() {
+        let snapshot = split_snapshot(2.0, 100.0);
+        let start = session::instant("2026-09-10T13:30:00Z").unwrap();
+        let frames: Vec<providers::MarketFrame> = (0..960)
+            .map(|minute| {
+                let as_of = (start + chrono::Duration::minutes(minute)).to_rfc3339();
+                let mut quotes = split_market(100.0 + minute as f64, 100.0).snapshots;
+                quotes.get_mut("TEST").unwrap().as_of = as_of.clone();
+                providers::MarketFrame {
+                    as_of,
+                    snapshots: quotes,
+                }
+            })
+            .collect();
+        let points = backfill_points(
+            &snapshot,
+            &crate::settings::FinanceSettings::default(),
+            &frames,
+            "iex",
+            &[],
+            chrono::NaiveDate::from_ymd_opt(2026, 9, 10).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(points["net-worth"].len(), 960);
+        // Two shares, a dollar higher each minute.
+        let value = |index: usize| points["net-worth"][index]["value"].as_f64().unwrap();
+        assert!((value(1) - value(0) - 2.0).abs() < 1e-6);
+        let mut lines = LiveLines::default();
+        lines.replace(&serde_json::json!({ "net-worth": [{ "time": 0, "value": 1.0 }] }));
+        lines.merge(&points);
+        assert_eq!(lines.0["net-worth"].len(), 961);
+        assert_eq!(lines.0["net-worth"][0], (0, 1.0));
     }
 
     #[test]

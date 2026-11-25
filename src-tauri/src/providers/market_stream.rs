@@ -556,23 +556,47 @@ pub(super) fn publish_market_backfill<F>(
 where
     F: FnMut(MarketStreamTick) -> Result<(), String>,
 {
-    let mut changed = Vec::new();
+    let mut changed = BTreeSet::new();
     for frame in backfill {
         if chart.frames.get(&frame.as_of) != Some(&frame.snapshots) {
-            changed.push(frame.as_of.clone());
+            changed.insert(frame.as_of.clone());
         }
         chart.frames.insert(frame.as_of, frame.snapshots);
     }
-    let last = changed.len().saturating_sub(1);
-    for (index, as_of) in changed.into_iter().enumerate() {
-        publish(MarketStreamTick {
-            market: market.clone(),
-            chart_snapshots: Some(chart.at(&as_of)),
-            chart_as_of: Some(as_of),
-            latest: index == last,
-        })?;
+    if changed.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    // One running map over every frame in time order gives each changed minute's prices.
+    let mut ordered: Vec<_> = chart
+        .frames
+        .iter()
+        .filter_map(|(as_of, frame)| {
+            Some((DateTime::parse_from_rfc3339(as_of).ok()?, as_of, frame))
+        })
+        .collect();
+    ordered.sort_by_key(|(time, ..)| *time);
+    let mut running = chart.seed.clone();
+    let mut frames = Vec::with_capacity(changed.len());
+    for (_, as_of, frame) in ordered {
+        running.extend(
+            frame
+                .iter()
+                .map(|(symbol, quote)| (symbol.clone(), quote.clone())),
+        );
+        if changed.contains(as_of) {
+            frames.push(MarketFrame {
+                as_of: as_of.clone(),
+                snapshots: running.clone(),
+            });
+        }
+    }
+    publish(MarketStreamTick {
+        market: market.clone(),
+        chart_snapshots: None,
+        chart_as_of: None,
+        latest: true,
+        backfill: frames,
+    })
 }
 
 pub(super) fn publish_pending_market_updates<F>(
@@ -594,6 +618,7 @@ where
             chart_as_of: None,
             chart_snapshots: None,
             latest: true,
+            backfill: Vec::new(),
         })?;
     } else {
         let times = std::mem::take(chart_times);
@@ -604,6 +629,7 @@ where
                 chart_snapshots: Some(chart.at(&as_of)),
                 chart_as_of: Some(as_of),
                 latest: index == last,
+                backfill: Vec::new(),
             })?;
         }
     }
@@ -994,6 +1020,99 @@ mod tests {
 
         state.forget("TEST");
         assert!(state.quotes.is_empty() && state.bars.is_empty());
+    }
+
+    /// A day of minute frames for `symbols` symbols, each moving one cent a minute.
+    fn day_of_frames(frames: usize, symbols: usize) -> (MarketSnapshots, Vec<MarketFrame>) {
+        let start = at("2026-09-18T13:30:00Z");
+        let quote = |symbol: &str, price: f64, as_of: &str| MarketSnapshot {
+            symbol: symbol.into(),
+            price,
+            previous_close: 100.0,
+            previous_close_as_of: Some("2026-09-17T20:00:00Z".into()),
+            daily_change_pct: 0.0,
+            weekly_change_pct: None,
+            weekly_reference_price: None,
+            weekly_reference_date: None,
+            as_of: as_of.into(),
+        };
+        let names: Vec<String> = (0..symbols)
+            .map(|index| format!("TEST{index:02}"))
+            .collect();
+        let seed = names
+            .iter()
+            .map(|name| (name.clone(), quote(name, 100.0, "2026-09-18T13:30:00Z")))
+            .collect();
+        let market = MarketSnapshots {
+            snapshots: seed,
+            session: "Regular market".into(),
+            feed: "iex".into(),
+            delay_minutes: 0,
+            as_of: None,
+            next_transition_at: None,
+            poll_interval_ms: None,
+            history_feed: "iex".into(),
+            history_delay_minutes: 0,
+        };
+        let frames = (0..frames)
+            .map(|minute| {
+                let as_of = (start + Duration::minutes(minute as i64))
+                    .with_timezone(&Utc)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                let price = 100.0 + minute as f64 / 100.0;
+                MarketFrame {
+                    snapshots: names
+                        .iter()
+                        .map(|name| (name.clone(), quote(name, price, &as_of)))
+                        .collect(),
+                    as_of,
+                }
+            })
+            .collect();
+        (market, frames)
+    }
+
+    #[test]
+    fn backfill_is_one_message() {
+        let (market, backfill) = day_of_frames(960, 30);
+        let mut chart = ChartFrames::new(market.snapshots.clone());
+        let mut published = Vec::new();
+        publish_market_backfill(&market, backfill.clone(), &mut chart, &mut |tick| {
+            published.push(tick.backfill);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].len(), 960);
+        assert!(published[0].iter().all(|frame| frame.snapshots.len() == 30));
+        assert!((published[0][959].snapshots["TEST00"].price - 109.59).abs() < 1e-9);
+        // The same frames again change nothing, so nothing is sent.
+        publish_market_backfill(&market, backfill, &mut chart, &mut |tick| {
+            published.push(tick.backfill);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(published.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "prints timings"]
+    fn backfill_timing() {
+        for frames in [390, 960] {
+            let (market, backfill) = day_of_frames(frames, 30);
+            let mut chart = ChartFrames::new(market.snapshots.clone());
+            let mut published = 0;
+            let started = Instant::now();
+            publish_market_backfill(&market, backfill, &mut chart, &mut |_| {
+                published += 1;
+                Ok(())
+            })
+            .unwrap();
+            println!(
+                "{frames} frames x 30 symbols: {} ms, {published} messages",
+                started.elapsed().as_millis()
+            );
+        }
     }
 
     #[test]

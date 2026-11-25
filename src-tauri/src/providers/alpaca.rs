@@ -234,6 +234,7 @@ impl Providers {
                             chart_snapshots: None,
                             chart_as_of: None,
                             latest: true,
+                            backfill: Vec::new(),
                         })?;
                     }
                     continue;
@@ -250,6 +251,7 @@ impl Providers {
                     chart_snapshots: None,
                     chart_as_of: None,
                     latest: true,
+                    backfill: Vec::new(),
                 })?;
             }
             if let Ok(backfill) = self.market_history(&symbols, &market).await {

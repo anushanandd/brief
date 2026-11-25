@@ -8,6 +8,7 @@ import {
   forSnapshot,
   liveMarketSeries,
   subscribeLiveMarket,
+  withMarketBackfill,
   withMarketFrame,
   withMarketHistory,
   withMarketWeek,
@@ -374,6 +375,45 @@ it('only adds detail to a line through launch and a snapshot change, and resets 
   // Another set of symbols starts over, seeded from its own saved frame when there is one.
   expect(forSnapshot(state, 'OTHER', '2:B', undefined).series).toEqual({})
   expect(forSnapshot(state, 'OTHER', '2:B', saved).series.accounts).toHaveLength(line.length)
+})
+
+it('joins a stream start’s backfill to the lines in one step', () => {
+  const held: LiveMarketState = {
+    symbolKey: 'TEST',
+    series: {
+      total: [
+        { time: 0, value: 1 },
+        { time: 630, value: 2 },
+      ],
+    },
+  }
+  const points = {
+    total: [
+      { time: 600, value: 3 },
+      { time: 960, value: 4 },
+    ],
+  }
+  let state = withMarketBackfill(held, points, dayChange(1), 'TEST')
+  // Each minute's point replaces the one held in it; earlier points stay.
+  expect(state.series.total).toEqual([
+    { time: 0, value: 1 },
+    { time: 600, value: 3 },
+    { time: 960, value: 4 },
+  ])
+  // Before the week settles the lines, the changes wait with the frames'.
+  expect(state.changes).toBeUndefined()
+  expect(state.pendingChanges).toEqual(dayChange(1))
+  state = withMarketBackfill({ ...state, settled: true }, points, dayChange(2), 'TEST')
+  expect(state.changes).toEqual(dayChange(2))
+  // Another set of symbols' backfill is ignored.
+  expect(withMarketBackfill(state, points, dayChange(9), 'OTHER')).toBe(state)
+})
+
+it('hands a backfill message to its listener', () => {
+  const backfill = vi.fn()
+  subscribeLiveMarket(['TEST'], 10000, vi.fn(), vi.fn(), vi.fn(), backfill)
+  startCall(0)[6]?.({ total: [{ time: 60, value: 1 }] }, dayChange(1))
+  expect(backfill).toHaveBeenCalledWith({ total: [{ time: 60, value: 1 }] }, dayChange(1))
 })
 
 it('joins the intraday week to the frame and keeps ticks that arrived after it', () => {

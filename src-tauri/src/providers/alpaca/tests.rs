@@ -265,18 +265,20 @@ fn groups_minute_bars_and_preserves_price_references() {
     let mut chart = ChartFrames::new(seed);
     let mut published = Vec::new();
     let mut publish = |tick: MarketStreamTick| {
-        published.push((tick.chart_as_of.unwrap(), tick.latest));
+        published.push(
+            tick.backfill
+                .into_iter()
+                .map(|frame| frame.as_of)
+                .collect::<Vec<_>>(),
+        );
         Ok(())
     };
     publish_market_backfill(&market, frames.clone(), &mut chart, &mut publish).unwrap();
     publish_market_backfill(&market, frames, &mut chart, &mut publish).unwrap();
-    // Only the run's last minute reads the changes, so they never step through the session.
+    // The run goes as one message, so its changes are read once; frames already sent aren't.
     assert_eq!(
         published,
-        [
-            ("2026-09-08T01:00:00Z".to_owned(), false),
-            ("2026-09-08T01:01:00Z".to_owned(), true)
-        ]
+        [["2026-09-08T01:00:00Z", "2026-09-08T01:01:00Z"]]
     );
     assert_eq!(AlpacaMarketSession::Overnight.history_feed(), "boats");
     assert_eq!(AlpacaMarketSession::Overnight.history_delay_minutes(), 15);
