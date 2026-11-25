@@ -417,9 +417,9 @@ impl Providers {
         Ok(corporate_actions::normalized(actions))
     }
 
-    /// Two years of daily closes for each symbol; a symbol Alpaca has none for maps to an empty
-    /// list. A symbol whose request fails is left out, and the whole call fails only when every
-    /// request did.
+    /// Two years of daily closes for each symbol, many symbols to a request; a symbol Alpaca
+    /// has none for maps to an empty list. A group whose pages fail or run out is left out, and
+    /// the whole call fails only when every group did.
     pub(super) async fn sync_security_history_from_alpaca(
         &self,
         credentials: &AlpacaCredentials,
@@ -431,24 +431,41 @@ impl Providers {
             .to_string();
         let mut histories = BTreeMap::new();
         let mut failure = None;
-        for symbol in symbols {
-            let path = format!("/v2/stocks/{symbol}/bars");
-            let payload = self
-                .alpaca_request(
+        for chunk in symbols.chunks(HISTORY_SYMBOLS_PER_REQUEST) {
+            let joined = chunk.join(",");
+            let parameters = [
+                ("symbols", joined.as_str()),
+                ("timeframe", "1Day"),
+                ("start", since.as_str()),
+                ("limit", "10000"),
+                ("feed", "iex"),
+                ("adjustment", adjustment),
+            ];
+            let mut read: BTreeMap<String, Vec<Value>> = chunk
+                .iter()
+                .map(|symbol| (symbol.clone(), Vec::new()))
+                .collect();
+            let pages = self
+                .alpaca_pages(
                     credentials,
-                    &path,
-                    &[
-                        ("timeframe", "1Day"),
-                        ("start", since.as_str()),
-                        ("limit", "1000"),
-                        ("feed", "iex"),
-                        ("adjustment", adjustment),
-                    ],
+                    "/v2/stocks/bars",
+                    &parameters,
+                    HISTORY_PAGES,
+                    |payload| {
+                        for (symbol, bars) in payload["bars"].as_object().into_iter().flatten() {
+                            if let Some(history) = read.get_mut(symbol) {
+                                history.extend(parse_alpaca_history(bars));
+                            }
+                        }
+                        Ok(())
+                    },
                 )
                 .await;
-            match payload {
-                Ok(payload) => {
-                    histories.insert(symbol.clone(), parse_alpaca_history(&payload));
+            match pages {
+                Ok(true) => histories.extend(read),
+                Ok(false) => {
+                    failure =
+                        failure.or(Some("Alpaca's daily closes ran past the page limit".into()))
                 }
                 Err(error) => failure = failure.or(Some(error)),
             }
@@ -556,7 +573,7 @@ impl Providers {
     ) -> Result<Value, String> {
         let request = self
             .http
-            .get(format!("https://data.alpaca.markets{path}"))
+            .get(format!("{}{path}", self.alpaca_base))
             .header("APCA-API-KEY-ID", &credentials.key_id)
             .header("APCA-API-SECRET-KEY", &credentials.secret_key)
             .query(parameters);
@@ -585,6 +602,9 @@ pub fn normalize_stock_symbols(symbols: Vec<String>) -> Vec<String> {
 const CORPORATE_ACTIONS_AHEAD_DAYS: i64 = 120;
 const CORPORATE_ACTION_SYMBOLS_PER_REQUEST: usize = 50;
 const CORPORATE_ACTION_PAGES: usize = 20;
+/// Two years is about 500 daily bars a symbol, so fifty fill three of Alpaca's 10,000-bar pages.
+const HISTORY_SYMBOLS_PER_REQUEST: usize = 50;
+const HISTORY_PAGES: usize = 6;
 
 /// The symbols whose daily closes price an account's past: Plaid stock-plan holdings, and every
 /// symbol a SnapTrade account holds or changed shares of, so its history can be rebuilt from
@@ -895,10 +915,9 @@ pub(super) fn parse_market_bar_frames(
         .collect()
 }
 
-pub(super) fn parse_alpaca_history(payload: &Value) -> Vec<Value> {
-    payload
-        .get("bars")
-        .and_then(Value::as_array)
+/// One symbol's daily bars as dated closes.
+pub(super) fn parse_alpaca_history(bars: &Value) -> Vec<Value> {
+    bars.as_array()
         .into_iter()
         .flatten()
         .filter_map(|bar| {

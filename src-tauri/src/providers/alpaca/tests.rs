@@ -26,12 +26,10 @@ async fn empty_market_requests_match_frontend_shape_without_credentials() {
 #[test]
 fn parses_available_alpaca_daily_closes() {
     assert_eq!(
-        parse_alpaca_history(&json!({
-            "bars": [
-                { "t": "2026-08-28T04:00:00Z", "c": 211.82 },
-                { "t": "2026-08-29T04:00:00Z", "c": null }
-            ]
-        })),
+        parse_alpaca_history(&json!([
+            { "t": "2026-08-28T04:00:00Z", "c": 211.82 },
+            { "t": "2026-08-29T04:00:00Z", "c": null }
+        ])),
         vec![json!({ "date": "2026-08-28", "value": 211.82 })]
     );
 }
@@ -282,6 +280,39 @@ fn groups_minute_bars_and_preserves_price_references() {
     );
     assert_eq!(AlpacaMarketSession::Overnight.history_feed(), "boats");
     assert_eq!(AlpacaMarketSession::Overnight.history_delay_minutes(), 15);
+}
+
+#[tokio::test]
+async fn closes_for_many_symbols_take_a_few_requests() {
+    let (base, asked) = crate::providers::tests::serve_locally(|path, _| match path {
+        "/v2/stocks/bars" => (
+            200,
+            json!({
+                "bars": { "TEST00": [{ "t": "2026-09-01T04:00:00Z", "c": 100.0 }] },
+                "next_page_token": null
+            }),
+        ),
+        _ => (200, json!({ "bars": [] })),
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.alpaca_base = base;
+    let symbols: Vec<String> = (0..12).map(|index| format!("TEST{index:02}")).collect();
+    let credentials = AlpacaCredentials {
+        key_id: "test".into(),
+        secret_key: "test".into(),
+    };
+    let histories = providers
+        .sync_security_history_from_alpaca(&credentials, &symbols, "split")
+        .await
+        .unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert_eq!(histories.len(), 12);
+    assert_eq!(
+        histories["TEST00"],
+        [json!({ "date": "2026-09-01", "value": 100.0 })]
+    );
+    // A symbol Alpaca has no closes for maps to none.
+    assert!(histories["TEST11"].is_empty());
 }
 
 #[test]
