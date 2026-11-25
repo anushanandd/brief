@@ -267,7 +267,9 @@ impl ItemSync<'_> {
             .await;
         let website = cache.institution_url.clone();
         if self.item.investments {
-            return self.sync_investments(website.as_deref()).await;
+            return self
+                .sync_investments(website.as_deref(), cache.data.as_ref())
+                .await;
         }
         let ((), (balances, fetched_at)) =
             tokio::try_join!(self.sync_transactions(cache), self.fetch_balances())?;
@@ -296,14 +298,20 @@ impl ItemSync<'_> {
                 .extend(cash.ids.iter().map(|id| (id.clone(), start.clone())));
         }
         if self.billed(LIABILITIES) && !cash.credit_ids.is_empty() {
-            self.sync_liabilities(&mut data, &cash.credit_ids).await;
+            self.sync_liabilities(&mut data, &cash.credit_ids, cache.data.as_ref())
+                .await;
         }
         Ok(data)
     }
 
     /// Holdings, their securities, and the accounts that hold them. Investment activity is a
-    /// billed product that fails on its own: holdings still commit without it.
-    async fn sync_investments(&self, website: Option<&str>) -> Result<PlaidData, ProviderError> {
+    /// billed product that fails on its own: holdings still commit without it, and the
+    /// activity saved last time stays.
+    async fn sync_investments(
+        &self,
+        website: Option<&str>,
+        saved: Option<&PlaidData>,
+    ) -> Result<PlaidData, ProviderError> {
         const ENDPOINT: &str = "/investments/holdings/get";
         let investments = self
             .measured(
@@ -332,8 +340,16 @@ impl ItemSync<'_> {
                     data.investment_transactions = transactions;
                     data.securities.extend(securities);
                 }
-                Err(error) => self.warn(&mut data, "investment activity not updated", error),
+                Err(error) => {
+                    if let Some(saved) = saved {
+                        data.investment_transactions = saved.investment_transactions.clone();
+                        data.investment_history_accounts =
+                            saved.investment_history_accounts.clone();
+                    }
+                    self.warn(&mut data, "investment activity not updated", error);
+                }
             }
+            keep_traded_securities(&mut data, saved);
         }
         Ok(data)
     }
@@ -429,8 +445,13 @@ impl ItemSync<'_> {
     }
 
     /// Liabilities, a billed product: card statement details are optional, so balances and
-    /// transactions still commit when it fails.
-    async fn sync_liabilities(&self, data: &mut PlaidData, credit_ids: &[String]) {
+    /// transactions still commit when it fails, with the cards' details saved last time.
+    async fn sync_liabilities(
+        &self,
+        data: &mut PlaidData,
+        credit_ids: &[String],
+        saved: Option<&PlaidData>,
+    ) {
         match self
             .read(
                 LIABILITIES,
@@ -458,6 +479,13 @@ impl ItemSync<'_> {
                     }
                     _ => "statement details not updated",
                 };
+                data.liabilities.extend(
+                    saved
+                        .into_iter()
+                        .flat_map(|saved| &saved.liabilities)
+                        .filter(|row| account_id(row).is_some_and(|id| credit_ids.contains(&id)))
+                        .cloned(),
+                );
                 self.warn(data, what, error);
             }
         }
@@ -562,6 +590,39 @@ fn account_id(value: &Value) -> Option<String> {
 
 fn account_ids<'a>(values: impl Iterator<Item = &'a Value>) -> Vec<String> {
     values.filter_map(account_id).collect()
+}
+
+/// Adds the saved securities that `data`'s investment transactions name and it lacks, since
+/// kept rows may predate what Plaid sent this time.
+fn keep_traded_securities(data: &mut PlaidData, saved: Option<&PlaidData>) {
+    let Some(saved) = saved else {
+        return;
+    };
+    let id = |value: &Value| {
+        value
+            .get("security_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let have = data
+        .securities
+        .iter()
+        .filter_map(id)
+        .collect::<BTreeSet<_>>();
+    let traded = data
+        .investment_transactions
+        .iter()
+        .filter_map(id)
+        .collect::<BTreeSet<_>>();
+    data.securities.extend(
+        saved
+            .securities
+            .iter()
+            .filter(|security| {
+                id(security).is_some_and(|id| traded.contains(&id) && !have.contains(&id))
+            })
+            .cloned(),
+    );
 }
 
 fn transaction_id(transaction: &Value) -> Option<String> {

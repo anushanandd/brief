@@ -699,6 +699,65 @@ async fn one_failed_item_keeps_its_saved_accounts() {
     );
 }
 
+#[tokio::test]
+async fn a_failed_product_keeps_its_last_rows() {
+    let bill = json!({ "account_id": "card", "minimum_payment_amount": 25.0 });
+    let trade = json!({
+        "investment_transaction_id": "buy", "account_id": "plan", "security_id": "fund",
+        "date": "2026-08-03", "type": "buy",
+    });
+    let fund = json!({ "security_id": "fund", "ticker_symbol": "FUND" });
+    let mut cache = PlaidCache::default();
+    let mut card = saved("cursor-card", vec![account("card", "credit")]);
+    card.data.as_mut().unwrap().liabilities = vec![bill.clone()];
+    cache.items.insert("cards".into(), card);
+    let mut plan = saved("cursor-plan", vec![]);
+    let plan_data = plan.data.as_mut().unwrap();
+    plan_data.investment_accounts = vec![account("plan", "investment")];
+    plan_data.investment_transactions = vec![trade.clone()];
+    plan_data.investment_history_accounts = vec!["plan".into()];
+    plan_data.securities = vec![fund.clone()];
+    cache.items.insert("plan".into(), plan);
+    let investments = PlaidItem {
+        investments: true,
+        ..bank("plan")
+    };
+    let (results, _) = sync_locally(
+        vec![bank("cards"), investments],
+        &cache,
+        PlaidSyncOptions {
+            liabilities: true,
+            investment_transactions: true,
+        },
+        |path, _| match path {
+            "/transactions/sync" => synced("cursor-card-2", vec![]),
+            BALANCES => (200, json!({ "accounts": [account("card", "credit")] })),
+            "/investments/holdings/get" => (
+                200,
+                json!({ "accounts": [account("plan", "investment")], "holdings": [], "securities": [] }),
+            ),
+            _ => refused("PRODUCT_NOT_READY"),
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results).unwrap();
+    assert_eq!(data.liabilities, [bill]);
+    assert_eq!(data.investment_transactions, [trade]);
+    assert_eq!(data.investment_history_accounts, ["plan"]);
+    assert_eq!(data.securities, [fund]);
+    assert_eq!(data.warnings.len(), 2, "{:?}", data.warnings);
+    // The kept rows are saved again, so a second failure still has them.
+    assert_eq!(
+        cache.items["cards"]
+            .data
+            .as_ref()
+            .unwrap()
+            .liabilities
+            .len(),
+        1
+    );
+}
+
 #[test]
 fn an_item_with_no_cache_that_fails_only_warns() {
     let failed = || {
