@@ -796,7 +796,10 @@ impl Database {
     fn load_documents(&self) -> Result<Vec<crate::documents::Document>, String> {
         let mut statement = self
             .connection
-            .prepare("SELECT value_json FROM documents ORDER BY id")
+            // The order `add_documents` keeps them in, which the state hash covers.
+            .prepare(
+                "SELECT value_json FROM documents ORDER BY json_extract(value_json, '$.importedAt'), id",
+            )
             .map_err(db_error)?;
         let rows = statement
             .query_map([], |row| row.get::<_, String>(0))

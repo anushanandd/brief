@@ -96,6 +96,41 @@ fn documents_are_sealed_kept_with_edits_and_removed_with_their_originals() {
 }
 
 #[test]
+fn two_documents_imported_on_different_days_reopen_without_replay() {
+    let root = directory();
+    let mut storage = Storage::new(root.clone()).unwrap();
+    let key = DocumentKey::generate();
+    let (mut earlier, mut later) = (document(b"synthetic one"), document(b"synthetic two"));
+    // The one imported later sorts first by id.
+    if earlier.id < later.id {
+        std::mem::swap(&mut earlier, &mut later);
+    }
+    earlier.imported_at = "2026-10-14T12:00:00Z".into();
+    later.imported_at = "2026-10-15T12:00:00Z".into();
+    for (document, contents) in [(earlier, b"synthetic one"), (later, b"synthetic two")] {
+        let sealed = key.seal(&document.id, contents).unwrap();
+        storage
+            .add_documents(vec![(document, sealed)], &key)
+            .unwrap();
+    }
+    let path = storage.database_path().to_owned();
+    drop(storage);
+    let (_, tables) = change::authoritative(&Database::open(&path).unwrap()).unwrap();
+    assert_eq!(tables, change::Tables::Current);
+    let check = change::check(
+        &Database::open_read_only(&path).unwrap(),
+        chrono::Utc::now(),
+    );
+    assert_eq!(
+        check.outcome,
+        change::Outcome::Matches,
+        "{:?}",
+        check.detail
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reading_a_statement_in_history_again_replaces_only_its_descriptions() {
     let directory = directory();
     let mut storage = super::statements::storage_with_plaid_cash(&directory);

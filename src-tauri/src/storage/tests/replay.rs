@@ -149,6 +149,12 @@ fn a_synthetic_life_replays_to_the_saved_state() {
     // Reopened, the saved tables are the state the log records.
     let saved = change::state_hash(&storage.data).unwrap();
     drop(storage);
+    let database = Database::open(&directory.join("finance-state.sqlite3")).unwrap();
+    assert_eq!(
+        change::authoritative(&database).unwrap().1,
+        change::Tables::Current
+    );
+    drop(database);
     let storage = Storage::new(directory.clone()).unwrap();
     assert_eq!(change::state_hash(&storage.data).unwrap(), saved);
     assert_eq!(storage.database.logged_state().unwrap(), Some(saved));
