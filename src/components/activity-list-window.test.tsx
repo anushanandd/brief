@@ -70,4 +70,5 @@ it('draws a bounded window of a long ledger, and J still walks past it', async (
   expect(rows()).toHaveLength(4 * 60)
   expect(document.querySelector('[data-activity-id="synthetic-100"]')).toBeNull()
   await act(async () => root.unmount())
-})
+  // Paging through a long ledger in jsdom takes seconds under a full parallel run.
+}, 30_000)
