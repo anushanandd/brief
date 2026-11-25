@@ -386,7 +386,6 @@ fn a_card_credit_belongs_to_whoever_its_purchase_was_for() {
     let mut snapshot = json!({
         "updatedAt": "2026-09-16T12:00:00Z",
         "netWorth": -100.0, "holdings": [], "netWorthHistory": [],
-        "spending": { "monthTotal": 0, "categories": [] },
         "accounts": [{ "id": "plaid:card", "name": "Card", "institution": "Bank", "type": "credit", "value": -100.0, "currency": "USD" }],
         "transactions": [
             theirs,
@@ -1113,7 +1112,7 @@ fn a_payment_to_a_person_is_spent_on_the_calendar() {
     let mut snapshot: Snapshot = serde_json::from_value(json!({
         "updatedAt": "2026-09-16T12:00:00Z", "netWorth": 0,
         "accounts": [account("plaid:checking", "cash", 1_000.0)],
-        "holdings": [], "netWorthHistory": [], "spending": { "monthTotal": 0, "categories": [] },
+        "holdings": [], "netWorthHistory": [],
         "transactions": [
             friend,
             txn("lunch", "2026-09-03", "Corner Cafe", "Food And Drink", -20.0, Kind::Expense),
@@ -1210,7 +1209,7 @@ fn an_employer_seen_only_in_deposits_leaves_the_withholding_projection_unknown()
     let mut snapshot: Snapshot = serde_json::from_value(json!({
         "updatedAt": "2026-09-16T12:00:00Z", "netWorth": 0,
         "accounts": [account("plaid:checking", "cash", 1_000.0)],
-        "holdings": [], "netWorthHistory": [], "spending": { "monthTotal": 0, "categories": [] },
+        "holdings": [], "netWorthHistory": [],
         "transactions": [txn(
             "pay", "2026-09-15", "Sample Works PAYROLL", "Income", 3_000.0, Kind::Income,
         )],

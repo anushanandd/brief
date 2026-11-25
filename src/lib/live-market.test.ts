@@ -235,7 +235,6 @@ it('keeps annotation-aware account income and classified ledger evidence through
   expect(live.accounts[0]?.value).toBe(100)
   expect(live.accounts[0]?.investmentIncomeYtd).toBe(12)
   expect(live.transactions).toBe(saved.transactions)
-  expect(live.spending).toBe(saved.spending)
 })
 
 const dayChange = (change: number): ChartChanges => [

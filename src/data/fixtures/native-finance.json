@@ -410,17 +410,6 @@
     }
   },
   "revision": 2,
-  "spending": {
-    "categories": [
-      {
-        "color": "#c9684b",
-        "name": "Dining",
-        "percent": 100.0,
-        "value": 5.13
-      }
-    ],
-    "monthTotal": 5.13
-  },
   "syncWarnings": [],
   "trades": [
     {

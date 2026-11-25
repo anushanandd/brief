@@ -510,8 +510,8 @@ fn annotations_are_applied_by_the_native_view_projection() {
     let projected = view(&annotations);
     assert_eq!(projected["transactions"][0]["category"], "Travel");
     assert_eq!(projected["transactions"][0]["benefitConfirmed"], true);
-    assert_eq!(projected["spending"]["monthTotal"], 5.13);
-    assert_eq!(projected["spending"]["categories"][0]["name"], "Travel");
+    // This month's spending is the insights' answer; the snapshot keeps no second one.
+    assert!(projected.get("spending").is_none());
     let mut transfer = annotations;
     transfer.get_mut("coffee").unwrap().category = Some("Transfer".into());
     let reclassified = view(&transfer);
@@ -519,7 +519,6 @@ fn annotations_are_applied_by_the_native_view_projection() {
         reclassified["transactions"][0]["classification"]["kind"],
         "transfer"
     );
-    assert_eq!(reclassified["spending"]["monthTotal"], 0.0);
 }
 
 #[test]

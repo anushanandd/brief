@@ -18,6 +18,20 @@ const leg = (id: string, amount: number, accountId: string, transferPairId?: str
     pending: false,
   })
 
+const purchase = (id: string, amount: number) =>
+  transaction({
+    id,
+    merchant: id,
+    category: 'Shopping',
+    date: '2026-09-09',
+    postedOn: '2026-09-09',
+    amount,
+    account: 'Card',
+    accountId: 'plaid:card',
+    classification: classification('expense'),
+    pending: false,
+  })
+
 describe('buildChartEventGroups', () => {
   it('keeps external money transfers directional on the all-accounts chart', () => {
     const data = seedSnapshot()
@@ -65,7 +79,6 @@ describe('buildChartEventGroups', () => {
     const data = seedSnapshot()
     data.updatedAt = '2026-09-10T20:00:00Z'
     data.netWorth = 100_000
-    data.spending.monthTotal = 2_000
     data.transactions = [
       transaction({
         id: 'salary',
@@ -192,5 +205,19 @@ describe('buildChartEventGroups', () => {
       .flatMap(({ events }) => events)
       .map(({ title }) => title)
     expect(titles.toSorted()).toEqual(['Internal transfer', 'unpaired in', 'unpaired out'])
+  })
+
+  it("marks a purchase by Rust's spending for the saved month", () => {
+    const data = seedSnapshot()
+    data.updatedAt = '2026-09-10T20:00:00Z'
+    data.calendarDate = '2026-09-10'
+    data.transactions = [purchase('Smaller', -800), purchase('Larger', -1_200)]
+    data.trades = []
+    if (!data.insights) throw new Error('Expected insights')
+    data.insights.activityMonths = [{ period: '2026-09', spent: 10_000, income: 0, net: -10_000 }]
+    const titles = buildChartEventGroups(data, 'net-worth', 0)
+      .flatMap(({ events }) => events)
+      .map(({ title }) => title)
+    expect(titles).toEqual(['Larger'])
   })
 })

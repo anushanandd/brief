@@ -90,7 +90,9 @@ export function buildChartEventGroups(
 ): ChartEventGroup[] {
   const relevantAccounts = chartAccountIds(data, accountId)
   const includesAccount = (id?: string) => !relevantAccounts || (!!id && relevantAccounts.has(id))
-  const transactionThreshold = Math.max(500, Math.abs(data.spending.monthTotal) * 0.1)
+  const month = savedDay(data).slice(0, 7)
+  const spent = data.insights?.activityMonths.find(({ period }) => period === month)?.spent ?? 0
+  const transactionThreshold = Math.max(500, Math.abs(spent) * 0.1)
   const transferThreshold = Math.max(1_000, Math.abs(data.netWorth) * 0.005)
   const events: ChartEvent[] = []
   const transferPairs = new Map<string, string>()

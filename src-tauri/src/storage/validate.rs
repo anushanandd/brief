@@ -1,8 +1,7 @@
 //! Snapshot and reference validation applied before every commit.
 use super::*;
 use crate::finance_contract::{
-    Account, AccountMovement, Change, Holding, Performance, PossibleDuplicate, Spending, Trade,
-    Transaction,
+    Account, AccountMovement, Change, Holding, Performance, PossibleDuplicate, Trade, Transaction,
 };
 
 pub(super) fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
@@ -56,9 +55,6 @@ pub(super) fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
         || !valid_points(&snapshot.benchmark_history, false)
     {
         return Err("Snapshot history is not ordered, unique, and finite".into());
-    }
-    if !spending_reconciles(&snapshot.spending) {
-        return Err("Spending totals do not reconcile".into());
     }
     if !snapshot
         .brokerage_performance
@@ -274,40 +270,6 @@ fn valid_transaction_changes(changes: &[crate::finance_contract::TransactionChan
         })
 }
 
-/// Non-negative category totals with unique names that sum to the month and, when the month
-/// has spending, to 100 percent, give or take the half hundredth each rounded percent can be
-/// off by.
-fn spending_reconciles(spending: &Spending) -> bool {
-    let rounding = (spending.categories.len() as f64 * 0.005).max(0.02);
-    let total: f64 = spending
-        .categories
-        .iter()
-        .map(|category| category.value)
-        .sum();
-    let percent: f64 = spending
-        .categories
-        .iter()
-        .map(|category| category.percent)
-        .sum();
-    let names = spending
-        .categories
-        .iter()
-        .map(|category| category.name.as_str())
-        .collect::<BTreeSet<_>>();
-    spending.month_total.is_finite()
-        && spending.month_total >= 0.0
-        && spending.categories.iter().all(|category| {
-            category.value.is_finite()
-                && category.value >= 0.0
-                && category.percent.is_finite()
-                && category.percent >= 0.0
-        })
-        && (total - spending.month_total).abs() <= 0.011
-        && names.len() == spending.categories.len()
-        && (spending.month_total <= 0.0 || (percent - 100.0).abs() <= rounding)
-        && (spending.month_total != 0.0 || percent.abs() <= 0.001)
-}
-
 fn valid_brokerage_performance(performance: &Performance, ids: &BTreeSet<&str>) -> bool {
     (performance.account_id == "total" || ids.contains(performance.account_id.as_str()))
         && performance.current_value.is_finite()
@@ -443,40 +405,4 @@ pub(super) fn valid_performance_points(points: &[PerformancePoint], method: Opti
                 point.net_deposits.is_some()
             }
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::finance_contract::Allocation;
-
-    fn month(percents: &[f64]) -> Spending {
-        Spending {
-            month_total: 100.0 * percents.len() as f64,
-            categories: percents
-                .iter()
-                .enumerate()
-                .map(|(index, percent)| Allocation {
-                    name: format!("Category {index}"),
-                    value: 100.0,
-                    percent: *percent,
-                    color: String::new(),
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn a_month_of_many_categories_may_round_past_a_hundredth_but_never_further() {
-        // Thirteen shares rounded up by half a hundredth each: rounding, not a wrong total.
-        assert!(spending_reconciles(&month(&[7.695; 13])));
-        let mut rounded = [7.69; 13];
-        rounded[0] = 7.76;
-        assert!(spending_reconciles(&month(&rounded)));
-        // Beyond what rounding can explain, it's still refused.
-        rounded[0] = 8.0;
-        assert!(!spending_reconciles(&month(&rounded)));
-        // A few categories keep the tolerance they always had.
-        assert!(!spending_reconciles(&month(&[50.0, 50.03])));
-    }
 }

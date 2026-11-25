@@ -460,7 +460,6 @@ mod tests {
             ],
             "holdings": [],
             "transactions": [],
-            "spending": {"monthTotal": 0.0, "categories": []},
             "netWorthHistory": [
                 {"date": "2026-09-28", "value": 1_400.0},
                 {"date": "2026-09-29", "value": 1_450.0},

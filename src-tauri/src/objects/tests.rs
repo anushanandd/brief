@@ -266,7 +266,6 @@ fn every_stored_field_has_a_place_to_be_seen() {
         "netWorthProvisional",
         "accountMovements",
         "transactionChanges",
-        "spending",
         "netWorthHistory",
         "netWorthHistoryEstimated",
         "benchmarkHistory",

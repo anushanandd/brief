@@ -1,4 +1,4 @@
-//! Transaction categories, duplicate detection, and month spending.
+//! Transaction categories and duplicate detection.
 use super::*;
 
 pub(super) fn possible_duplicate(
@@ -171,59 +171,6 @@ pub(super) fn category_name(
             ),
             label: None,
         },
-    }
-}
-
-/// This month's posted spending by category, largest first; a split counts each part under
-/// its own category.
-pub(super) fn spending(transactions: &[Transaction], month_start: NaiveDate) -> Spending {
-    let mut by_category = BTreeMap::<String, Decimal>::new();
-    for transaction in transactions {
-        let Some(date) = iso_date(transaction.posted_on.as_deref())
-            .and_then(|posted| crate::insights::calendar::parse_date(&posted))
-        else {
-            continue;
-        };
-        let spent = transaction
-            .classification
-            .as_ref()
-            .is_some_and(|classification| classification.spending);
-        if date < month_start || !spent {
-            continue;
-        }
-        for (category, amount) in transaction.parts() {
-            *by_category.entry(category.to_owned()).or_default() +=
-                decimal_f64(amount).unwrap_or_default().abs();
-        }
-    }
-    let month_total = by_category.values().copied().sum::<Decimal>();
-    let mut categories = by_category.into_iter().collect::<Vec<_>>();
-    categories.sort_by_key(|(_, value)| std::cmp::Reverse(*value));
-    Spending {
-        month_total: money(month_total),
-        categories: categories
-            .into_iter()
-            .enumerate()
-            .map(|(index, (name, value))| {
-                let lower = name.to_ascii_lowercase();
-                let color = if lower.contains("food") || lower.contains("dining") {
-                    "#c9684b"
-                } else {
-                    SPENDING_COLORS[index % SPENDING_COLORS.len()]
-                };
-                let percent = if month_total.is_zero() {
-                    Decimal::ZERO
-                } else {
-                    value / month_total * Decimal::ONE_HUNDRED
-                };
-                Allocation {
-                    name,
-                    value: money(value),
-                    percent: money(percent),
-                    color: color.into(),
-                }
-            })
-            .collect(),
     }
 }
 

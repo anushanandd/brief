@@ -20,7 +20,7 @@ fn synthetic_report() -> PeriodReport {
     .collect();
     let snapshot = json!({
         "updatedAt": "2026-09-30T21:00:00Z", "netWorth": 11_480.5, "accounts": [],
-        "netWorthHistory": [], "spending": { "monthTotal": 0, "categories": [] },
+        "netWorthHistory": [],
         "brokeragePerformance": [
             { "accountId": "total", "name": "Combined", "institution": "1 account",
               "currentValue": 11_480.5, "performanceMethod": "time-weighted", "points": points },
@@ -139,7 +139,7 @@ fn the_summary_never_reads_a_split_as_a_loss() {
     let holding = |shares: f64, price: f64| {
         typed(&json!({
             "updatedAt": "2026-10-07T00:00:00Z", "netWorth": 0.0, "accounts": [],
-            "netWorthHistory": [], "spending": { "monthTotal": 0, "categories": [] },
+            "netWorthHistory": [],
             "brokeragePerformance": [], "transactions": [], "trades": [],
             "holdings": [{
                 "ticker": "TEST", "name": "Test", "accountId": "brokerage", "shares": shares,
@@ -170,7 +170,7 @@ fn shares_rebuild_from_the_accounts_whose_shares_are_counted() {
     elsewhere.account_id = "unreported".into();
     let snapshot = typed(&json!({
         "updatedAt": "2026-09-30T00:00:00Z", "netWorth": 0.0, "accounts": [],
-        "netWorthHistory": [], "spending": { "monthTotal": 0, "categories": [] },
+        "netWorthHistory": [],
         "brokeragePerformance": [], "transactions": [],
         "holdings": [holding("brokerage", Some(10.0)), holding("unreported", None)],
         "trades": [trade("a", "BUY", "2026-09-05", "TEST", -50.0, None), elsewhere],

@@ -743,7 +743,6 @@ function scenarioFinance() {
       netWorth: scenario.snaptradeReference ? 300 : -2_100,
       benchmarkHistory: [],
       netWorthHistory: [{ date: '2026-09-03', value: scenario.snaptradeReference ? 300 : -2_100 }],
-      spending: { monthTotal: 0, categories: [] },
       accounts: [
         // Rust always sends the combined row first.
         account({

@@ -92,7 +92,6 @@ pub struct Snapshot {
     /// different amount, ones that vanished, ones the bank amended, and new ones.
     #[serde(default)]
     pub transaction_changes: Vec<TransactionChange>,
-    pub spending: Spending,
     pub net_worth_history: Vec<Point>,
     #[serde(default)]
     pub net_worth_history_estimated: bool,
@@ -1082,19 +1081,6 @@ pub enum TransactionChangeKind {
 pub struct Point {
     pub date: String,
     pub value: f64,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
-pub struct Allocation {
-    pub name: String,
-    pub value: f64,
-    pub percent: f64,
-    pub color: String,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct Spending {
-    pub month_total: f64,
-    pub categories: Vec<Allocation>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

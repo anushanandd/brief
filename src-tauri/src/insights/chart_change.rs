@@ -425,7 +425,6 @@ mod tests {
         let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
             "updatedAt": "2026-09-08T12:00:00Z", "netWorth": 0, "accounts": [],
             "holdings": [], "transactions": [], "netWorthHistory": [],
-            "spending": { "monthTotal": 0, "categories": [] },
         }))
         .unwrap();
         let settings = FinanceSettings {

@@ -4,18 +4,18 @@ use std::{
     str::FromStr,
 };
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rust_decimal::{prelude::ToPrimitive, Decimal, RoundingStrategy};
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::{
     finance_contract::{
-        Account, AccountChange, AccountMovement, Allocation, Change, Counterparty, CreditApr,
-        CreditLiability, DividendRecord, FixedIncome, HistoryCheck, Holding, MarketProjection,
-        OptionContract, Performance, PerformancePoint, Point, PossibleDuplicate, Provenance,
-        SecurityIdentifiers, Snapshot, Source, Spending, Trade, Transaction, TransactionChange,
-        TransactionChangeKind, TransactionLocation,
+        Account, AccountChange, AccountMovement, Change, Counterparty, CreditApr, CreditLiability,
+        DividendRecord, FixedIncome, HistoryCheck, Holding, MarketProjection, OptionContract,
+        Performance, PerformancePoint, Point, PossibleDuplicate, Provenance, SecurityIdentifiers,
+        Snapshot, Source, Trade, Transaction, TransactionChange, TransactionChangeKind,
+        TransactionLocation,
     },
     providers::{CorporateAction, MarketSnapshot, ProviderSync},
     storage::Annotation,
@@ -55,9 +55,6 @@ use wallet::*;
 
 const COLORS: [&str; 6] = [
     "#232424", "#71877c", "#b87543", "#9d9588", "#6f7680", "#a39b8e",
-];
-const SPENDING_COLORS: [&str; 6] = [
-    "#477d75", "#4f78a8", "#b58a3f", "#7d6da5", "#a45f79", "#79924b",
 ];
 pub(crate) use gains::{long_term_on, replay, OpenLot, Replay, Sale, WASH_DAYS};
 pub(crate) use imported::{card, provider_activity, reconciles};
@@ -281,9 +278,6 @@ pub fn project(
         &today[..4],
     );
 
-    let month_start = calendar_date.with_day(1).unwrap_or(calendar_date);
-    let spending = spending(&transactions, month_start);
-
     if incomplete {
         warnings.push("Totals exclude balances without a USD value".into());
     }
@@ -353,7 +347,6 @@ pub fn project(
         dividend_history,
         recurring_streams: Vec::new(),
         account_links: account_links.clone(),
-        spending,
         last_change: change,
         provider_status: None,
         recovery: None,
@@ -402,9 +395,6 @@ pub fn apply_edits(
         .map_err(|_| "Committed snapshot timestamp is invalid")?;
     let calendar_date = refresh_changes::saved_day(snapshot)
         .ok_or("Committed snapshot calendar date is invalid")?;
-    let month_start = calendar_date
-        .with_day(1)
-        .ok_or("Committed snapshot calendar date is invalid")?;
     crate::transaction_policy::apply(
         &mut snapshot.transactions,
         snapshot.accounts.iter().map(|account| {
@@ -423,7 +413,6 @@ pub fn apply_edits(
         embedder,
         cards,
     );
-    snapshot.spending = spending(&snapshot.transactions, month_start);
     let year = calendar_date.format("%Y").to_string();
     for account in &mut snapshot.accounts {
         // Only investment accounts carry income; the projection set it for them.

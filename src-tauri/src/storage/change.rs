@@ -546,7 +546,6 @@ mod tests {
             }],
             "holdings": [],
             "transactions": [],
-            "spending": {"monthTotal": 0.0, "categories": []},
             "netWorthHistory": []
         }))
         .unwrap();
