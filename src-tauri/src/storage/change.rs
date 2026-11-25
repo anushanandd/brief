@@ -373,17 +373,10 @@ pub(crate) fn check(database: &crate::database::Database, now: DateTime<Utc>) ->
         }
         Err(ReplayError::Failed(error)) => return result(Outcome::Failed, 0, Some(error)),
     };
-    let saved = (|| {
-        let before = database.logged_state()?;
-        let saved = database
-            .load()?
-            .map(|state| state_hash(&state))
-            .transpose()?;
-        let after = database.logged_state()?;
-        Ok::<_, String>(saved.is_some_and(|saved| {
-            before.as_deref() == Some(saved.as_str()) || after.as_deref() == Some(&saved)
-        }))
-    })();
+    let saved = database.logged_and_saved().and_then(|(logged, saved)| {
+        let saved = saved.map(|state| state_hash(&state)).transpose()?;
+        Ok(saved.is_some() && saved == logged)
+    });
     match (replayed, saved) {
         (None, _) => result(Outcome::Failed, 0, Some("The change log is empty".into())),
         (Some(_), Ok(true)) => result(Outcome::Matches, count, None),

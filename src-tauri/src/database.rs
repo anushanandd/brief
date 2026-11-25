@@ -512,6 +512,15 @@ impl Database {
         Ok(changesets::latest(&self.connection)?.map(|changeset| changeset.state))
     }
 
+    /// The hash the latest changeset recorded and the saved tables, read in one transaction so
+    /// a commit can't land between the two reads.
+    pub(crate) fn logged_and_saved(
+        &self,
+    ) -> Result<(Option<String>, Option<FinanceState>), String> {
+        let _read = self.connection.unchecked_transaction().map_err(db_error)?;
+        Ok((self.logged_state()?, self.load()?))
+    }
+
     /// The latest checkpoint and every changeset since, oldest first, for replay.
     pub(crate) fn since_checkpoint(&self) -> Result<Vec<Changeset>, String> {
         changesets::since_checkpoint(&self.connection)
