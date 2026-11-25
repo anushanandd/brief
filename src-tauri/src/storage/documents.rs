@@ -1,7 +1,7 @@
 //! Documents in storage: what Brief read is finance state, committed like any edit; the
 //! encrypted originals go to `documents.sqlite3` first, so a document never names a file that
 //! isn't there.
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{collections::BTreeSet, path::PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -189,20 +189,11 @@ impl Storage {
             .find(|document| document.id == id)
             .ok_or("That document was removed")?;
         let contents = self.document_contents(id, key)?;
-        let directory = self.opened_directory()?;
-        if directory.exists() {
-            fs::remove_dir_all(&directory).map_err(|_| "Could not clear the previous document")?;
-        }
-        fs::create_dir_all(&directory).map_err(|_| "Could not prepare the document")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
-                .map_err(|_| "Could not prepare the document")?;
-        }
-        let path = directory.join(crate::files::safe_name(&document.file_name));
-        crate::files::write_private(&path, &contents, "Could not prepare the document")?;
-        Ok(path)
+        self.write_opened(
+            &crate::files::safe_name(&document.file_name),
+            &contents,
+            "Could not prepare the document",
+        )
     }
 
     /// Replaces a document's reading with a new one, keeping every value the user typed and
