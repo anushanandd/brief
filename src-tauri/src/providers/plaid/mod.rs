@@ -264,7 +264,13 @@ impl Providers {
         let result = cancellable_link_poll(
             session.cancel.subscribe(),
             session.expires,
-            self.poll_link_inner(provider, session_id, session.link, browser_completed),
+            self.poll_link_inner(
+                provider,
+                session_id,
+                session.generation,
+                session.link,
+                browser_completed,
+            ),
         )
         .await;
         let mut links = self
@@ -305,11 +311,13 @@ impl Providers {
     }
 
     /// Trades a one-time public token for the item's access token, saving it at once, then
-    /// names the item's institution when Plaid can say.
+    /// names the item's institution when Plaid can say. Plaid has made the Item by now, so the
+    /// saves check only that the credentials are the ones the link began with, never whether
+    /// its session is still open.
     async fn exchange_public_token(
         &self,
         credentials: &PlaidCredentials,
-        session_id: &str,
+        generation: u64,
         public_token: &str,
         investments: bool,
     ) -> Result<(), String> {
@@ -333,7 +341,9 @@ impl Providers {
         };
         // Public tokens are one-time credentials. Persist each access token before
         // any optional metadata request or the next exchange can fail.
-        self.mutate_link_vault(session_id, |vault| upsert_plaid_item(vault, new_item))?;
+        self.mutate_vault(Some(generation), false, |vault| {
+            upsert_plaid_item(vault, new_item)
+        })?;
 
         let item = self
             .plaid_read(
@@ -366,7 +376,7 @@ impl Providers {
             None
         };
         if institution_id.is_some() || institution_name.is_some() {
-            self.mutate_link_vault(session_id, |vault| {
+            self.mutate_vault(Some(generation), false, |vault| {
                 update_plaid_items(vault, |items| {
                     if let Some(stored) = items.iter_mut().find(|item| item.item_id == item_id) {
                         stored.institution_id = institution_id;
@@ -382,6 +392,7 @@ impl Providers {
         &self,
         provider: &str,
         session_id: &str,
+        generation: u64,
         pending: PendingLink,
         browser_completed: bool,
     ) -> Result<LinkStatus, String> {
@@ -440,7 +451,7 @@ impl Providers {
                     }
                     self.exchange_public_token(
                         &credentials,
-                        session_id,
+                        generation,
                         &public_token,
                         investments,
                     )

@@ -550,6 +550,13 @@ fn a_ledger_that_keeps_changing_fails_the_walk_after_its_attempts() {
     );
 }
 
+fn credentials() -> PlaidCredentials {
+    PlaidCredentials {
+        client_id: "client-synthetic".into(),
+        secret: "secret-synthetic".into(),
+    }
+}
+
 fn bank(id: &str) -> PlaidItem {
     PlaidItem {
         item_id: id.into(),
@@ -605,12 +612,8 @@ async fn sync_locally(
     let (base, asked) = serve_locally(answer);
     let mut providers = Providers::new().unwrap();
     providers.plaid_base = base;
-    let credentials = PlaidCredentials {
-        client_id: "client-synthetic".into(),
-        secret: "secret-synthetic".into(),
-    };
     let results = providers
-        .sync_items(&credentials, items, cache, options, &|_| {})
+        .sync_items(&credentials(), items, cache, options, &|_| {})
         .await;
     let asked = asked.lock().unwrap().clone();
     (results, asked)
@@ -694,4 +697,31 @@ async fn one_failed_item_keeps_its_saved_accounts() {
             .all(|path| ["/transactions/sync", BALANCES].contains(&path.as_str())),
         "{asked:?}"
     );
+}
+
+#[tokio::test]
+async fn an_exchanged_token_is_saved_after_its_session_was_cancelled() {
+    let (base, _) = serve_locally(|path, _| match path {
+        "/item/public_token/exchange" => (
+            200,
+            json!({ "item_id": "item-new", "access_token": "access-new", "request_id": "r" }),
+        ),
+        _ => refused("ITEM_NOT_FOUND"),
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.plaid_base = base;
+    // No session is open any more: it was cancelled while Plaid answered.
+    let result = providers
+        .exchange_public_token(&credentials(), 0, "public-synthetic", false)
+        .await;
+    assert!(result.is_ok(), "{result:?}");
+    let items = providers
+        .read_secret::<Vec<PlaidItem>>(PLAID_ITEMS_KEY)
+        .unwrap()
+        .unwrap_or_default();
+    let saved = items
+        .iter()
+        .map(|item| (item.item_id.as_str(), item.access_token.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(saved, [("item-new", "access-new")]);
 }

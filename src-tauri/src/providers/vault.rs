@@ -330,6 +330,7 @@ pub(super) fn read_keychain<T: DeserializeOwned>(user: &str) -> Result<Option<T>
     }
 }
 
+#[cfg_attr(test, allow(dead_code))]
 pub(super) fn write_keychain<T: Serialize>(user: &str, value: &T) -> Result<(), String> {
     let encoded = serde_json::to_string(value).map_err(|error| error.to_string())?;
     crate::keychain::write(KEYCHAIN_SERVICE, user, encoded.as_bytes())
@@ -355,12 +356,32 @@ pub(super) fn migrate_legacy_credentials() -> Result<CredentialVault, String> {
     Ok(vault)
 }
 
+#[cfg(not(test))]
 pub(super) fn read_protected_vault() -> Result<Option<CredentialVault>, String> {
     read_keychain(CREDENTIAL_VAULT_KEY)
 }
 
+#[cfg(not(test))]
 pub(super) fn write_protected_vault(vault: &CredentialVault) -> Result<(), String> {
     write_keychain(CREDENTIAL_VAULT_KEY, vault)
+}
+
+// Tests keep the vault in memory on their own thread, so none reads or writes the Keychain.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_VAULT: std::cell::RefCell<CredentialVault> =
+        std::cell::RefCell::default();
+}
+
+#[cfg(test)]
+pub(super) fn read_protected_vault() -> Result<Option<CredentialVault>, String> {
+    Ok(Some(TEST_VAULT.with(|vault| vault.borrow().clone())))
+}
+
+#[cfg(test)]
+pub(super) fn write_protected_vault(vault: &CredentialVault) -> Result<(), String> {
+    TEST_VAULT.with(|saved| *saved.borrow_mut() = vault.clone());
+    Ok(())
 }
 
 pub(super) fn persist_vault_change(

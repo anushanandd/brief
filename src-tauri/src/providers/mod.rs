@@ -62,6 +62,7 @@ pub fn one_ticker(ticker: Option<String>) -> Result<Option<String>, String> {
 use http::{ProviderDiagnostic, ProviderError};
 
 const KEYCHAIN_SERVICE: &str = "com.brief.finance.providers";
+#[cfg_attr(test, allow(dead_code))]
 const CREDENTIAL_VAULT_KEY: &str = "credential-vault-v2";
 const PLAID_CREDENTIALS_KEY: &str = "plaid-credentials";
 const PLAID_ITEMS_KEY: &str = "plaid-items";
