@@ -996,6 +996,26 @@ fn portable_backup_round_trips_edits_and_invalid_restore_preserves_state() {
 }
 
 #[test]
+fn a_backup_restores_whatever_its_size() {
+    let root = directory();
+    let backup = root.join("large.sqlite3");
+    let mut storage = Storage::new(root.join("store")).unwrap();
+    storage.export_backup(&backup, None, None).unwrap();
+    // SQLite reads only the pages its header counts, so a sparse tail makes the file larger
+    // than any cap without writing to disk.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&backup)
+        .unwrap()
+        .set_len(600 * 1024 * 1024)
+        .unwrap();
+    storage.inspect_backup(&backup, None).unwrap();
+    storage.import_backup(&backup, None, None).unwrap();
+    drop(storage);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_note_on_a_purchase_leaves_investment_summaries_current() {
     let cards = crate::insights::benefits::Catalog::default();
     let row = |id: &str, merchant: &str, category: &str, amount: f64| {

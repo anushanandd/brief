@@ -113,7 +113,7 @@ function FinancialBackup() {
   const restoreBackup = (path: string) =>
     runTask(setBusy, 'restore', 'Could not restore backup', async () => {
       await authenticateSensitiveAction()
-      const snapshot = await restoreFinanceBackup(path, restorePassphrase)
+      const { snapshot, lockedDocuments } = await restoreFinanceBackup(path, restorePassphrase)
       setFinanceSnapshot(queryClient, snapshot)
       setPendingRestore(null)
       setRestorePassphrase('')
@@ -122,7 +122,14 @@ function FinancialBackup() {
         queryClient.invalidateQueries({ queryKey: ['provider-connections'] }),
         queryClient.invalidateQueries({ queryKey: ['data-health'] }),
       ])
-      toast.success('Backup restored')
+      toast.success(
+        'Backup restored',
+        lockedDocuments
+          ? {
+              description: `Originals of ${countOf(lockedDocuments, 'document')} open only on the Mac that saved them.`,
+            }
+          : undefined,
+      )
     })
 
   return (

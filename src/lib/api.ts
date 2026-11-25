@@ -10,6 +10,7 @@ import type { CardRulesChange } from './bindings/CardRulesChange'
 import type { CatalogCard } from './bindings/CatalogCard'
 import type { DocumentImport as NativeDocumentImport } from './bindings/DocumentImport'
 import type { PeriodAsOf } from './bindings/PeriodAsOf'
+import type { RestoredBackup as NativeRestoredBackup } from './bindings/RestoredBackup'
 import { previewFinanceSettings } from './finance-settings'
 import { ledgerCallSchema, type LedgerCall } from './ledger-view'
 import { fromRust } from './rust-json'
@@ -200,10 +201,10 @@ export async function getActivityTotals(ids: readonly string[]): Promise<Activit
 }
 
 /** Replaces the saved data, so ⌘Z must not put the old timeline's edits back onto it. */
-async function replacingData(replace: Promise<FinanceSnapshot>) {
-  const snapshot = await replace
+async function replacingData<T>(replace: Promise<T>) {
+  const replaced = await replace
   forgetEdits()
-  return snapshot
+  return replaced
 }
 
 export async function recoverFinanceState(restore: boolean): Promise<FinanceSnapshot> {
@@ -221,13 +222,16 @@ export async function inspectFinanceBackup(path: string): Promise<BackupInfo> {
   return invoke<BackupInfo>('inspect_finance_backup', { path })
 }
 
+export type RestoredBackup = Omit<NativeRestoredBackup, 'snapshot'> & { snapshot: FinanceSnapshot }
+
+/** The restored data, and how many of its documents' originals only another Mac opens. */
 export async function restoreFinanceBackup(
   path: string,
   passphrase?: string,
-): Promise<FinanceSnapshot> {
+): Promise<RestoredBackup> {
   if (!isTauri()) throw new Error('Desktop app only')
   return replacingData(
-    invoke<FinanceSnapshot>('restore_finance_backup', { path, passphrase: passphrase || null }),
+    invoke<RestoredBackup>('restore_finance_backup', { path, passphrase: passphrase || null }),
   )
 }
 

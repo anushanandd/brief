@@ -629,9 +629,27 @@ impl Database {
             .map_err(db_error)
     }
 
-    pub fn validate_backup(path: &Path) -> Result<(), String> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_| "Backup is not a readable SQLite database".to_string())?;
+    /// Drops the documents' originals and key a backup carries, which belong in
+    /// `documents.sqlite3`, and vacuums so no page of them is left to copy.
+    pub fn drop_document_tables(&mut self) -> Result<(), String> {
+        self.connection
+            .execute_batch(
+                "DROP TABLE IF EXISTS document_files; DROP TABLE IF EXISTS document_key; VACUUM;",
+            )
+            .map_err(db_error)
+    }
+
+    /// Checks that `path` is a Brief database this build can open, without reading its pages.
+    pub fn check_brief_file(path: &Path) -> Result<(), String> {
+        Self::check_identity(&Self::open_backup(path)?)
+    }
+
+    fn open_backup(path: &Path) -> Result<Connection, String> {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| "Backup is not a readable SQLite database".to_string())
+    }
+
+    fn check_identity(connection: &Connection) -> Result<(), String> {
         let application_id = connection
             .query_row("PRAGMA application_id", [], |row| row.get::<_, u32>(0))
             .map_err(db_error)?;
@@ -651,6 +669,12 @@ impl Database {
         if version > DATABASE_SCHEMA_VERSION {
             return Err("This backup requires a newer version of Brief".into());
         }
+        Ok(())
+    }
+
+    pub fn validate_backup(path: &Path) -> Result<(), String> {
+        let connection = Self::open_backup(path)?;
+        Self::check_identity(&connection)?;
         let integrity = connection
             .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
             .map_err(db_error)?;

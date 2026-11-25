@@ -247,3 +247,107 @@ fn a_backup_carries_documents_and_opens_them_on_another_mac_with_its_passphrase(
     assert!(third.document_contents(&id, &there).is_err());
     fs::remove_dir_all(root).unwrap();
 }
+
+fn tables(path: &std::path::Path) -> Vec<String> {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let mut statement = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .unwrap();
+    let names = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    names
+}
+
+#[test]
+fn a_restore_leaves_no_document_tables_in_the_finance_database() {
+    let root = directory();
+    let mut storage = Storage::new(root.join("store")).unwrap();
+    let key = DocumentKey::generate();
+    let contents = b"synthetic pay statement".to_vec();
+    let saved = document(&contents);
+    let id = saved.id.clone();
+    storage
+        .add_documents(vec![(saved, key.seal(&id, &contents).unwrap())], &key)
+        .unwrap();
+    let backup = root.join("backup.sqlite3");
+    storage
+        .export_backup(&backup, Some(&key), Some("correct horse"))
+        .unwrap();
+    assert!(tables(&backup).contains(&"document_files".to_owned()));
+
+    storage.import_backup(&backup, Some(&key), None).unwrap();
+    let live = tables(storage.database_path());
+    assert!(!live.contains(&"document_files".to_owned()), "{live:?}");
+    assert!(!live.contains(&"document_key".to_owned()), "{live:?}");
+    assert_eq!(storage.document_contents(&id, &key).unwrap(), contents);
+
+    // A document deleted after the restore is gone from the next backup too.
+    storage.delete_documents(std::slice::from_ref(&id)).unwrap();
+    let next = root.join("next.sqlite3");
+    storage.export_backup(&next, Some(&key), None).unwrap();
+    let carried = rusqlite::Connection::open(&next)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'document_files'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    assert_eq!(carried, 0);
+    drop(storage);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn originals_are_restored_one_at_a_time() {
+    let root = directory();
+    let mut storage = Storage::new(root.join("store")).unwrap();
+    let (here, elsewhere) = (DocumentKey::generate(), DocumentKey::generate());
+    let originals = [&b"synthetic one"[..], b"synthetic two", b"synthetic three"];
+    let documents = originals.map(document);
+    storage
+        .add_documents(
+            documents
+                .iter()
+                .zip(originals)
+                .take(2)
+                .map(|(document, contents)| {
+                    (document.clone(), here.seal(&document.id, contents).unwrap())
+                })
+                .collect(),
+            &here,
+        )
+        .unwrap();
+    // The third was sealed by another Mac whose key the backup doesn't carry.
+    let locked = &documents[2];
+    storage
+        .add_documents(
+            vec![(
+                locked.clone(),
+                elsewhere.seal(&locked.id, originals[2]).unwrap(),
+            )],
+            &elsewhere,
+        )
+        .unwrap();
+    let backup = root.join("backup.sqlite3");
+    storage.export_backup(&backup, Some(&here), None).unwrap();
+
+    let mut other = Storage::new(root.join("other")).unwrap();
+    assert_eq!(other.import_backup(&backup, Some(&here), None).unwrap(), 1);
+    for (document, contents) in documents.iter().zip(originals).take(2) {
+        assert_eq!(
+            other.document_contents(&document.id, &here).unwrap(),
+            contents
+        );
+    }
+    // The locked original is kept as it is, for the Mac whose key opens it.
+    assert_eq!(
+        other.document_contents(&locked.id, &elsewhere).unwrap(),
+        originals[2]
+    );
+    drop((storage, other));
+    fs::remove_dir_all(root).unwrap();
+}

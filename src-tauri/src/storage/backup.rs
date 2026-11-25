@@ -213,59 +213,78 @@ impl Storage {
         })
     }
 
-    /// Puts a backup's document originals in place: as they are when this Mac sealed them,
-    /// otherwise opened with the backup's key under `passphrase` and sealed again with this
-    /// Mac's. Returns how many couldn't be opened.
+    /// Puts the document originals the database at `copy` carries into `documents.sqlite3`, one
+    /// at a time: as they are when this Mac sealed them, opened with `theirs` (the backup's key)
+    /// and sealed again with this Mac's when it can, and otherwise as they are, unless a copy is
+    /// already here, for the Mac whose key opens them. Returns how many this Mac can't open.
     fn restore_document_files(
         &self,
+        copy: &Path,
+        key: Option<&DocumentKey>,
+        theirs: Option<&DocumentKey>,
+    ) -> Result<usize, String> {
+        let here = key.map(DocumentKey::fingerprint);
+        let mut store = None;
+        let mut locked = 0;
+        DocumentFiles::each_in(copy, |id, fingerprint, sealed| {
+            let store = match &mut store {
+                Some(store) => store,
+                empty => empty.insert(DocumentFiles::open(&self.documents_path()?)?),
+            };
+            let opened = theirs
+                .filter(|theirs| theirs.fingerprint() == fingerprint)
+                .and_then(|theirs| theirs.open(&id, &sealed).ok());
+            match (key, opened) {
+                _ if here.as_ref() == Some(&fingerprint) => store.put(&id, &fingerprint, &sealed),
+                (Some(key), Some(contents)) => {
+                    store.put(&id, &key.fingerprint(), &key.seal(&id, &contents)?)
+                }
+                _ => {
+                    locked += 1;
+                    store.put_missing(&id, &fingerprint, &sealed)
+                }
+            }
+        })?;
+        Ok(locked)
+    }
+
+    /// Restores the backup at `source` whole: its state and change log, statements, and saved
+    /// sessions and summaries. Its document originals go to `documents.sqlite3` first, never into
+    /// the finance database. Returns how many originals this Mac can't open.
+    pub fn import_backup(
+        &mut self,
         source: &Path,
         key: Option<&DocumentKey>,
         passphrase: Option<&str>,
     ) -> Result<usize, String> {
-        let files = DocumentFiles::read_backup(source)?;
-        if files.is_empty() {
-            return Ok(0);
-        }
-        let Some(key) = key else {
-            return Ok(files.len());
-        };
+        // Not a Brief backup, or a wrong passphrase, stops the restore before anything is copied.
+        Database::check_brief_file(source)?;
         let theirs = match (DocumentFiles::read_backup_key(source)?, passphrase) {
             (Some((_, Some(wrapped))), Some(passphrase)) => {
                 Some(DocumentKey::unwrap(&wrapped, passphrase)?)
             }
             _ => None,
         };
-        let store = DocumentFiles::open(&self.documents_path()?)?;
-        let mut locked = 0;
-        for (id, fingerprint, sealed) in files {
-            if fingerprint == key.fingerprint() {
-                store.put(&id, &fingerprint, &sealed)?;
-            } else if let Some(contents) = theirs
-                .as_ref()
-                .filter(|theirs| theirs.fingerprint() == fingerprint)
-                .and_then(|theirs| theirs.open(&id, &sealed).ok())
-            {
-                store.put(&id, &key.fingerprint(), &key.seal(&id, &contents)?)?;
-            } else {
-                locked += 1;
-            }
+        let (temporary, database, next) = self.validated_backup_copy(source)?;
+        // Originals go in before the state is swapped, so no restored document lacks its file.
+        let locked = self.restore_document_files(temporary.path(), key, theirs.as_ref())?;
+        let installed = self.install_backup(temporary, database, next);
+        // A failed install in recovery leaves the shown copy, not the user's documents, so
+        // nothing is pruned by it.
+        if installed.is_ok() || self.recovery.is_none() {
+            self.prune_document_files()?;
         }
-        Ok(locked)
+        installed.map(|()| locked)
     }
 
-    pub fn import_backup(
+    /// Replaces the finance database with the validated copy `database` holds at `next`.
+    fn install_backup(
         &mut self,
-        source: &Path,
-        key: Option<&DocumentKey>,
-        passphrase: Option<&str>,
+        temporary: Scratch,
+        mut database: Database,
+        mut next: FinanceState,
     ) -> Result<(), String> {
-        // A wrong passphrase stops the restore before anything changes.
-        if let (Some((_, Some(wrapped))), Some(passphrase)) =
-            (DocumentFiles::read_backup_key(source)?, passphrase)
-        {
-            DocumentKey::unwrap(&wrapped, passphrase)?;
-        }
-        let (temporary, mut database, mut next) = self.validated_backup_copy(source)?;
+        database.drop_document_tables()?;
         next.revision = self
             .data
             .revision
@@ -296,8 +315,6 @@ impl Storage {
         self.data = next;
         self.pending = None;
         self.recovery = None;
-        self.restore_document_files(source, key, passphrase)?;
-        self.prune_document_files()?;
         Ok(())
     }
 
@@ -309,9 +326,6 @@ impl Storage {
         let metadata = fs::metadata(source).map_err(|_| "Backup cannot be read")?;
         if !metadata.is_file() || metadata.len() == 0 {
             return Err("Backup is empty or is not a file".into());
-        }
-        if metadata.len() > 512 * 1024 * 1024 {
-            return Err("Backup exceeds 512 MB".into());
         }
         let temporary = super::generations::scratch(self.data_directory()?);
         Database::copy_backup(source, temporary.path())?;

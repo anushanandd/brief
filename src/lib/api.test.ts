@@ -226,4 +226,12 @@ describe('replacing saved data', () => {
       expect(takeLastEdit()).toBeUndefined()
     }
   })
+
+  it('hands back how many restored originals only another Mac opens', async () => {
+    mockedInvoke.mockResolvedValueOnce({ snapshot: {}, lockedDocuments: 2 })
+    await expect(restoreFinanceBackup('/backup.sqlite3')).resolves.toEqual({
+      snapshot: {},
+      lockedDocuments: 2,
+    })
+  })
 })

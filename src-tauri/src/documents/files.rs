@@ -158,8 +158,29 @@ impl DocumentFiles {
             .map_err(error)
     }
 
-    /// The files a backup carries, as `(id, key fingerprint, sealed)`.
-    pub fn read_backup(source: &Path) -> Result<Vec<(String, String, Vec<u8>)>, String> {
+    /// Saves a file unless one with its id is already here, so a copy this Mac can open is never
+    /// replaced by one it can't.
+    pub fn put_missing(
+        &self,
+        id: &str,
+        key_fingerprint: &str,
+        sealed: &[u8],
+    ) -> Result<(), String> {
+        self.connection
+            .execute(
+                "INSERT OR IGNORE INTO document_files(id, key_fingerprint, sealed) VALUES (?1, ?2, ?3)",
+                params![id, key_fingerprint, sealed],
+            )
+            .map(drop)
+            .map_err(error)
+    }
+
+    /// Hands `each` every file the database at `source` carries, one row at a time, as
+    /// `(id, key fingerprint, sealed)`, so no more than one original is in memory.
+    pub fn each_in(
+        source: &Path,
+        mut each: impl FnMut(String, String, Vec<u8>) -> Result<(), String>,
+    ) -> Result<(), String> {
         let backup =
             Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(error)?;
@@ -171,16 +192,19 @@ impl DocumentFiles {
             )
             .map_err(error)?;
         if !present {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let mut statement = backup
             .prepare("SELECT id, key_fingerprint, sealed FROM document_files")
             .map_err(error)?;
-        let files = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .map_err(error)?
-            .collect::<Result<_, _>>()
-            .map_err(error);
-        files
+        let mut rows = statement.query([]).map_err(error)?;
+        while let Some(row) = rows.next().map_err(error)? {
+            each(
+                row.get(0).map_err(error)?,
+                row.get(1).map_err(error)?,
+                row.get(2).map_err(error)?,
+            )?;
+        }
+        Ok(())
     }
 }

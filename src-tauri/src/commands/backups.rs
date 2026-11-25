@@ -55,12 +55,23 @@ pub(crate) async fn inspect_finance_backup(
         .inspect_backup(&PathBuf::from(path), key.as_ref())
 }
 
+/// The data a restore installed, and how many of its documents' originals only another Mac's
+/// key opens.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename = "RestoredBackup")]
+pub(crate) struct Restored {
+    #[ts(type = "import('./FinanceSnapshot').FinanceSnapshot")]
+    snapshot: Value,
+    locked_documents: usize,
+}
+
 #[tauri::command]
 pub(crate) async fn restore_finance_backup(
     path: String,
     passphrase: Option<String>,
     state: State<'_, AppState>,
-) -> Result<Value, String> {
+) -> Result<Restored, String> {
     let _refresh = state.refresh.lock().await;
     require_sensitive_authorization(&state)?;
     // A Mac without a document key gets one, so documents from the backup can be sealed again.
@@ -68,14 +79,17 @@ pub(crate) async fn restore_finance_backup(
         .await
         .map_err(|_| "Could not read the document key")??;
     let mut storage = state.storage()?;
-    storage.import_backup(
+    let locked_documents = storage.import_backup(
         &PathBuf::from(path),
         key.as_ref(),
         passphrase
             .as_deref()
             .filter(|passphrase| !passphrase.is_empty()),
     )?;
-    storage.snapshot()
+    Ok(Restored {
+        snapshot: storage.snapshot()?,
+        locked_documents,
+    })
 }
 
 /// Clears the finance database, its retained copies, and every cache; Keychain credentials
