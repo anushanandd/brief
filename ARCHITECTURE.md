@@ -30,7 +30,7 @@ Live market prices take a separate path. They can overlay the saved snapshot on 
 
 **Money is computed once, in Rust.** Totals, forecasts, classifications, and reports are computed in Rust, and React only formats them. Each question has one answer everyone reads: the transaction policy pairs transfers (`pair_transfers`), and no other code matches the two sides of a transfer.
 
-**Nothing is invented.** A missing, unsupported, or non-USD value stays unavailable. It's never turned into zero, and a total that's missing a part says so.
+**Nothing is invented.** A missing, unsupported, or non-USD value stays unavailable. It's never turned into zero, and a total that's missing a part says so. A card statement whose sign nothing settles waits for the user's answer, and a balance history reaches back only through statements that run unbroken into the provider's days (`statements::plan`, `financial_engine::history`).
 
 **The change log is the truth.** Every write is one change in an append-only log, committed in the same transaction as the state it produced. The saved tables are a cache of the log, and replaying the log must rebuild them (`storage::change`, `database::changesets`).
 
