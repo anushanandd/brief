@@ -106,7 +106,7 @@ pub struct Snapshot {
     pub observed_net_worth_history: Vec<Point>,
     #[serde(default)]
     pub possible_duplicate_accounts: Vec<PossibleDuplicate>,
-    /// Plaid's recurring streams, when the user enabled Recurring Transactions.
+    /// Unused since Recurring Transactions was removed; it goes with R9's storage changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recurring_streams: Vec<RecurringStream>,
     /// Cash dividends per share for held symbols, from a year back through those announced.
@@ -224,7 +224,8 @@ pub struct Account {
     pub positions_as_of: Option<String>,
     #[serde(default)]
     pub activity_as_of: Option<String>,
-    /// Unused: always `cached` (Plaid's last bank sync) since live balances were removed.
+    /// Unused since live balances were removed (always `cached`); it goes with R9's storage
+    /// changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub balance_mode: Option<String>,

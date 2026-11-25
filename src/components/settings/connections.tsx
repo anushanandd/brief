@@ -650,13 +650,6 @@ function PlaidOptions({ configured }: { configured: boolean }) {
   const settings = financeSettings(finance.data)
   const enabled = settings.plaidLiabilities
   const unavailable = !configured || !isTauri() || Boolean(finance.data?.recovery)
-  const toggle =
-    (key: 'plaidInvestmentTransactions' | 'plaidRecurring', label: string) => (checked: boolean) =>
-      void updateSettings((current) => ({ ...current, [key]: checked })).catch((error) =>
-        toast.error(`Could not save ${label}`, {
-          description: errorMessage(error),
-        }),
-      )
   return (
     <SettingsCard>
       <SettingsRow
@@ -690,20 +683,16 @@ function PlaidOptions({ configured }: { configured: boolean }) {
           describedBy="plaid-investment-activity-description"
           checked={settings.plaidInvestmentTransactions}
           disabled={unavailable}
-          onCheckedChange={toggle('plaidInvestmentTransactions', 'investment activity')}
-        />
-      </SettingsRow>
-      <SettingsRow
-        id="plaid-recurring-streams"
-        title="Recurring streams"
-        description="Catches cancelled bills. Billed per connection."
-      >
-        <SettingsSwitch
-          labelledBy="plaid-recurring-streams-title"
-          describedBy="plaid-recurring-streams-description"
-          checked={settings.plaidRecurring}
-          disabled={unavailable}
-          onCheckedChange={toggle('plaidRecurring', 'recurring streams')}
+          onCheckedChange={(checked) =>
+            void updateSettings((current) => ({
+              ...current,
+              plaidInvestmentTransactions: checked,
+            })).catch((error) =>
+              toast.error('Could not save investment activity', {
+                description: errorMessage(error),
+              }),
+            )
+          }
         />
       </SettingsRow>
     </SettingsCard>

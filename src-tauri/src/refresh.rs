@@ -266,7 +266,6 @@ pub(crate) fn plaid_options(
     providers::PlaidSyncOptions {
         liabilities: settings.plaid_liabilities,
         investment_transactions: settings.plaid_investment_transactions,
-        recurring: settings.plaid_recurring,
     }
 }
 

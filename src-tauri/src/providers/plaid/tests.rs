@@ -1,30 +1,28 @@
 use super::sync::{
     absorb, allowed_plaid_account, billed_endpoints, merge_plaid_data, plaid_history_start,
-    validate_plaid_page, ItemResult, BALANCES, INVESTMENT_TRANSACTIONS, LIABILITIES, RECURRING,
+    validate_plaid_page, ItemResult, BALANCES, INVESTMENT_TRANSACTIONS, LIABILITIES,
 };
 use super::*;
 use crate::providers::tests::serve_locally;
 
 /// AGENTS.md: never call billed Plaid endpoints on an ordinary or background refresh. Default
-/// settings turn on no product.
+/// settings turn on no product, and a Recurring choice saved before its removal asks nothing.
 #[test]
 fn an_ordinary_or_background_refresh_calls_no_billed_plaid_endpoint() {
     let settings = crate::settings::FinanceSettings::default();
+    let saved_recurring = crate::settings::FinanceSettings {
+        plaid_recurring: true,
+        ..Default::default()
+    };
     for options in [
         PlaidSyncOptions::default(),
         crate::refresh::plaid_options(&settings),
+        crate::refresh::plaid_options(&saved_recurring),
     ] {
         assert!(billed_endpoints(options).is_empty(), "{options:?}");
     }
     // Each billed product turns on its own endpoint and no other.
     for (options, endpoint) in [
-        (
-            PlaidSyncOptions {
-                recurring: true,
-                ..Default::default()
-            },
-            RECURRING,
-        ),
         (
             PlaidSyncOptions {
                 liabilities: true,

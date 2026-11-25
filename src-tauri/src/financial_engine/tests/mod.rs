@@ -158,11 +158,6 @@ fn native_finance_fixture_matches_typed_projection() {
                 "iso_currency_code": "USD" }),
     ];
     input.plaid.investment_history_accounts = vec!["hsa".into()];
-    input.plaid.recurring_streams = vec![json!({
-        "stream_id": "stream-coffee", "account_id": "cash", "direction": "out", "description": "Coffee", "merchant_name": "Coffee",
-        "frequency": "WEEKLY", "status": "MATURE", "is_active": true, "last_date": "2026-09-08", "predicted_next_date": "2026-09-15",
-        "average_amount": { "amount": 5.13, "iso_currency_code": "USD" }, "transaction_ids": ["coffee"]
-    })];
     input.corporate_actions = vec![
         serde_json::from_value::<CorporateAction>(json!({ "kind": "dividend", "symbol": "FUND", "exDate": "2026-09-20", "payableDate": "2026-09-25", "rate": 0.4, "special": false, "currency": "USD" })).unwrap(),
     ];

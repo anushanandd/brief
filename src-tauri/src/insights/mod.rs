@@ -27,7 +27,6 @@ pub mod plan;
 pub mod precision;
 pub mod recap;
 pub mod reconcile;
-pub mod recurring;
 pub mod refunds;
 pub mod reports;
 pub mod retirement;
@@ -182,8 +181,6 @@ pub struct Insights {
     pub trips: trips::Trips,
     /// Who transactions and trips were with.
     pub people: people::People,
-    /// Plaid's recurring streams against Brief's forecast, when Recurring Transactions is on.
-    pub recurring_check: recurring::RecurringCheck,
     /// Spending's scopes and their periods.
     pub spending: Vec<spending::SpendingScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,7 +295,6 @@ pub fn derive_with_documents(
         &snapshot.accounts,
         &snapshot.updated_at,
     );
-    let ended = recurring::ended(&snapshot.recurring_streams, transactions);
     let today = zone.date(now);
     let saved = calendar::calendar_date(updated_at, zone);
     let series = forecast::Series::new(transactions, &account_views(accounts), saved, today);
@@ -330,13 +326,11 @@ pub fn derive_with_documents(
         updated_at,
         now,
         zone,
-        &ended,
         trips,
         &series,
         catalog,
     );
     let people = people::people(transactions, &settings.people, &trips.trips);
-    let recurring_check = recurring::check(&snapshot.recurring_streams, &expected, transactions);
     // Statements belong to the saved card, and only once its benefits say it is that card.
     let card = spending_card(accounts, settings);
     let card_statement = statement.as_ref().filter(|_| {
@@ -412,8 +406,8 @@ pub fn derive_with_documents(
                 },
             }),
     );
-    // A due bill or deposit that never came, unless its series is ended or its last
-    // transaction was marked reviewed, which is how the reminder is dismissed. A subscription
+    // A due bill or deposit that never came, unless its last transaction was marked
+    // reviewed, which is how the reminder is dismissed. A subscription
     // that stops charging was most likely cancelled, so it asks for nothing.
     let reviewed = |id: &str| {
         transactions
@@ -426,7 +420,6 @@ pub fn derive_with_documents(
             .into_iter()
             .filter(|event| {
                 event.kind != forecast::EventKind::Subscription
-                    && !ended.contains(&event.recurring_id)
                     && !reviewed(&event.source_transaction_id)
             })
             .map(|event| attention::AttentionItem {
@@ -604,7 +597,6 @@ pub fn derive_with_documents(
         anomalies,
         trips,
         people,
-        recurring_check,
         spending,
         accounts_total,
         net_worth_parts,
@@ -718,7 +710,6 @@ fn compute(
         updated_at,
         now,
         zone,
-        &std::collections::BTreeSet::new(),
         trips::trips(transactions, &[], today),
         &forecast::Series::new(
             transactions,
@@ -730,7 +721,6 @@ fn compute(
     )
 }
 
-/// `ended` holds recurring series Plaid reports cancelled; they are not forecast.
 #[allow(clippy::too_many_arguments)]
 fn cashflow(
     transactions: &[Transaction],
@@ -739,17 +729,12 @@ fn cashflow(
     updated_at: &str,
     now: DateTime<Utc>,
     zone: &dyn Zone,
-    ended: &std::collections::BTreeSet<String>,
     trips: trips::Trips,
     series: &forecast::Series,
     cards: &benefits::Catalog,
 ) -> Cashflow {
     let today = zone.date(now);
-    let live = |mut events: Vec<forecast::ExpectedEvent>| {
-        events.retain(|event| !ended.contains(&event.recurring_id));
-        events
-    };
-    let expected = live(series.expected());
+    let expected = series.expected();
     let card = spending_card(accounts, settings);
     let card_transactions = card
         .map(|card| {
@@ -764,7 +749,7 @@ fn cashflow(
     let now_iso = now.to_rfc3339();
     // Charges recurring series should make through December, for planning benefit credits.
     let year_end = NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap_or(today);
-    let upcoming = live(series.within((year_end - today).num_days().max(0)));
+    let upcoming = series.within((year_end - today).num_days().max(0));
     // Benefits for one card under one product's rules.
     let card_benefits = |card: &Account, rules: &benefits::RuleSet| {
         let own = transactions
@@ -856,9 +841,9 @@ fn cashflow(
         statement: statement.as_ref(),
         plan: &plan,
     };
-    let horizon = live(series.within(cashline::HORIZON_DAYS));
+    let horizon = series.within(cashline::HORIZON_DAYS);
     let cash = cashline::timeline(accounts, &horizon, today);
-    let year_ahead = live(series.within(subscriptions::HORIZON_DAYS));
+    let year_ahead = series.within(subscriptions::HORIZON_DAYS);
     let subscriptions = subscriptions::subscriptions(&year_ahead, transactions);
     let credit = credit::credit(
         accounts,

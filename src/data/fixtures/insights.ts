@@ -12,7 +12,6 @@ export const emptyInsightDetails = {
   anomalies: { duplicates: [], unusual: [] },
   trips: { trips: [], years: [], bases: [] },
   people: { people: [], sent: 0, suggestions: [] },
-  recurringCheck: { available: false, ended: [], unforecast: [] },
   taxes: {
     years: [],
     harvest: [],

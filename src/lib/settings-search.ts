@@ -73,11 +73,6 @@ export const settingsSections: readonly SettingsSection[] = [
           'plaid investments transactions trades dividends contributions 401k ira retirement billed',
       },
       {
-        id: 'plaid-recurring-streams',
-        title: 'Recurring streams',
-        keywords: 'plaid recurring transactions subscriptions bills streams cancelled billed',
-      },
-      {
         id: 'plaid-bank-statements',
         title: 'Bank statements',
         keywords: 'plaid statements pdf monthly download check now',

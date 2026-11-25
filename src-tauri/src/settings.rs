@@ -90,7 +90,7 @@ pub struct FinanceSettings {
     pub retirement: Option<RetirementProfile>,
     /// Request Plaid Investments Transactions, a separately billed subscription per connection.
     pub plaid_investment_transactions: bool,
-    /// Request Plaid Recurring Transactions, a separately billed subscription per connection.
+    /// Unused since Recurring Transactions was removed; it goes with R9's storage changes.
     pub plaid_recurring: bool,
     /// Read Apple Wallet's records on this Mac. Off until turned on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -1,7 +1,7 @@
 //! One refresh of every Plaid Item. Connections sync concurrently and independently; each
 //! Item's rows merge by account, so a connection that fails keeps the accounts it synced
-//! last time while the others update. Billed products (Liabilities, Recurring, Investments
-//! Transactions) are requested only when `PlaidSyncOptions` asks for them.
+//! last time while the others update. Billed products (Liabilities, Investments Transactions)
+//! are requested only when `PlaidSyncOptions` asks for them.
 
 use super::*;
 
@@ -16,8 +16,6 @@ const MUTATED_DURING_PAGINATION: &str = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGIN
 
 /// Balances as of Plaid's last bank sync, part of Transactions.
 pub(super) const BALANCES: &str = "/accounts/get";
-/// Recurring Transactions, a subscription per Item.
-pub(super) const RECURRING: &str = "/transactions/recurring/get";
 /// Liabilities, billed per Item.
 pub(super) const LIABILITIES: &str = "/liabilities/get";
 /// Investments Transactions, a subscription per investment Item.
@@ -27,7 +25,6 @@ pub(super) const INVESTMENT_TRANSACTIONS: &str = "/investments/transactions/get"
 /// billed request below is gated on this set, so it is the one place that decides.
 pub(super) fn billed_endpoints(options: PlaidSyncOptions) -> BTreeSet<&'static str> {
     [
-        (options.recurring, RECURRING),
         (options.liabilities, LIABILITIES),
         (options.investment_transactions, INVESTMENT_TRANSACTIONS),
     ]
@@ -274,7 +271,7 @@ struct CashAccounts {
 impl ItemSync<'_> {
     /// Everything this Item contributes to the refresh. An investments Item carries holdings;
     /// a transactions Item carries cash and card accounts with their ledger and, when asked,
-    /// recurring streams and card statement details.
+    /// card statement details.
     async fn run(&self, cache: &mut PlaidItemCache) -> Result<PlaidData, ProviderError> {
         self.providers
             .ensure_institution_url(self.credentials, self.item, cache)
@@ -308,9 +305,6 @@ impl ItemSync<'_> {
         if let Some(start) = &cache.transaction_history_start {
             data.transaction_history_start
                 .extend(cash.ids.iter().map(|id| (id.clone(), start.clone())));
-        }
-        if self.billed(RECURRING) && !cash.ids.is_empty() {
-            self.sync_recurring(&mut data).await;
         }
         if self.billed(LIABILITIES) && !cash.credit_ids.is_empty() {
             self.sync_liabilities(&mut data, &cash.credit_ids).await;
@@ -443,29 +437,6 @@ impl ItemSync<'_> {
             cash.accounts.push(account);
         }
         cash
-    }
-
-    /// Recurring Transactions, a billed product: a failure warns and the rest still commits.
-    async fn sync_recurring(&self, data: &mut PlaidData) {
-        match self
-            .read(
-                RECURRING,
-                json!({ "access_token": &self.item.access_token }),
-            )
-            .await
-        {
-            Ok((response, _)) => {
-                for (key, direction) in [("inflow_streams", "in"), ("outflow_streams", "out")] {
-                    for mut stream in array(&response, key) {
-                        if let Some(object) = stream.as_object_mut() {
-                            object.insert("direction".into(), direction.into());
-                        }
-                        data.recurring_streams.push(stream);
-                    }
-                }
-            }
-            Err(error) => self.warn(data, "recurring streams not updated", error),
-        }
     }
 
     /// Liabilities, a billed product: card statement details are optional, so balances and
@@ -791,7 +762,6 @@ pub(super) fn merge_plaid_data(target: &mut PlaidData, mut fresh: PlaidData) {
     target.holdings.retain(retained);
     target.liabilities.retain(retained);
     target.investment_transactions.retain(retained);
-    target.recurring_streams.retain(retained);
     target
         .investment_history_accounts
         .retain(|id| !ids.contains(id));
@@ -812,7 +782,6 @@ pub(super) fn merge_plaid_data(target: &mut PlaidData, mut fresh: PlaidData) {
     target
         .investment_history_accounts
         .extend(fresh.investment_history_accounts);
-    target.recurring_streams.extend(fresh.recurring_streams);
     let securities: BTreeMap<String, Value> = target
         .securities
         .drain(..)

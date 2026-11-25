@@ -409,22 +409,6 @@
       "updatedAt": "2026-09-09T12:00:00+00:00"
     }
   },
-  "recurringStreams": [
-    {
-      "accountId": "plaid:cash",
-      "averageAmount": 5.13,
-      "description": "Coffee",
-      "direction": "out",
-      "frequency": "WEEKLY",
-      "isActive": true,
-      "lastDate": "2026-09-08",
-      "merchantName": "Coffee",
-      "predictedNextDate": "2026-09-15",
-      "status": "MATURE",
-      "streamId": "stream-coffee",
-      "transactionIds": ["coffee"]
-    }
-  ],
   "revision": 2,
   "spending": {
     "categories": [

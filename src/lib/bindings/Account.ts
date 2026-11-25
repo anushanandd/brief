@@ -14,7 +14,8 @@ observedOn?: Array<string>,
  */
 statementPositions?: Array<StatementPosition>, cashValue: number | null, investedValue: number | null, knownCostBasis: number | null, knownUnrealizedGain: number | null, knownUnrealizedGainPct: number | null, investmentIncomeYtd: number | null, saleProceedsYtd: number | null, salesYtd?: number, estimatedRealizedGainYtd: number | null, realizedGainCoverage?: string, costBasisCoverage?: string, balanceAsOf: string | null, currency: string | null, balanceFetchedAt: string | null, balanceSource: string | null, reportedBalance: number | null, positionsAsOf: string | null, activityAsOf: string | null, 
 /**
- * `live` for a real-time Plaid Balance request, `cached` for Plaid's last bank sync.
+ * Unused since live balances were removed (always `cached`); it goes with R9's storage
+ * changes.
  */
 balanceMode?: string, liability?: CreditLiability, 
 /**

@@ -40,7 +40,7 @@ closedAccounts?: Array<ClosedAccount>, insights?: Insights, places: PlacesStatus
  */
 transactionChanges: Array<TransactionChange>, spending: Spending, netWorthHistory: Array<Point>, netWorthHistoryEstimated: boolean, benchmarkHistory: Array<Point>, brokeragePerformance: Array<Performance>, accountBalanceHistory: Array<Performance>, observedNetWorthHistory: Array<Point>, possibleDuplicateAccounts: Array<PossibleDuplicateAccount>, 
 /**
- * Plaid's recurring streams, when the user enabled Recurring Transactions.
+ * Unused since Recurring Transactions was removed; it goes with R9's storage changes.
  */
 recurringStreams?: Array<RecurringStream>, 
 /**

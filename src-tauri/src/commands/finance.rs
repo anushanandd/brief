@@ -123,7 +123,6 @@ pub(crate) async fn get_data_health(
     Ok(health::report_with(
         &view.snapshot,
         &sync_runs,
-        view.insights.as_ref(),
         &summary,
         log.as_ref(),
         &crate::panic_log::recent(),

@@ -26,7 +26,6 @@ import type { PeriodRecap } from "./PeriodRecap";
 import type { Plan } from "./Plan";
 import type { PositionAllocation } from "./PositionAllocation";
 import type { PositionLots } from "./PositionLots";
-import type { RecurringCheck } from "./RecurringCheck";
 import type { RefundSuggestion } from "./RefundSuggestion";
 import type { Retirement } from "./Retirement";
 import type { Rollup } from "./Rollup";
@@ -79,10 +78,6 @@ anomalies: Anomalies, trips: Trips,
  * Who transactions and trips were with.
  */
 people: People, 
-/**
- * Plaid's recurring streams against Brief's forecast, when Recurring Transactions is on.
- */
-recurringCheck: RecurringCheck, 
 /**
  * Spending's scopes and their periods.
  */

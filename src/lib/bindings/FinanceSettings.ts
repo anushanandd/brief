@@ -99,7 +99,7 @@ retirement?: RetirementProfile,
  */
 plaidInvestmentTransactions: boolean, 
 /**
- * Request Plaid Recurring Transactions, a separately billed subscription per connection.
+ * Unused since Recurring Transactions was removed; it goes with R9's storage changes.
  */
 plaidRecurring: boolean, 
 /**

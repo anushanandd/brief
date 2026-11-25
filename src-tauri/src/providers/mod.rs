@@ -307,8 +307,7 @@ pub struct PlaidData {
     /// Investment accounts whose full available history of investment transactions was read.
     #[serde(default, rename = "investmentHistoryAccounts")]
     pub investment_history_accounts: Vec<String>,
-    /// Plaid Recurring Transactions streams, each tagged with its `direction`, present only
-    /// when the user enabled that billed product.
+    /// Unused since Recurring Transactions was removed; it goes with R9's storage changes.
     #[serde(default, rename = "recurringStreams")]
     pub recurring_streams: Vec<Value>,
     #[serde(skip)]
@@ -322,8 +321,6 @@ pub struct PlaidSyncOptions {
     pub liabilities: bool,
     /// Plaid Investments Transactions: a separate subscription per investment Item.
     pub investment_transactions: bool,
-    /// Plaid Recurring Transactions: a separate subscription per transactions Item.
-    pub recurring: bool,
 }
 
 /// Transactions are requested in Plaid's v2 personal finance category taxonomy.
