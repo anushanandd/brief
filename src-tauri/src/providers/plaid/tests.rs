@@ -758,6 +758,65 @@ async fn a_failed_product_keeps_its_last_rows() {
     );
 }
 
+#[tokio::test]
+async fn investment_activity_keeps_saved_rows_older_than_its_window() {
+    // A buy older than Plaid's 24 months, whose later sale needs its lot.
+    let older = json!({
+        "investment_transaction_id": "older", "account_id": "plan", "security_id": "old-fund",
+        "date": "2020-01-02", "type": "buy",
+    });
+    let mut plan = saved("cursor-plan", vec![]);
+    let plan_data = plan.data.as_mut().unwrap();
+    plan_data.investment_accounts = vec![account("plan", "investment")];
+    plan_data.investment_transactions = vec![older];
+    plan_data.securities = vec![json!({ "security_id": "old-fund", "ticker_symbol": "OLD" })];
+    let mut cache = PlaidCache::default();
+    cache.items.insert("plan".into(), plan);
+    let (results, _) = sync_locally(
+        vec![PlaidItem {
+            investments: true,
+            ..bank("plan")
+        }],
+        &cache,
+        PlaidSyncOptions {
+            investment_transactions: true,
+            ..Default::default()
+        },
+        |path, _| match path {
+            "/investments/holdings/get" => (
+                200,
+                json!({ "accounts": [account("plan", "investment")], "holdings": [], "securities": [] }),
+            ),
+            INVESTMENT_TRANSACTIONS => (
+                200,
+                json!({
+                    "investment_transactions": [{
+                        "investment_transaction_id": "recent", "account_id": "plan",
+                        "security_id": "fund", "date": "2026-08-03", "type": "buy",
+                    }],
+                    "securities": [{ "security_id": "fund", "ticker_symbol": "FUND" }],
+                    "total_investment_transactions": 1,
+                }),
+            ),
+            _ => refused("INVALID_PRODUCT"),
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results).unwrap();
+    let ids = |rows: &[Value], field: &str| {
+        rows.iter()
+            .map(|row| row[field].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&data.investment_transactions, "investment_transaction_id"),
+        ["older", "recent"]
+    );
+    let mut securities = ids(&data.securities, "security_id");
+    securities.sort();
+    assert_eq!(securities, ["fund", "old-fund"]);
+}
+
 #[test]
 fn an_item_with_no_cache_that_fails_only_warns() {
     let failed = || {

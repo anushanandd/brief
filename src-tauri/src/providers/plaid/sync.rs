@@ -148,18 +148,18 @@ pub(super) fn absorb(
 }
 
 impl Providers {
-    /// Every investment transaction Plaid holds for an Item (up to 24 months), with the
-    /// securities they reference. Pages are bounded so a refresh can't run away.
+    /// Every investment transaction Plaid holds for an Item from `start` (up to 24 months),
+    /// with the securities they reference. Pages are bounded so a refresh can't run away.
     pub(super) async fn plaid_investment_transactions(
         &self,
         credentials: &PlaidCredentials,
         access_token: &str,
+        start: NaiveDate,
     ) -> Result<(Vec<Value>, Vec<Value>), ProviderError> {
         const ENDPOINT: &str = INVESTMENT_TRANSACTIONS;
         const PAGE: usize = 500;
         let invalid = || ProviderError::invalid_response("Plaid", ENDPOINT, 1);
         let today = Utc::now().date_naive();
-        let start = today - Duration::days(INVESTMENT_HISTORY_DAYS);
         let (mut transactions, mut securities) = (Vec::new(), Vec::new());
         for page in 0..INVESTMENT_HISTORY_PAGES {
             let (response, _) = self
@@ -330,14 +330,19 @@ impl ItemSync<'_> {
         data.holdings = required_array(&investments, "holdings").map_err(|_| invalid())?;
         data.securities = required_array(&investments, "securities").map_err(|_| invalid())?;
         if self.billed(INVESTMENT_TRANSACTIONS) {
+            let start = Utc::now().date_naive() - Duration::days(INVESTMENT_HISTORY_DAYS);
             match self
                 .providers
-                .plaid_investment_transactions(self.credentials, &self.item.access_token)
+                .plaid_investment_transactions(self.credentials, &self.item.access_token, start)
                 .await
             {
                 Ok((transactions, securities)) => {
                     data.investment_history_accounts = account_ids(data.investment_accounts.iter());
-                    data.investment_transactions = transactions;
+                    data.investment_transactions = with_older_activity(
+                        saved.map_or(&[][..], |saved| &saved.investment_transactions),
+                        transactions,
+                        start,
+                    );
                     data.securities.extend(securities);
                 }
                 Err(error) => {
@@ -590,6 +595,30 @@ fn account_id(value: &Value) -> Option<String> {
 
 fn account_ids<'a>(values: impl Iterator<Item = &'a Value>) -> Vec<String> {
     values.filter_map(account_id).collect()
+}
+
+/// `fresh` investment transactions, with the saved ones dated before `start`, which Plaid no
+/// longer sends.
+fn with_older_activity(saved: &[Value], fresh: Vec<Value>, start: NaiveDate) -> Vec<Value> {
+    let id = |row: &Value| {
+        row.get("investment_transaction_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let start = start.to_string();
+    let fresh_ids = fresh.iter().filter_map(id).collect::<BTreeSet<_>>();
+    let mut rows = saved
+        .iter()
+        .filter(|row| {
+            row.get("date")
+                .and_then(Value::as_str)
+                .is_some_and(|date| date < start.as_str())
+                && !id(row).is_some_and(|id| fresh_ids.contains(&id))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    rows.extend(fresh);
+    rows
 }
 
 /// Adds the saved securities that `data`'s investment transactions name and it lacks, since

@@ -603,8 +603,9 @@ pub struct Providers {
     chart_previews: Mutex<BTreeMap<(String, u64), (u64, holding_market::PriceHistory)>>,
     chart_requests: tokio::sync::Semaphore,
     http: reqwest::Client,
-    /// Where Plaid requests go; tests point it at a local listener.
+    /// Where Plaid and SnapTrade requests go; tests point them at a local listener.
     plaid_base: String,
+    snaptrade_base: String,
     links: Mutex<BTreeMap<String, PendingSession>>,
     vault: Mutex<()>,
     credential_generation: AtomicU64,
@@ -634,6 +635,7 @@ impl Providers {
         Ok(Self {
             http,
             plaid_base: "https://production.plaid.com".into(),
+            snaptrade_base: "https://api.snaptrade.com".into(),
             market_streams: market_stream::MarketStreams::default(),
             chart_previews: Mutex::new(BTreeMap::new()),
             chart_requests: tokio::sync::Semaphore::new(2),
