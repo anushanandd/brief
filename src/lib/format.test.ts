@@ -12,6 +12,7 @@ import {
   formatCurrency,
   formatMarketTime,
   formatPercent,
+  formatProseCurrency,
   formatProsePercent,
   formatRate,
   formatSecurityName,
@@ -21,6 +22,7 @@ import {
   formatUpdatedAt,
   MINUS,
   pluralize,
+  valueTone,
 } from './format'
 
 describe('financial formatting', () => {
@@ -57,6 +59,19 @@ describe('financial formatting', () => {
     expect(formatSignedCompactCurrency(12.5)).toBe('+$12.50')
     expect(formatSignedCompactCurrency(-12345.67)).toBe(`${MINUS}$12.3K`)
     expect(formatSignedCompactCurrency(1500)).toBe('+$1.5K')
+  })
+
+  it('never shows a minus or a tone on a value that prints as zero', () => {
+    expect(formatCurrency(-0)).toBe('$0.00')
+    expect(formatCurrency(-0.004)).toBe('$0.00')
+    expect(formatProseCurrency(-0.4)).toBe('$0')
+    expect(formatPercent(-0.004)).toBe('0.00%')
+    expect(formatPercent(0.004)).toBe('0.00%')
+    expect(formatSignedCurrency(-0.004)).toBe('$0.00')
+    expect(formatSignedCurrency(0.004)).toBe('$0.00')
+    expect(formatProsePercent(-0.04)).toBe('0.0%')
+    expect(valueTone(-0.004)).toBe('muted')
+    expect(valueTone(-0.01)).toBe('negative')
   })
 
   it('tones changes by whether a rise is favorable', () => {

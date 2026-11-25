@@ -1,18 +1,40 @@
+// A value that rounds to zero prints no sign, so nothing reads "−$0.00".
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
   maximumFractionDigits: 2,
+  signDisplay: 'negative',
+})
+const signedCurrencyFormatter = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumFractionDigits: 2,
+  signDisplay: 'exceptZero',
 })
 const compactCurrencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
   notation: 'compact',
   maximumFractionDigits: 1,
+  signDisplay: 'negative',
 })
 const wholeCurrencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
   maximumFractionDigits: 0,
+  signDisplay: 'negative',
+})
+const percentFormatter = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+  useGrouping: false,
+  signDisplay: 'exceptZero',
+})
+const prosePercentFormatter = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+  useGrouping: false,
+  signDisplay: 'negative',
 })
 /*
  * Dates and times, all in US English. Two kinds, never mixed:
@@ -111,7 +133,8 @@ export const formatCurrency = (value: number | null | undefined) =>
  */
 export const formatProseCurrency = (value: number) =>
   amountsMasked ? HIDDEN_AMOUNT : typographicMinus(wholeCurrencyFormatter.format(value))
-export const formatProsePercent = (value: number) => `${typographicMinus(value.toFixed(1))}%`
+export const formatProsePercent = (value: number) =>
+  `${typographicMinus(prosePercentFormatter.format(value))}%`
 
 /** A change at a glance: cents below $1,000, then compact ("+$12.3K"). */
 export const formatSignedCompactCurrency = (value: number | null | undefined) =>
@@ -132,7 +155,7 @@ export const formatCurrencyRange = ({ low, high }: { low: number; high: number }
 
 // A change carries its sign; no change carries none. Changes and returns keep two decimals.
 export const formatPercent = (value: number | null | undefined) =>
-  value == null ? '—' : `${value > 0 ? '+' : ''}${typographicMinus((value || 0).toFixed(2))}%`
+  value == null ? '—' : `${typographicMinus(percentFormatter.format(value))}%`
 
 /** A share of a whole (weight, allocation, utilization): one decimal, never signed. */
 export const formatShare = (value: number | null | undefined, digits = 1) =>
@@ -143,7 +166,7 @@ export const formatSignedCurrency = (value: number | null | undefined) =>
     ? '—'
     : amountsMasked
       ? HIDDEN_AMOUNT
-      : `${value > 0 ? '+' : ''}${formatCurrency(value || 0)}`
+      : typographicMinus(signedCurrencyFormatter.format(value))
 
 /**
  * A personal amount in any currency (an ISO 4217 code), masked like dollars and signed as
@@ -154,7 +177,11 @@ export function formatCurrencyIn(value: number, currency: string) {
   if (amountsMasked) return HIDDEN_AMOUNT
   try {
     return typographicMinus(
-      new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(value),
+      new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency,
+        signDisplay: 'negative',
+      }).format(value),
     )
   } catch {
     return typographicMinus(`${value.toFixed(2)} ${currency}`)
@@ -184,8 +211,9 @@ export const formatAgo = (iso: string, now: number) => {
 
 export const formatSecurityName = (name: string) => name.replace(/\s+class\b.*$/i, '').trim()
 
+// Figures print at most two decimals, so one that rounds to zero there takes no tone.
 export const valueTone = (value: number | null | undefined) =>
-  value == null || value === 0 ? 'muted' : value > 0 ? 'positive' : 'negative'
+  value == null || Math.abs(value) < 0.005 ? 'muted' : value > 0 ? 'positive' : 'negative'
 
 /** The tone of a change, where some figures (spending, fees) improve as they fall. */
 export const changeTone = (

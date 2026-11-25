@@ -121,8 +121,7 @@ export function PeriodChange({
 }
 
 /** A difference in points, signed with a true minus. */
-const formatPoints = (value: number) =>
-  `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(2)} pts`
+const formatPoints = (value: number) => `${formatPercent(value).replace('%', '')} pts`
 
 // Interest belongs to Money: it is mostly cash and savings accounts.
 const reports = [

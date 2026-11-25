@@ -82,7 +82,7 @@ export function chartRangeChange(changes: ChartChanges, series: string, windowSe
 }
 
 // Halves away from zero, as Rust rounds.
-const round2 = (value: number) => (Math.sign(value) * Math.round(Math.abs(value) * 100)) / 100 + 0
+const round2 = (value: number) => (Math.sign(value) * Math.round(Math.abs(value) * 100)) / 100
 
 /**
  * A chart's change over the window ending `now`, measured from the points drawn by then as
