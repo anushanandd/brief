@@ -947,6 +947,119 @@ fn card_payments_due_within_a_week_need_attention_until_paid() {
 }
 
 #[test]
+fn a_month_end_debit_that_slips_stays_monthly() {
+    let mortgage = |dates: &[&str]| {
+        dates
+            .iter()
+            .map(|date| {
+                txn(
+                    &format!("mortgage-{date}"),
+                    date,
+                    "Example Mortgage",
+                    "Loan Payments",
+                    -1_800.0,
+                    Kind::Expense,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let next = |transactions: &[Transaction], at: &str| {
+        compute(
+            transactions,
+            &[account("plaid:checking", "cash", 9_000.0)],
+            &FinanceSettings::default(),
+            at,
+            DateTime::parse_from_rfc3339(at).unwrap().to_utc(),
+            &NamedZone::Utc,
+        )
+        .expected
+        .into_iter()
+        .find(|event| event.title == "Example Mortgage")
+        .map(|event| (event.date.to_string(), event.frequency))
+    };
+    // The 30th fell on the 31st of May, which the bank paid on Jun 1.
+    assert_eq!(
+        next(
+            &mortgage(&["2026-03-30", "2026-04-30", "2026-06-01"]),
+            "2026-06-10T12:00:00Z"
+        ),
+        Some(("2026-06-30".into(), "Monthly"))
+    );
+    assert_eq!(
+        next(
+            &mortgage(&["2026-03-30", "2026-04-30", "2026-06-01", "2026-06-30"]),
+            "2026-07-10T12:00:00Z"
+        ),
+        Some(("2026-07-30".into(), "Monthly"))
+    );
+}
+
+#[test]
+fn a_new_price_continues_the_series() {
+    let read = |merchant: &str, category: &str, day: u32, old: f64, new: f64| {
+        let transactions = (5..=9)
+            .map(|month| {
+                let mut charge = txn(
+                    &format!("{merchant}-{month}"),
+                    &format!("2026-{month:02}-{day:02}"),
+                    merchant,
+                    category,
+                    if month == 9 { -new } else { -old },
+                    Kind::Expense,
+                );
+                if category == crate::transaction_policy::PEOPLE_CATEGORY {
+                    charge.classification.as_mut().unwrap().mark = Mark::Transfer;
+                }
+                charge
+            })
+            .collect::<Vec<_>>();
+        let mut snapshot: Snapshot =
+            serde_json::from_str(include_str!("../../../src/data/seed.json")).unwrap();
+        snapshot.updated_at = "2026-09-16T12:00:00Z".into();
+        snapshot.accounts = vec![account("plaid:checking", "cash", 9_000.0)];
+        snapshot.transactions = transactions;
+        snapshot.recurring_streams.clear();
+        derive(
+            &mut snapshot,
+            &FinanceSettings::default(),
+            now(),
+            &NamedZone::Utc,
+        )
+        .unwrap()
+    };
+    let music = read("Example Music", "Entertainment", 8, 10.0, 13.0);
+    let items = &music.subscriptions.items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        (items[0].next_date.to_string(), items[0].amount),
+        ("2026-10-08".into(), -13.0)
+    );
+    assert!(items[0].price_change.is_some());
+    let missed = |insights: &Insights| {
+        insights
+            .brief
+            .needs
+            .iter()
+            .any(|need| matches!(need.item, attention::Item::MissedBill { .. }))
+    };
+    assert!(!missed(&music));
+    let rent = read(
+        "Zelle payment to EXAMPLE LANDLORD",
+        crate::transaction_policy::PEOPLE_CATEGORY,
+        1,
+        2_000.0,
+        2_250.0,
+    );
+    let expected = rent
+        .expected
+        .iter()
+        .map(|event| (event.date.to_string(), event.amount))
+        .collect::<Vec<_>>();
+    assert_eq!(expected, [("2026-10-01".to_owned(), -2_250.0)]);
+    assert!(!missed(&rent));
+}
+
+#[test]
 fn card_charges_never_count_against_cash() {
     let charges = ["06", "07", "08", "09"]
         .iter()

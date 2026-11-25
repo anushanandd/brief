@@ -235,11 +235,10 @@ fn matches_cadence(left: NaiveDate, right: NaiveDate, cadence: Cadence) -> bool 
         Cadence::Weekly => (days - 7).abs() <= 2,
         Cadence::Biweekly => (days - 14).abs() <= 3,
         Cadence::SemiMonthly => (12..=19).contains(&days),
-        _ => {
-            calendar::month_index(right) - calendar::month_index(left) == cadence.months()
-                && ((right.day() as i64 - left.day() as i64).abs() <= 4
-                    || (calendar::is_month_end(left) && calendar::is_month_end(right)))
-        }
+        // By days apart, so a debit that slips into the next month keeps its place.
+        Cadence::Monthly => (26..=35).contains(&days),
+        Cadence::Quarterly => (85..=98).contains(&days),
+        Cadence::Annual => (355..=375).contains(&days),
     }
 }
 
@@ -348,12 +347,20 @@ fn next_occurrence(dates: &[NaiveDate], cadence: Cadence, transaction: &Transact
                 next_month_date(last, 1, anchors.first, false)
             }
         }
-        _ => next_month_date(
-            last,
-            cadence.months(),
-            median_day(&dates.iter().map(|date| date.day()).collect::<Vec<_>>()),
-            dates.iter().all(|date| calendar::is_month_end(*date)),
-        ),
+        _ => {
+            let day = median_day(&dates.iter().map(|date| date.day()).collect::<Vec<_>>());
+            let end_of_month = dates.iter().all(|date| calendar::is_month_end(*date));
+            // A charge well before its usual day in its own month slipped there from the
+            // month before, so the cycle counts from that one.
+            let slipped =
+                calendar::days_between(last, next_month_date(last, 0, day, end_of_month)) > 14;
+            next_month_date(
+                last,
+                cadence.months() - i64::from(slipped),
+                day,
+                end_of_month,
+            )
+        }
     };
     let evidence = evidence(transaction, true);
     if PAYROLL.is_match(&evidence) {
@@ -628,20 +635,23 @@ impl Group<'_> {
             .collect::<Vec<_>>();
         candidates.sort_by(|left, right| {
             right
-                .1
+                .2
                 .last_seen
-                .cmp(&left.1.last_seen)
-                .then_with(|| right.1.observations.cmp(&left.1.observations))
+                .cmp(&left.2.last_seen)
+                .then_with(|| right.2.observations.cmp(&left.2.observations))
         });
-        // Each transaction belongs to one forecast; the most recent, best-observed series wins.
+        // Each transaction belongs to one forecast; the most recent, best-observed series wins,
+        // whether or not its next charge is within the horizon.
         let mut used = std::collections::HashSet::new();
         let mut accepted = Vec::new();
-        for (ids, event) in candidates {
+        for (ids, within, event) in candidates {
             if ids.iter().any(|id| used.contains(id)) {
                 continue;
             }
             used.extend(ids);
-            accepted.push(event);
+            if within {
+                accepted.push(event);
+            }
         }
         let single = accepted.len() == 1;
         let group_events = accepted
@@ -753,11 +763,22 @@ fn amount_series<'a>(
         .iter()
         .map(|cluster| (cluster.clone(), cluster.clone()))
         .collect::<Vec<_>>();
+    // A single charge at a new price continues the older series when it lands on that series'
+    // next step; once the old price charges again, the order check below drops the pair.
+    let continues = |older: &[&Transaction], newer: &[&Transaction]| match newer {
+        [first] => cadence_for(older, true).is_some_and(|run| {
+            run.dates
+                .last()
+                .zip(calendar::transaction_date(&first.date))
+                .is_some_and(|(last, date)| matches_cadence(*last, date, run.cadence))
+        }),
+        _ => newer.len() >= 2,
+    };
     for (older_index, older) in clusters.iter().enumerate() {
         for (newer_index, newer) in clusters.iter().enumerate() {
             if older_index == newer_index
                 || older.len() < 2
-                || newer.len() < 2
+                || !continues(older, newer)
                 || date_of(older[older.len() - 1]) >= date_of(newer[0])
             {
                 continue;
@@ -768,14 +789,14 @@ fn amount_series<'a>(
     series
 }
 
-/// The forecast one series makes, with the transactions it explains, when it repeats on a
-/// cadence and its next charge falls within the horizon.
+/// The forecast one series makes when it repeats on a cadence, with the transactions it
+/// explains and whether its next charge falls within the horizon.
 fn candidate(
     key: &str,
     transactions: &[&Transaction],
     amount_basis: &[&Transaction],
     horizon: &Horizon,
-) -> Option<(Vec<String>, ExpectedEvent)> {
+) -> Option<(Vec<String>, bool, ExpectedEvent)> {
     let (today, horizon_days) = (horizon.today, horizon.horizon_days);
     let latest = *transactions.last()?;
     let traits = traits(latest);
@@ -795,13 +816,11 @@ fn candidate(
     // A late posting can be pending, but a missed occurrence never advances a cycle.
     let missed =
         expected < today && calendar::business_days_after(expected, today) > LATE_BUSINESS_DAYS;
-    if horizon.missed {
-        if !missed || calendar::days_between(expected, today) > MISSED_DAYS {
-            return None;
-        }
-    } else if calendar::days_between(today, expected) > horizon_days || missed {
-        return None;
-    }
+    let within = if horizon.missed {
+        missed && calendar::days_between(expected, today) <= MISSED_DAYS
+    } else {
+        calendar::days_between(today, expected) <= horizon_days && !missed
+    };
     let mut later = Vec::new();
     let mut dates = run.dates.clone();
     dates.push(expected);
@@ -840,6 +859,7 @@ fn candidate(
         .collect::<Vec<_>>();
     Some((
         ids,
+        within,
         ExpectedEvent {
             id: key.to_owned(),
             recurring_id: key.to_owned(),
