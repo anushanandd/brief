@@ -91,6 +91,44 @@ fn imported_statements_fill_history_persist_and_can_be_removed() {
 }
 
 #[test]
+fn statement_rows_dated_after_their_import_are_left_out_with_a_warning() {
+    let directory = directory();
+    let mut storage = storage_with_plaid_cash(&directory);
+    let mut settings = storage.data.settings.clone();
+    settings
+        .manual_accounts
+        .push(crate::settings::ManualAccount {
+            id: "manual:savings".into(),
+            name: "Savings".into(),
+            kind: "retirement".into(),
+            entries: Vec::new(),
+            tracks_sp500: false,
+        });
+    storage.save_settings(settings, false).unwrap();
+    let csv = "Date,Description,Amount\n08/20/2026,PAYROLL EXAMPLE,250.00\n\
+               01/02/2099,FUTURE EXAMPLE,-10.00\n";
+    let (_, draft) = storage
+        .preview_statement("savings.csv".into(), csv.as_bytes().to_vec())
+        .unwrap();
+    storage.import_statement(draft, "manual:savings").unwrap();
+    let descriptions = storage.data.snapshot.transactions.iter().map(|row| {
+        row.description
+            .as_deref()
+            .unwrap_or(&row.merchant)
+            .to_owned()
+    });
+    let descriptions = descriptions.collect::<Vec<_>>();
+    assert!(descriptions.iter().any(|text| text.contains("PAYROLL")));
+    assert!(!descriptions.iter().any(|text| text.contains("FUTURE")));
+    assert!(storage
+        .data
+        .snapshot
+        .sync_warnings
+        .contains(&"Statement rows dated after their import are left out".to_owned()));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn statements_imported_with_a_clock_set_back_reopen_without_replay() {
     let directory = directory();
     let mut storage = storage_with_plaid_cash(&directory);

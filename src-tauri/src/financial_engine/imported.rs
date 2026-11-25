@@ -329,10 +329,23 @@ pub(super) fn project_imported(
     let mut by_account = BTreeMap::<&str, Vec<(&StatementFile, statements::Parsed)>>::new();
     for file in files {
         match statements::parse(&file.contents) {
-            Ok(parsed) => by_account
-                .entry(file.account_id.as_str())
-                .or_default()
-                .push((file, parsed)),
+            Ok(mut parsed) => {
+                // A day past the import's UTC date covers time zones ahead of UTC.
+                let latest = chrono::DateTime::parse_from_rfc3339(&file.imported_at)
+                    .ok()
+                    .and_then(|imported| imported.date_naive().succ_opt());
+                let before = parsed.rows.len();
+                parsed
+                    .rows
+                    .retain(|row| latest.is_none_or(|latest| row.posted_on <= latest));
+                if parsed.rows.len() < before {
+                    warnings.push("Statement rows dated after their import are left out".into());
+                }
+                by_account
+                    .entry(file.account_id.as_str())
+                    .or_default()
+                    .push((file, parsed))
+            }
             Err(_) => warnings.push("Statement file can no longer be read".into()),
         }
     }
