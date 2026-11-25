@@ -358,7 +358,6 @@ public func briefFoundationModelGenerate(
         let results = host.gathered
           .sorted { $0.count > $1.count }
           .prefix(2)
-          .map { String($0.prefix(2_000)) }
         let answering = LanguageModelSession(instructions: instructions)
         reply = try await answering.respond(
           to: """
