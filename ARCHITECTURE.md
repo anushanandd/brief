@@ -58,7 +58,7 @@ Live market prices take a separate path. They can overlay the saved snapshot on 
 | ------------------------------------------------------------------------------ | ----------------------------------------------------- |
 | The change log, the snapshot, provider caches, statements, edits, and settings | `finance-state.sqlite3`                               |
 | Document originals, encrypted, with their key in Keychain                      | `documents.sqlite3`                                   |
-| Dated and pre-migration copies of the finance database                         | `backups/`                                            |
+| Dated, pre-migration, and replaced copies of the finance database              | `backups/`                                            |
 | Credentials and tokens                                                         | macOS Keychain                                        |
 | Market prices, news and filings, places, and search embeddings                 | their own `.sqlite3` caches                           |
 | Insights and Data health                                                       | computed on every read, never saved                   |
@@ -66,7 +66,7 @@ Live market prices take a separate path. They can overlay the saved snapshot on 
 
 Only the first two databases matter. The others are caches: if one fails, finance data is unaffected and recovery ignores it.
 
-Every write backs the database up first. Migrations run in one transaction, after a copy of the old version is kept, and a database from a newer build is refused before anything is written. A database that can't be opened is replaced, read-only, by the newest copy that can, and writes stay blocked until it is restored. A restore uses SQLite's Backup API through the open connection, so no file a connection holds is ever renamed.
+Every write backs the database up first. Migrations run in one transaction, after a copy of the old version is kept, and a database from a newer build is refused before anything is written. A database that can't be opened is replaced, read-only, by the newest copy that can, and writes stay blocked until it is restored. A restore installs a backup whole, with its log, statements, and saved sessions, through SQLite's Backup API on the open connection, so no file a connection holds is ever renamed; only recovery, where no connection holds the live file, renames a copy into place, and it installs the chosen copy the same way. A backup's document originals go to `documents.sqlite3` first, one at a time, and never into the finance database. `storage::generations` names every copy, and `inventory` lists every file in the data folder with what erasing does to it; erasing removes Brief's events from its calendar first, then what that list says, and nothing it can't reach stops it.
 
 ## The interface
 
