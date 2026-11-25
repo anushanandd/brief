@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useId, useMemo, useState } from 'react'
+import { useCallback, useId, useMemo, useState } from 'react'
 
 import { useViewportScroll } from '../hooks/use-viewport-scroll'
 import { accountDisplayName } from '../lib/account-names'
@@ -506,15 +506,22 @@ export function SecurityTaxes({ data, ticker }: { data: FinanceSnapshot; ticker:
 
 export function HoldingActivity({ data, ticker }: { data: FinanceSnapshot; ticker: string }) {
   const activityScrollRef = useViewportScroll(48)
-  const activities = buildActivities(
-    {
-      transactions: [],
-      trades: data.trades.filter((trade) => trade.ticker === ticker),
-      updatedAt: data.updatedAt,
-    },
-    financeSettings(data).accountNames,
+  const accountNames = financeSettings(data).accountNames
+  // Live prices project a new snapshot every tick; the trades they leave alone aren't rebuilt.
+  const activities = useMemo(
+    () =>
+      buildActivities(
+        {
+          transactions: [],
+          trades: data.trades.filter((trade) => trade.ticker === ticker),
+          updatedAt: data.updatedAt,
+        },
+        accountNames,
+      ),
+    [data.trades, data.updatedAt, ticker, accountNames],
   )
   const [opened, setOpened] = useState<string>()
+  const open = useCallback((activity: { id: string }) => setOpened(activity.id), [])
   return (
     <ScrollCueCard className="holding-detail-card" scrollSelector=".holding-activity-scroll">
       <SectionHeading title="Activity" />
@@ -529,7 +536,7 @@ export function HoldingActivity({ data, ticker }: { data: FinanceSnapshot; ticke
           activities={activities}
           referenceIso={data.updatedAt}
           emptyMessage={`No imported activity linked to ${ticker || 'this holding'}.`}
-          onOpen={(activity) => setOpened(activity.id)}
+          onOpen={open}
           selectedId={opened}
         />
       </div>
