@@ -18,9 +18,13 @@ fn apply(
         .map(|row| serde_json::from_value::<Transaction>(row.clone()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "Invalid saved transaction")?;
-    let names = accounts
-        .iter()
-        .filter_map(|account| Some((account["id"].as_str()?, account["name"].as_str()?)));
+    let names = accounts.iter().filter_map(|account| {
+        Some((
+            account["id"].as_str()?,
+            account["name"].as_str()?,
+            account["type"].as_str().unwrap_or_default(),
+        ))
+    });
     super::apply(&mut transactions, names, annotations, &Catalog::example());
     for (row, transaction) in rows.iter_mut().zip(&transactions) {
         *row = serde_json::to_value(transaction).map_err(|error| error.to_string())?;
@@ -285,49 +289,14 @@ fn payment_app_outflows_are_spending_unless_recategorized() {
 }
 
 /// `pair_transfers` as it was before legs were bucketed by amount: every leg against every leg.
-fn pair_transfers_pairwise(transactions: &mut [Transaction]) {
-    struct Leg {
-        index: usize,
-        date: chrono::NaiveDate,
-        account: String,
-        cents: i64,
-        transfer: bool,
-    }
+fn pair_transfers_pairwise(transactions: &mut [Transaction], types: &BTreeMap<&str, &str>) {
     for t in transactions.iter_mut() {
         t.transfer_pair_id = None;
     }
     let mut legs = transactions
         .iter()
         .enumerate()
-        .filter_map(|(index, t)| {
-            let classification = t.classification.as_ref()?;
-            let kind = &classification.kind;
-            let cents = crate::numeric::minor_units(t.amount);
-            let payment_app = classification.zelle
-                || t.category == PEOPLE_CATEGORY
-                || t.category_detail
-                    .as_deref()
-                    .is_some_and(|code| code.ends_with("_FROM_APPS"));
-            let transfer = *kind == Kind::Transfer && classification.mark != Mark::Cash;
-            let filed = t.category_source == Some(CategorySource::Provider)
-                && match kind {
-                    Kind::Income => cents > 0,
-                    Kind::Expense => cents < 0,
-                    Kind::Other => true,
-                    _ => false,
-                };
-            let date = chrono::NaiveDate::parse_from_str(t.posted_date(), "%Y-%m-%d").ok()?;
-            let account = t.account_id.clone()?;
-            ((transfer || filed) && !payment_app && !t.pending && !t.other && cents != 0).then_some(
-                Leg {
-                    index,
-                    date,
-                    account,
-                    cents,
-                    transfer,
-                },
-            )
-        })
+        .filter_map(|(index, t)| leg(index, t, types))
         .collect::<Vec<_>>();
     legs.sort_by(|left, right| {
         (left.date, &transactions[left.index].id).cmp(&(right.date, &transactions[right.index].id))
@@ -341,16 +310,9 @@ fn pair_transfers_pairwise(transactions: &mut [Transaction]) {
             }
             let Some(into) = (0..legs.len())
                 .filter(|&into| {
-                    let (sent, arrived) = (&legs[out], &legs[into]);
                     !paired[into]
-                        && arrived.cents == -sent.cents
-                        && arrived.account != sent.account
-                        && (arrived.date - sent.date).num_days().abs() <= TRANSFER_SETTLEMENT_DAYS
-                        && if mixed {
-                            sent.transfer != arrived.transfer
-                        } else {
-                            sent.transfer && arrived.transfer
-                        }
+                        && legs[into].cents == -legs[out].cents
+                        && legs[out].pairs_with(&legs[into], mixed)
                 })
                 .min_by_key(|&into| (legs[into].date - legs[out].date).num_days().abs())
             else {
@@ -456,9 +418,10 @@ fn transfers_pair_as_the_pairwise_scan_paired_them() {
                 t
             })
             .collect::<Vec<_>>();
+        let types = BTreeMap::from([("plaid:card", "credit")]);
         let mut expected = legs.clone();
-        pair_transfers_pairwise(&mut expected);
-        pair_transfers(&mut legs);
+        pair_transfers_pairwise(&mut expected, &types);
+        pair_transfers(&mut legs, &types);
         assert_eq!(
             serde_json::to_value(&legs).unwrap(),
             serde_json::to_value(&expected).unwrap()
@@ -568,6 +531,138 @@ fn an_own_transfer_filed_as_income_or_spending_is_a_transfer() {
     apply(&mut ruled, &[], &annotations).unwrap();
     assert_eq!(ruled[1]["classification"]["kind"], "income");
     assert!(ruled[1].get("transferPairId").is_none());
+}
+
+/// A posted row on `account`, filed by the provider under `category` and Plaid's `code`.
+fn filed(id: &str, account: &str, date: &str, amount: f64, category: &str, code: &str) -> Value {
+    let mut t = transaction("Example", category, amount);
+    t.category_detail = (!code.is_empty()).then(|| code.into());
+    let mut value = serde_json::to_value(t).unwrap();
+    value["id"] = id.into();
+    value["accountId"] = account.into();
+    value["date"] = date.into();
+    value
+}
+
+fn accounts() -> Vec<Value> {
+    [
+        ("plaid:checking", "checking"),
+        ("plaid:savings", "savings"),
+        ("plaid:card", "credit"),
+    ]
+    .map(|(id, kind)| json!({"id": id, "name": id, "type": kind}))
+    .to_vec()
+}
+
+#[test]
+fn an_unrelated_purchase_and_deposit_of_one_amount_do_not_pair() {
+    let deposit = || {
+        filed(
+            "deposit",
+            "plaid:checking",
+            "2026-09-01",
+            200.0,
+            "Transfers",
+            "TRANSFER_IN_DEPOSIT",
+        )
+    };
+    let mut named = filed(
+        "store",
+        "plaid:savings",
+        "2026-09-03",
+        -200.0,
+        "Shopping",
+        "GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE",
+    );
+    named["merchantEntityId"] = "example-store".into();
+    let on_card = filed(
+        "card",
+        "plaid:card",
+        "2026-09-03",
+        -200.0,
+        "Shopping",
+        "GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE",
+    );
+    for purchase in [named, on_card] {
+        let mut values = vec![deposit(), purchase];
+        apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+        assert!(
+            values[0].get("transferPairId").is_none(),
+            "{}",
+            values[1]["id"]
+        );
+        assert_eq!(values[1]["classification"]["kind"], "expense");
+        assert_eq!(values[1]["classification"]["spending"], true);
+    }
+}
+
+#[test]
+fn a_card_refund_never_pairs_with_a_transfer_out() {
+    let refund = || {
+        let mut value = filed(
+            "refund",
+            "plaid:card",
+            "2026-09-02",
+            50.0,
+            "Shopping",
+            "GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE",
+        );
+        value["merchant"] = "Example Store Refund".into();
+        value
+    };
+    let mut values = vec![
+        refund(),
+        filed(
+            "sent",
+            "plaid:checking",
+            "2026-09-01",
+            -50.0,
+            "Transfers",
+            "TRANSFER_OUT_ACCOUNT_TRANSFER",
+        ),
+    ];
+    apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+    assert!(values[0].get("transferPairId").is_none());
+    assert_eq!(values[0]["classification"]["mark"], "refund");
+    // A card's inflow the provider filed elsewhere still receives a card payment.
+    let mut values = vec![
+        refund(),
+        filed(
+            "paid",
+            "plaid:checking",
+            "2026-09-01",
+            -50.0,
+            "Loan Payments",
+            "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT",
+        ),
+    ];
+    apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+    assert_eq!(values[0]["transferPairId"], "paid");
+}
+
+#[test]
+fn a_paycheck_never_pairs() {
+    let mut values = vec![
+        filed(
+            "paycheck",
+            "plaid:checking",
+            "2026-09-01",
+            1_000.0,
+            "Income",
+            "INCOME_WAGES",
+        ),
+        filed(
+            "sent",
+            "plaid:savings",
+            "2026-09-01",
+            -1_000.0,
+            "Transfers",
+            "TRANSFER_OUT_ACCOUNT_TRANSFER",
+        ),
+    ];
+    apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+    assert!(values[0].get("transferPairId").is_none());
+    assert_eq!(values[0]["classification"]["kind"], "income");
 }
 
 #[test]

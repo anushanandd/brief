@@ -243,9 +243,13 @@ pub fn project(
     }
     crate::transaction_policy::apply(
         &mut transactions,
-        accounts
-            .iter()
-            .map(|account| (account.id.as_str(), account.name.as_str())),
+        accounts.iter().map(|account| {
+            (
+                account.id.as_str(),
+                account.name.as_str(),
+                account.r#type.as_str(),
+            )
+        }),
         &BTreeMap::new(),
         cards,
     );
@@ -389,10 +393,13 @@ pub fn apply_edits(
         .ok_or("Committed snapshot calendar date is invalid")?;
     crate::transaction_policy::apply(
         &mut snapshot.transactions,
-        snapshot
-            .accounts
-            .iter()
-            .map(|account| (account.id.as_str(), account.name.as_str())),
+        snapshot.accounts.iter().map(|account| {
+            (
+                account.id.as_str(),
+                account.name.as_str(),
+                account.r#type.as_str(),
+            )
+        }),
         annotations,
         cards,
     );

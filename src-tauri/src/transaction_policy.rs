@@ -583,16 +583,18 @@ pub enum PeopleSource {
 }
 
 /// Applies saved edits, then classifies every transaction: on each read, and without edits
-/// when a refresh projects. A legacy row that carries only an account name
-/// takes that account's ID when exactly one account has the name.
+/// when a refresh projects. `accounts` are each account's id, name and type. A legacy row that
+/// carries only an account name takes that account's ID when exactly one account has the name.
 pub fn apply<'a>(
     transactions: &mut [Transaction],
-    accounts: impl IntoIterator<Item = (&'a str, &'a str)>,
+    accounts: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
     annotations: &BTreeMap<String, Annotation>,
     cards: &crate::insights::benefits::Catalog,
 ) {
     let mut names = BTreeMap::<&str, Option<&str>>::new();
-    for (id, name) in accounts {
+    let mut types = BTreeMap::<&str, &str>::new();
+    for (id, name, kind) in accounts {
+        types.insert(id, kind);
         if id != "all" {
             names
                 .entry(name)
@@ -692,7 +694,7 @@ pub fn apply<'a>(
         t.benefit_credit = (t.amount > 0.0).then(|| cards.credit_identity(t)).flatten();
     }
     link_refunds(transactions, refunds);
-    pair_transfers(transactions);
+    pair_transfers(transactions, &types);
 }
 
 /// A linked refund repays its purchase: it takes that purchase's category, unless one was
@@ -737,6 +739,82 @@ pub(crate) fn link_refunds(transactions: &mut [Transaction], refunds: Vec<(usize
     }
 }
 
+/// One side of a possible move between your accounts.
+struct Leg {
+    index: usize,
+    date: chrono::NaiveDate,
+    account: String,
+    cents: i64,
+    /// Already a transfer; otherwise a leg the provider filed as something else.
+    transfer: bool,
+    /// A payment to a card or loan.
+    payment: bool,
+    /// Filed as something else on a credit account.
+    card: bool,
+}
+
+/// `t` as a leg, when it can be one. A leg the provider filed as income, spending or "Other"
+/// can be only when nothing says it is what it was filed as: no merchant Plaid named, an
+/// account you pay, no wages, and on a card only money in.
+fn leg(index: usize, t: &Transaction, types: &BTreeMap<&str, &str>) -> Option<Leg> {
+    let classification = t.classification.as_ref()?;
+    let kind = &classification.kind;
+    let cents = crate::numeric::minor_units(t.amount);
+    let code = t.category_detail.as_deref();
+    let payment_app = classification.zelle
+        || t.category == PEOPLE_CATEGORY
+        || code.is_some_and(|code| code.ends_with("_FROM_APPS"));
+    let transfer = *kind == Kind::Transfer && classification.mark != Mark::Cash;
+    let account = t.account_id.clone()?;
+    let card = types.get(account.as_str()) == Some(&"credit");
+    let filed = t.category_source == Some(CategorySource::Provider)
+        && !crate::merchants::plaid_named(t)
+        && !t.paid_by_someone_else()
+        && (!card || cents > 0)
+        && match kind {
+            Kind::Income => {
+                cents > 0
+                    && code.is_none_or(|code| {
+                        code.starts_with("INCOME_OTHER")
+                            || ["INCOME_CONTRACTOR", "INCOME_GIG_ECONOMY"].contains(&code)
+                    })
+            }
+            Kind::Expense => cents < 0,
+            Kind::Other => true,
+            _ => false,
+        };
+    let date = crate::insights::calendar::parse_date(t.posted_date())?;
+    ((transfer || filed) && !payment_app && !t.pending && !t.other && cents != 0).then_some(Leg {
+        index,
+        date,
+        account,
+        cents,
+        transfer,
+        payment: classification.mark == Mark::Payment,
+        card: card && !transfer,
+    })
+}
+
+impl Leg {
+    /// Whether `arrived` can be the other half of this sent leg, apart from its amount: two
+    /// transfers first, then (`mixed`) a transfer and a filed leg, where a card's filed inflow
+    /// takes only a payment.
+    fn pairs_with(&self, arrived: &Leg, mixed: bool) -> bool {
+        let (filed, transfer) = if self.transfer {
+            (arrived, self)
+        } else {
+            (self, arrived)
+        };
+        arrived.account != self.account
+            && (arrived.date - self.date).num_days().abs() <= TRANSFER_SETTLEMENT_DAYS
+            && if mixed {
+                self.transfer != arrived.transfer && (!filed.card || transfer.payment)
+            } else {
+                self.transfer && arrived.transfer
+            }
+    }
+}
+
 /// Pairs the two legs of each move between two of your accounts, so every reader agrees which
 /// transactions are one movement of money: net worth counts it once while its legs post on
 /// different days, Data health knows a card received its payment, and the renderer links the
@@ -748,50 +826,15 @@ pub(crate) fn link_refunds(transactions: &mut [Transaction], refunds: Vec<(usize
 /// "Other". Such a leg pairs only with a leg that is already a transfer, after transfers have
 /// paired with each other, and becomes a transfer itself, unless its category was chosen by
 /// hand or by rule. Cash withdrawals, money through a payment app (which is with a person), and
-/// someone else's money never pair.
-fn pair_transfers(transactions: &mut [Transaction]) {
-    struct Leg {
-        index: usize,
-        date: chrono::NaiveDate,
-        account: String,
-        cents: i64,
-        transfer: bool,
-    }
+/// someone else's money never pair. `types` are the accounts' types.
+fn pair_transfers(transactions: &mut [Transaction], types: &BTreeMap<&str, &str>) {
     for t in transactions.iter_mut() {
         t.transfer_pair_id = None;
     }
     let mut legs = transactions
         .iter()
         .enumerate()
-        .filter_map(|(index, t)| {
-            let classification = t.classification.as_ref()?;
-            let kind = &classification.kind;
-            let cents = crate::numeric::minor_units(t.amount);
-            let payment_app = classification.zelle
-                || t.category == PEOPLE_CATEGORY
-                || t.category_detail
-                    .as_deref()
-                    .is_some_and(|code| code.ends_with("_FROM_APPS"));
-            let transfer = *kind == Kind::Transfer && classification.mark != Mark::Cash;
-            let filed = t.category_source == Some(CategorySource::Provider)
-                && match kind {
-                    Kind::Income => cents > 0,
-                    Kind::Expense => cents < 0,
-                    Kind::Other => true,
-                    _ => false,
-                };
-            let date = crate::insights::calendar::parse_date(t.posted_date())?;
-            let account = t.account_id.clone()?;
-            ((transfer || filed) && !payment_app && !t.pending && !t.other && cents != 0).then_some(
-                Leg {
-                    index,
-                    date,
-                    account,
-                    cents,
-                    transfer,
-                },
-            )
-        })
+        .filter_map(|(index, t)| leg(index, t, types))
         .collect::<Vec<_>>();
     // Provider order isn't stable, so legs pair in date order and ties fall to the id.
     legs.sort_by(|left, right| {
@@ -814,17 +857,7 @@ fn pair_transfers(transactions: &mut [Transaction]) {
                 .into_iter()
                 .flatten()
                 .copied()
-                .filter(|&into| {
-                    let (sent, arrived) = (&legs[out], &legs[into]);
-                    !paired[into]
-                        && arrived.account != sent.account
-                        && (arrived.date - sent.date).num_days().abs() <= TRANSFER_SETTLEMENT_DAYS
-                        && if mixed {
-                            sent.transfer != arrived.transfer
-                        } else {
-                            sent.transfer && arrived.transfer
-                        }
-                })
+                .filter(|&into| !paired[into] && legs[out].pairs_with(&legs[into], mixed))
                 .min_by_key(|&into| (legs[into].date - legs[out].date).num_days().abs())
             else {
                 continue;
