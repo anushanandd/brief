@@ -1,7 +1,13 @@
 import { accountDisplayName, type AccountDisplayNames } from './account-names'
 import { activityBenefitNote, type ActivityBenefitNote } from './benefit-copy'
 import { daysBetween, localDateKey } from './dates'
-import { asciiMinus, displayCase, formatCalendarDate, formatCurrency } from './format'
+import {
+  amountsHidden,
+  asciiMinus,
+  displayCase,
+  formatCalendarDate,
+  formatCurrency,
+} from './format'
 import { stockLogoUrl, transactionLogoUrl } from './logos'
 import { inferredNeedSubjects } from './needs'
 import { placeLabel } from './places'
@@ -234,9 +240,14 @@ export function activityTime(activity: Pick<ActivityItem, 'occurredAt'> & { date
 const clockTime = (hour: number, minutes: string) =>
   `${hour % 12 || 12}:${minutes} ${hour < 12 ? 'AM' : 'PM'}`
 
-export function activityMatchesSearch(activity: ActivityItem, query: string) {
-  const text = query.trim().toLocaleLowerCase()
-  if (!text) return true
+type SearchText = { masked: boolean; fields: Record<string, string>; all: string }
+// Each keystroke searches every row, so a row's text is built once per privacy setting.
+const searchTexts = new WeakMap<ActivityItem, SearchText>()
+
+function searchText(activity: ActivityItem) {
+  const masked = amountsHidden()
+  const held = searchTexts.get(activity)
+  if (held?.masked === masked) return held
   const fields = {
     description: `${activity.title} ${activity.description ?? ''}`,
     account: activity.account ?? '',
@@ -248,15 +259,26 @@ export function activityMatchesSearch(activity: ActivityItem, query: string) {
     amount: `${activity.amount} ${formatCurrency(activity.amount)} ${asciiMinus(formatCurrency(activity.amount))}`,
     date: activity.date,
   }
-  const [scoped, field, value = ''] =
+  const text: SearchText = {
+    masked,
+    fields,
+    all: `${Object.values(fields).join(' ')} ${activity.detail}`.toLocaleLowerCase(),
+  }
+  searchTexts.set(activity, text)
+  return text
+}
+
+export function activityMatchesSearch(activity: ActivityItem, query: string) {
+  const text = query.trim().toLocaleLowerCase()
+  if (!text) return true
+  const [scoped, field = '', value = ''] =
     /^(description|account|category|tag|person|method|location|amount|date):\s*(.*)$/.exec(text) ??
     []
   if (scoped && !value.trim()) return false
-  const source = scoped
-    ? (Object.entries(fields).find(([name]) => name === field)?.[1] ?? '')
-    : `${Object.values(fields).join(' ')} ${activity.detail}`
+  const { fields, all } = searchText(activity)
+  const source = scoped ? (fields[field] ?? '').toLocaleLowerCase() : all
   const terms = (scoped ? value : text).split(/\s+/).filter(Boolean)
-  return terms.every((term) => source.toLocaleLowerCase().includes(term))
+  return terms.every((term) => source.includes(term))
 }
 
 export function linkedAccountIds(
