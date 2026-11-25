@@ -98,10 +98,29 @@ pub fn outlook(
             .filter(|record| record.symbol.eq_ignore_ascii_case(&ticker))
             .filter_map(|record| Some((date(&record.ex_date)?, record, record.rate?)))
             .collect::<Vec<_>>();
+        // A year of regular payments ends at the latest one, and starts half a usual gap after
+        // the year before it, so a payment that moved earlier isn't counted with last year's.
+        let mut paid = own
+            .iter()
+            .filter(|(ex_date, record, _)| !record.special && *ex_date <= today)
+            .map(|(ex_date, _, _)| *ex_date)
+            .collect::<Vec<_>>();
+        paid.sort();
+        let mut gaps = paid
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).num_days())
+            .collect::<Vec<_>>();
+        gaps.sort();
+        let window = match (paid.last(), gaps.get(gaps.len().saturating_sub(1) / 2)) {
+            (Some(&last), Some(gap)) if last > year_ago => {
+                (last - Duration::days(365 - gap / 2), last)
+            }
+            _ => (year_ago, today),
+        };
         let trailing = own
             .iter()
             .filter(|(ex_date, record, _)| {
-                !record.special && *ex_date > year_ago && *ex_date <= today
+                !record.special && *ex_date > window.0 && *ex_date <= window.1
             })
             .collect::<Vec<_>>();
         let trailing_rate = trailing.iter().map(|(_, _, rate)| rate).sum::<f64>();
@@ -238,5 +257,30 @@ mod tests {
         );
         assert_eq!(result.uncounted, vec!["NONE"]);
         assert_eq!(result.annual_income, 217.2);
+    }
+
+    #[test]
+    fn a_payment_that_moved_earlier_is_not_counted_twice() {
+        let records = [
+            record("VTI", "2025-09-20", "2025-09-25", 0.90, false),
+            record("VTI", "2025-12-20", "2025-12-26", 0.95, false),
+            record("VTI", "2026-03-20", "2026-03-25", 0.85, false),
+            record("VTI", "2026-06-20", "2026-06-25", 0.90, false),
+            record("VTI", "2026-09-18", "2026-09-24", 0.92, false),
+        ];
+        let result = outlook(
+            &records,
+            &[holding("VTI", "a", 100.0, 300.0)],
+            day("2026-09-19"),
+        );
+        let vti = &result.securities[0];
+        assert_eq!((vti.trailing_rate, vti.payments), (3.62, 4));
+        // A payer that stopped over a year ago has no trailing pace.
+        let result = outlook(
+            &records,
+            &[holding("VTI", "a", 100.0, 300.0)],
+            day("2027-12-01"),
+        );
+        assert!(result.securities.is_empty());
     }
 }
