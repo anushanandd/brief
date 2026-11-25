@@ -121,8 +121,11 @@ pub(super) fn money(text: &str) -> Option<Result<Decimal, ()>> {
     let value = Decimal::from_str(&digits).or_else(|_| Decimal::from_scientific(&digits));
     Some(
         value
+            .ok()
+            // A trillion is no statement's figure, and sums of near-maximum decimals overflow.
+            .filter(|value| value.abs() < Decimal::from(1_000_000_000_000_i64))
             .map(|value| if negative { -value } else { value })
-            .map_err(|_| ()),
+            .ok_or(()),
     )
 }
 
@@ -168,6 +171,11 @@ fn date(text: &str, order: Order) -> Option<NaiveDate> {
         (second, first)
     };
     NaiveDate::from_ymd_opt(year, month, day)
+}
+
+/// A row's date. An earlier year is a spreadsheet's empty date cell (1899-12-30), not activity.
+fn row_date(text: &str, order: Order) -> Option<NaiveDate> {
+    date(text, order).filter(|date| date.year() >= 1980)
 }
 
 fn is_date(text: &str) -> bool {
@@ -486,13 +494,13 @@ pub(super) fn read(grid: &[Vec<String>]) -> Result<Table, String> {
             Some(Err(())) => Err(unreadable(what)),
         };
         let posted_on =
-            date(cell(row, Some(mapping.posted)), order).ok_or_else(|| unreadable("date"))?;
+            row_date(cell(row, Some(mapping.posted)), order).ok_or_else(|| unreadable("date"))?;
         let optional_date = |column: Option<usize>| {
             let text = cell(row, column);
             if blank(text) {
                 Ok(None)
             } else {
-                date(text, order)
+                row_date(text, order)
                     .map(Some)
                     .ok_or_else(|| unreadable("date"))
             }

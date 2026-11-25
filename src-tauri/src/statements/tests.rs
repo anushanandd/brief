@@ -159,6 +159,30 @@ fn unreadable_rows_and_missing_tables_are_errors() {
 }
 
 #[test]
+fn huge_amounts_are_unreadable_not_a_panic() {
+    let csv = "Date,Description,Amount\n\
+               03/04/2026,GROCER,79228162514264337593543950335\n\
+               03/02/2026,CAFE,79228162514264337593543950335\n";
+    assert!(parse(csv.as_bytes()).is_err());
+    assert_eq!(table::money("1000000000000"), Some(Err(())));
+    assert_eq!(table::money("(1,000,000,000,000.00)"), Some(Err(())));
+    assert_eq!(
+        table::money("999999999999.99"),
+        Some(Ok(decimal("999999999999.99")))
+    );
+}
+
+#[test]
+fn a_date_before_1980_is_unreadable() {
+    // An XLSX date cell of zero reads as 1899-12-30.
+    let csv = "Date,Description,Amount\n03/04/2026,GROCER,-23.40\n1899-12-30,CAFE,-3.10\n";
+    assert_eq!(
+        parse(csv.as_bytes()).unwrap_err(),
+        "Row 3 has an unreadable date"
+    );
+}
+
+#[test]
 fn pending_rows_and_rows_without_money_are_kept_out_of_history() {
     let csv = "Date,Description,Amount,Pending\n\
                03/04/2026,GROCER,-23.40,P\n\
