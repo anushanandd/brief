@@ -112,7 +112,7 @@ impl Providers {
             PendingSession {
                 link: pending,
                 generation,
-                expires: Instant::now() + StdDuration::from_secs(300),
+                expires: Instant::now() + StdDuration::from_secs(LINK_LIFETIME_SECONDS),
                 polling: false,
                 cancel: tokio::sync::watch::channel(false).0,
             },
@@ -587,13 +587,17 @@ impl Providers {
     }
 }
 
+/// How long a hosted Link stays open, and so how long its session is polled: a login finished
+/// after polling stopped would create an Item whose token is never exchanged.
+pub(super) const LINK_LIFETIME_SECONDS: u64 = 1800;
+
 /// A hosted Link token request: a new login for transactions or investments, or a repair of
 /// the item with `repair_token`.
 fn plaid_link_request(investments: bool, repair_token: Option<String>) -> Value {
     let mut request = json!({
         "client_name": "Brief",
         "country_codes": ["US"],
-        "hosted_link": { "url_lifetime_seconds": 1800 },
+        "hosted_link": { "url_lifetime_seconds": LINK_LIFETIME_SECONDS },
         "language": "en",
     });
     match repair_token {
@@ -650,7 +654,7 @@ pub(super) fn plaid_statements_link_request(access_token: String, today: NaiveDa
     json!({
         "client_name": "Brief",
         "country_codes": ["US"],
-        "hosted_link": { "url_lifetime_seconds": 1800 },
+        "hosted_link": { "url_lifetime_seconds": LINK_LIFETIME_SECONDS },
         "language": "en",
         "access_token": access_token,
         "products": ["statements"],

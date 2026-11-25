@@ -239,6 +239,17 @@ fn link_requests_only_consent_to_liabilities_and_repairs_keep_the_items_products
         repair["additional_consented_products"],
         json!(["liabilities"])
     );
+    // A login finished while its Link is open is still polled, so its token is exchanged.
+    let statements = plaid_statements_link_request(
+        "access-synthetic".into(),
+        NaiveDate::from_ymd_opt(2026, 9, 1).unwrap(),
+    );
+    for request in [banks, investments, repair, statements] {
+        assert_eq!(
+            request["hosted_link"]["url_lifetime_seconds"],
+            LINK_LIFETIME_SECONDS
+        );
+    }
 }
 
 #[test]
