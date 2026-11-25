@@ -203,6 +203,9 @@ function normalizeDates(text: string) {
     .replace(new RegExp(String.raw`(\d) ?[-–] ?(?=${monthPattern}\b)`, 'g'), '$1 to ')
 }
 
+const floorWords = String.raw`(?:\b(?:over|above|more than|at least)\s*|>=?\s*)`
+const ceilingWords = String.raw`(?:\b(?:under|below|less than|at most)\s*|<=?\s*)`
+
 function parseAmounts(text: string) {
   let rest = text
   let min: number | undefined
@@ -216,16 +219,12 @@ function parseAmounts(text: string) {
     max = Math.max(money(low), money(high))
     rest = rest.replace(ranged, ' ')
   }
-  const [over, floor] =
-    new RegExp(String.raw`(?:\b(?:over|above|more than|at least)\s*|>=?\s*)${amount}`).exec(rest) ??
-    []
+  const [over, floor] = new RegExp(String.raw`${floorWords}${amount}`).exec(rest) ?? []
   if (over && floor) {
     min = money(floor)
     rest = rest.replace(over, ' ')
   }
-  const [under, ceiling] =
-    new RegExp(String.raw`(?:\b(?:under|below|less than|at most)\s*|<=?\s*)${amount}`).exec(rest) ??
-    []
+  const [under, ceiling] = new RegExp(String.raw`${ceilingWords}${amount}`).exec(rest) ?? []
   if (under && ceiling) {
     max = money(ceiling)
     rest = rest.replace(under, ' ')
@@ -338,7 +337,11 @@ export function activityQuerySuggestions(input: string, vocabulary: QueryVocabul
       (tail.includes(' ') && value.startsWith(tail))
     )
   }
-  const number = /^\$?(\d[\d,]*(?:\.\d+)?)$/.exec(fragment)
+  // A number after "over" or "under" is already a bound.
+  const bounded = new RegExp(String.raw`(?:${floorWords}|${ceilingWords})$`).test(
+    input.slice(0, input.length - fragment.length).toLocaleLowerCase(),
+  )
+  const number = !bounded && /^\$?(\d[\d,]*(?:\.\d+)?)$/.exec(fragment)
   const suggestions: QuerySuggestion[] = [
     ...(number
       ? [

@@ -109,6 +109,26 @@ it('leaves an unfinished word out of the live preview while a suggestion complet
   expect(settledActivityQuery('coffee', [])).toBe('coffee')
 })
 
+it('offers no amount bound for a number that already follows one', () => {
+  const settled = (input: string) => {
+    const suggestions = activityQuerySuggestions(input, vocabulary)
+    expect(suggestions.filter(({ group }) => group === 'Amounts')).toEqual([])
+    const { min, text } = parseActivityQuery(
+      settledActivityQuery(input, suggestions),
+      vocabulary,
+      today,
+    )
+    return { min, text }
+  }
+  expect(settled('over $50')).toEqual({ min: 50, text: '' })
+  expect(settled('coffee over $20')).toEqual({ min: 20, text: 'coffee' })
+  expect(settled('over 50')).toEqual({ min: 50, text: '' })
+  expect(activityQuerySuggestions('50', vocabulary).map(({ label }) => label)).toEqual([
+    'Over $50',
+    'Under $50',
+  ])
+})
+
 it('reads explicit ranges, open-ended dates, and abbreviated months', () => {
   expect(parseActivityQuery('aug 1 to aug 15 dining', vocabulary, today)).toMatchObject({
     categories: ['Dining'],
