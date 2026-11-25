@@ -538,6 +538,12 @@ impl Database {
         )
     }
 
+    /// A changeset's body as stored, before this build's types read it.
+    #[cfg(test)]
+    pub(crate) fn stored_body(&self, changeset: &Changeset) -> Result<Value, String> {
+        changesets::body(&self.connection, changeset)
+    }
+
     pub fn log_summary(&self) -> Result<LogSummary, String> {
         changesets::summary(&self.connection)
     }
