@@ -355,12 +355,7 @@ async fn prepare_refresh(
         let started = Instant::now();
         let result = state
             .providers
-            .sync_plaid(
-                &mut next_plaid_cache,
-                provider_data.plaid.as_ref(),
-                plaid_options,
-                &plaid_progress,
-            )
+            .sync_plaid(&mut next_plaid_cache, plaid_options, &plaid_progress)
             .await;
         if integrations.plaid {
             providers::http::count_duration("Plaid", started.elapsed());

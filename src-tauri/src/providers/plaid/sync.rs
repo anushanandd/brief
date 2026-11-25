@@ -37,7 +37,6 @@ impl Providers {
     pub async fn sync_plaid(
         &self,
         cache: &mut PlaidCache,
-        previous: Option<&PlaidData>,
         options: PlaidSyncOptions,
         progress: &(dyn Fn(PlaidRefreshProgress) + Sync),
     ) -> Result<PlaidData, ProviderError> {
@@ -57,7 +56,7 @@ impl Providers {
         let results = self
             .sync_items(&credentials, items, cache, options, progress)
             .await;
-        absorb(cache, results, previous)
+        absorb(cache, results)
     }
 
     /// Refreshes every Item concurrently, each from a copy of its saved cache, and returns
@@ -100,17 +99,18 @@ pub(super) type ItemResult = (PlaidItem, PlaidItemCache, Result<PlaidData, Provi
 
 /// Saves each Item's result in `cache` and merges the refresh's data: a succeeded Item's
 /// staged cache replaces its saved one, and a failed Item keeps its saved rows with a notice.
+/// It fails only when every Item failed and none had rows saved.
 pub(super) fn absorb(
     cache: &mut PlaidCache,
     results: Vec<ItemResult>,
-    previous: Option<&PlaidData>,
 ) -> Result<PlaidData, ProviderError> {
     let mut data = PlaidData::default();
-    let mut legacy_failure = false;
     let mut first_error = None;
+    let mut kept_any = false;
     for (item, mut staged, result) in results {
         match result {
             Ok(mut fresh) => {
+                kept_any = true;
                 // Notices belong to this refresh only, never to the reusable item cache.
                 data.warnings.append(&mut fresh.warnings);
                 data.refreshed_account_ids.extend(
@@ -134,28 +134,17 @@ pub(super) fn absorb(
                     .as_deref()
                     .unwrap_or("Plaid connection");
                 data.warnings.push(format!("{institution}: {message}"));
-                match &cached.data {
-                    Some(saved) => merge_plaid_data(&mut data, saved.clone()),
-                    None => legacy_failure = true,
+                if let Some(saved) = &cached.data {
+                    kept_any = true;
+                    merge_plaid_data(&mut data, saved.clone());
                 }
             }
         }
     }
-    // Older caches have no Item/account mapping. Preserve their aggregate until each
-    // connection has been refreshed once; overlay only identified successful accounts.
-    if legacy_failure {
-        if let Some(previous) = previous {
-            let mut retained = previous.clone();
-            retained.warnings = data.warnings.clone();
-            retained.refreshed_account_ids = data.refreshed_account_ids.clone();
-            merge_plaid_data(&mut retained, data);
-            return Ok(retained);
-        }
-        return Err(
-            first_error.unwrap_or_else(|| ProviderError::invalid_response("Plaid", "/refresh", 1))
-        );
+    match first_error {
+        Some(error) if !kept_any => Err(error),
+        _ => Ok(data),
     }
-    Ok(data)
 }
 
 impl Providers {

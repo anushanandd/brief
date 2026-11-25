@@ -643,7 +643,7 @@ async fn a_failed_balance_request_leaves_the_cursor_where_it_was() {
         },
     )
     .await;
-    let data = absorb(&mut cache, results, None).unwrap();
+    let data = absorb(&mut cache, results).unwrap();
     let item = &cache.items["bank"];
     assert_eq!(item.cursor.as_deref(), Some("cursor-old"));
     assert!(item.transactions.is_empty());
@@ -674,7 +674,7 @@ async fn one_failed_item_keeps_its_saved_accounts() {
         },
     )
     .await;
-    let data = absorb(&mut cache, results, None).unwrap();
+    let data = absorb(&mut cache, results).unwrap();
     assert_eq!(data.refreshed_account_ids, ["plaid:good-checking"]);
     let mut ids = data
         .accounts
@@ -697,6 +697,40 @@ async fn one_failed_item_keeps_its_saved_accounts() {
             .all(|path| ["/transactions/sync", BALANCES].contains(&path.as_str())),
         "{asked:?}"
     );
+}
+
+#[test]
+fn an_item_with_no_cache_that_fails_only_warns() {
+    let failed = || {
+        Err(ProviderError::refused(
+            "Plaid",
+            "/transactions/sync",
+            "ITEM_LOGIN_REQUIRED",
+        ))
+    };
+    let fresh = PlaidData {
+        accounts: vec![account("good-checking", "depository")],
+        ..PlaidData::default()
+    };
+    let mut cache = PlaidCache::default();
+    let data = absorb(
+        &mut cache,
+        vec![
+            (bank("good"), PlaidItemCache::default(), Ok(fresh)),
+            (bank("new"), PlaidItemCache::default(), failed()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(data.refreshed_account_ids, ["plaid:good-checking"]);
+    assert_eq!(data.warnings.len(), 1);
+    assert!(cache.items["new"].error.is_some());
+    // Every connection failing with nothing saved is a failed refresh.
+    let mut cache = PlaidCache::default();
+    assert!(absorb(
+        &mut cache,
+        vec![(bank("new"), PlaidItemCache::default(), failed())],
+    )
+    .is_err());
 }
 
 #[tokio::test]
