@@ -290,7 +290,7 @@ pub fn run() {
                 summary_jobs::resume(window.app_handle());
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" && background::enabled(window.app_handle()) {
+                if window.label() == "main" && notify::background_enabled() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
