@@ -200,7 +200,7 @@ function normalizeDates(text: string) {
       new RegExp(String.raw`${monthPattern} (\d{1,2}) ?(?:-|–|to|through) ?(\d{1,2})(?=\s)`, 'g'),
       (_, month: string, first: string, last: string) => `${month} ${first} to ${month} ${last}`,
     )
-    .replace(/(\d) ?[-–] ?(?=[a-z])/g, '$1 to ')
+    .replace(new RegExp(String.raw`(\d) ?[-–] ?(?=${monthPattern}\b)`, 'g'), '$1 to ')
 }
 
 function parseAmounts(text: string) {
@@ -271,7 +271,8 @@ export function parseActivityQuery(
   if (amounts.min != null) result.min = amounts.min
   if (amounts.max != null) result.max = amounts.max
   const dates = parseDates(normalizeDates(text), today)
-  text = dates.text
+  // The rewrite into date words is kept only where it found a date.
+  text = dates.from || dates.to ? dates.text : text
   if (dates.from) result.from = dates.from
   if (dates.to) result.to = dates.to
   // "for other" and "for me" before fillers drop the "for".

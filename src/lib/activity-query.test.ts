@@ -147,6 +147,14 @@ it('reads typed dates in search as a range', () => {
   expect(dates('12/25')).toMatchObject({ from: '2025-12-25', to: '2025-12-25' })
   expect(dates('2026-02-03 to 3/4/26')).toMatchObject({ from: '2026-02-03', to: '2026-03-04' })
   expect(dates('2/31')).toEqual({ from: undefined, to: undefined, text: '2/31' })
+  expect(dates('aug 1-sep 2')).toMatchObject({ from: '2026-08-01', to: '2026-09-02' })
+})
+
+it('keeps a hyphenated name as typed when it holds no date', () => {
+  for (const name of ['7-eleven', '1-800-flowers', '24-hour fitness']) {
+    const { from, to, text } = parseActivityQuery(name, vocabulary, today)
+    expect({ from, to, text }).toEqual({ from: undefined, to: undefined, text: name })
+  }
 })
 
 it('reads whose money a search asks for', () => {
