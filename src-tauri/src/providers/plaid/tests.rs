@@ -815,6 +815,43 @@ async fn investment_activity_keeps_saved_rows_older_than_its_window() {
     assert_eq!(securities, ["fund", "old-fund"]);
 }
 
+#[tokio::test]
+async fn a_failed_item_merges_its_ledger_from_the_cache() {
+    let row = |id: &str, account: &str| json!({ "transaction_id": id, "account_id": account });
+    let mut broken = saved("cursor-broken", vec![account("broken-card", "credit")]);
+    // A row of an account the Item no longer lists stays in the ledger but not in the refresh.
+    broken.transactions = vec![row("kept", "broken-card"), row("gone", "closed")];
+    let mut cache = PlaidCache::default();
+    cache.items.insert("broken".into(), broken);
+    let (results, _) = sync_locally(
+        vec![bank("good"), bank("broken")],
+        &cache,
+        PlaidSyncOptions::default(),
+        move |path, body| match (path, body["access_token"].as_str()) {
+            (_, Some("access-broken")) => refused("ITEM_LOGIN_REQUIRED"),
+            ("/transactions/sync", _) => synced("cursor-good", vec![row("new", "good-checking")]),
+            (BALANCES, _) => (
+                200,
+                json!({ "accounts": [account("good-checking", "depository")] }),
+            ),
+            _ => refused("INVALID_PRODUCT"),
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results).unwrap();
+    let mut ids = data
+        .transactions
+        .iter()
+        .map(|row| row["transaction_id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    ids.sort();
+    assert_eq!(ids, ["kept", "new"]);
+    // Each Item saves its rows once, in the cursor's ledger.
+    let good = &cache.items["good"];
+    assert_eq!(good.transactions.len(), 1);
+    assert!(good.data.as_ref().unwrap().transactions.is_empty());
+}
+
 #[test]
 fn an_item_with_no_cache_that_fails_only_warns() {
     let failed = || {

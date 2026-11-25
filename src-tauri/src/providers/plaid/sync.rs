@@ -119,10 +119,11 @@ pub(super) fn absorb(
                         .into_iter()
                         .map(|id| format!("plaid:{id}")),
                 );
-                staged.data = Some(fresh.clone());
+                let merged = with_ledger(fresh.clone(), &staged);
+                staged.data = Some(fresh);
                 staged.error = None;
                 cache.items.insert(item.item_id.clone(), staged);
-                merge_plaid_data(&mut data, fresh);
+                merge_plaid_data(&mut data, merged);
             }
             Err(error) => {
                 let message = error.to_string();
@@ -137,7 +138,7 @@ pub(super) fn absorb(
                 data.warnings.push(format!("{institution}: {message}"));
                 if let Some(saved) = &cached.data {
                     kept_any = true;
-                    merge_plaid_data(&mut data, saved.clone());
+                    merge_plaid_data(&mut data, with_ledger(saved.clone(), cached));
                 }
             }
         }
@@ -146,6 +147,20 @@ pub(super) fn absorb(
         Some(error) if !kept_any => Err(error),
         _ => Ok(data),
     }
+}
+
+/// An Item's data with its cursor's ledger rows for the accounts it lists, the one place a
+/// cached row reaches the refresh. A cache saved before the ledger was kept once still holds
+/// a copy in `data`; it is replaced, not added to.
+fn with_ledger(mut data: PlaidData, cache: &PlaidItemCache) -> PlaidData {
+    let ids = account_ids(data.accounts.iter());
+    data.transactions = cache
+        .transactions
+        .iter()
+        .filter(|transaction| account_id(transaction).is_some_and(|id| ids.contains(&id)))
+        .cloned()
+        .collect();
+    data
 }
 
 impl Providers {
@@ -276,15 +291,8 @@ impl ItemSync<'_> {
             tokio::try_join!(self.sync_transactions(cache), self.fetch_balances())?;
         let accounts = required_array(&balances, "accounts").map_err(|_| self.invalid(BALANCES))?;
         let cash = self.cash_accounts(accounts, website.as_deref(), &fetched_at);
+        // The ledger stays in `cache.transactions`; `absorb` joins it to the accounts.
         let mut data = PlaidData {
-            transactions: cache
-                .transactions
-                .iter()
-                .filter(|transaction| {
-                    account_id(transaction).is_some_and(|id| cash.ids.contains(&id))
-                })
-                .cloned()
-                .collect(),
             accounts: cash.accounts,
             ..PlaidData::default()
         };
