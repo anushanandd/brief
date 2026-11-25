@@ -35,7 +35,8 @@ private func input(_ text: UnsafePointer<CChar>?) -> [String: Any]? {
   return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
 
-private let calendar = Calendar.current
+// Read per call: a saved `Calendar.current` keeps the time zone it was made in.
+private var calendar: Calendar { .current }
 
 private func day(_ text: Any?) -> Date? {
   guard let text = text as? String else { return nil }
@@ -51,7 +52,7 @@ private func dayText(_ date: Date) -> String {
 
 private let instantFormatter: ISO8601DateFormatter = {
   let formatter = ISO8601DateFormatter()
-  formatter.timeZone = TimeZone.current
+  formatter.timeZone = .autoupdatingCurrent
   return formatter
 }()
 
