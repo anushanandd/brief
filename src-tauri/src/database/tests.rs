@@ -193,6 +193,36 @@ fn a_crash_mid_write_leaves_a_journal_the_version_check_rolls_back() {
 }
 
 #[test]
+fn erasure_drops_document_tables() {
+    let path = std::env::temp_dir().join(format!("brief-erase-{}.sqlite3", uuid::Uuid::new_v4()));
+    let mut database = Database::open(&path).unwrap();
+    // A restored backup carries the documents' originals and key into this database.
+    database
+        .connection
+        .execute_batch(
+            "CREATE TABLE document_files (id TEXT PRIMARY KEY, sealed BLOB NOT NULL);
+             CREATE TABLE document_key (id INTEGER PRIMARY KEY, sealed BLOB NOT NULL);
+             INSERT INTO document_files VALUES ('one', x'00');
+             INSERT INTO document_key VALUES (1, x'00');",
+        )
+        .unwrap();
+    database
+        .erase(&crate::storage::empty_state().unwrap())
+        .unwrap();
+    let left: i64 = database
+        .connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('document_files', 'document_key')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    drop(database);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn a_newer_database_is_refused_unchanged() {
     let path = std::env::temp_dir().join(format!("brief-newer-{}.sqlite3", uuid::Uuid::new_v4()));
     drop(Database::open(&path).unwrap());

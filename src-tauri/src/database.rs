@@ -572,6 +572,12 @@ impl Database {
             .execute("DELETE FROM bank_statement_checks", [])
             .map_err(db_error)?;
         journal::clear(&transaction)?;
+        // A restored backup leaves the documents' originals and key in this database.
+        transaction
+            .execute_batch(
+                "DROP TABLE IF EXISTS document_files; DROP TABLE IF EXISTS document_key;",
+            )
+            .map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
         self.connection
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA secure_delete = OFF;")
