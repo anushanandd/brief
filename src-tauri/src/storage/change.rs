@@ -837,6 +837,24 @@ mod tests {
         }
     }
 
+    /// A state hashes the same after its tables are read back only if every float does.
+    #[test]
+    fn json_text_gives_back_the_same_f64() {
+        let read = |value: f64| -> f64 {
+            serde_json::from_str(&serde_json::to_string(&value).unwrap()).unwrap()
+        };
+        let mut unstable = 0;
+        for cents in 1..=200_000u32 {
+            for shares in [3.0, 7.0, 11.0, 13.0] {
+                let price = f64::from(cents) / 100.0 / shares;
+                if read(price).to_bits() != price.to_bits() {
+                    unstable += 1;
+                }
+            }
+        }
+        assert_eq!(unstable, 0);
+    }
+
     #[test]
     fn turning_wallet_off_clears_its_records_and_status() {
         let on = apply(&state(), &Change::Wallet(Some(Box::new(wallet())))).unwrap();
