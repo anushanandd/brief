@@ -48,9 +48,9 @@ Live market prices take a separate path. They can overlay the saved snapshot on 
 
 **Settings that change results** are saved in the finance database (`FinanceSettings`), never in the browser's storage.
 
-**The on-device model has no authority.** Apple Intelligence can quote only what read-only Rust queries returned, and every figure in its answer is checked against them. In the investment summary it only chooses which sentence of a source to quote and reads each story's stance toward its company, which Brief counts and labels as the press's view. Brief never states a cause in its own words or predicts a price: reasons are quoted from their publishers, and forecasts are labeled as someone else's.
+**The on-device model has no authority.** Apple Intelligence can quote only what read-only Rust queries returned, and every figure in its answer is checked against them, like for like: every field a query returns has a unit (`assistant_tools::unit`), so a dollar figure matches only money and a date's digits match nothing. In the investment summary it only chooses which sentence of a source to quote and reads each story's stance toward its company, which Brief counts and labels as the press's view. Brief never states a cause in its own words or predicts a price: reasons are quoted from their publishers, and forecasts are labeled as someone else's.
 
-**Outside its own files, Brief writes only to its own calendar.** In macOS Calendar it writes only to its "Brief" calendar, and only to events it made there (`event_calendar`). Other calendar events are read for the Calendar page and trips, and never saved; only flights and stays from the user's own calendars reach insights.
+**Outside its own files, Brief writes only to its own calendar.** In macOS Calendar it writes only to its "Brief" calendar, and only to events it made there (`event_calendar`). Only Rust saves which calendar that is, when it finds or makes it; a settings save from the webview can clear it but never point it elsewhere (`Storage::save_settings`). Other calendar events are read for the Calendar page and trips, and never saved; only flights and stays from the user's own calendars reach insights.
 
 ## Where data lives
 
