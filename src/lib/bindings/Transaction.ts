@@ -81,6 +81,11 @@ recurringId?: string,
  */
 refundOf?: string, 
 /**
+ * For a purchase with paybacks linked to it, what is left yours once they are taken off.
+ * Set when insights are read (`transaction_policy::your_shares`), so no saved row has it.
+ */
+yourShare?: number, 
+/**
  * The other leg of a move between two of your accounts, by id, as
  * `transaction_policy` paired them.
  */

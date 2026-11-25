@@ -341,7 +341,9 @@ it('previews the 1099s and asks for a tax profile before estimating', async () =
           ],
         },
       ],
-      harvest: [{ ticker: 'AAA', accountId: 'selected', shortTermLoss: -600, longTermLoss: 0 }],
+      harvest: [
+        { ticker: 'AAA', accountId: 'selected', shortTermLoss: -600, longTermLoss: 0, loss: -600 },
+      ],
       washWindows: [
         {
           saleId: 'sale',
@@ -484,7 +486,7 @@ it('opens Retirement from the strip with each limit, what waits for a choice, an
         perPaycheckToMax: 2_055.55,
       },
       ira: [
-        { taxYear: 2025, contributed: 7_000, limit: 7_000, deadline: '2026-04-15' },
+        { taxYear: 2025, contributed: 7_000, limit: 7_000, remaining: 0, deadline: '2026-04-15' },
         { taxYear: 2026, contributed: 3_500, deadline: '2027-04-15' },
       ],
       deposits: [

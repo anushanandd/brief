@@ -261,7 +261,7 @@ export function PayPrediction({
       </header>
       <ul className="documents-fields">
         {prediction.boxes.map((item) => {
-          const differs = item.actual != null && Math.abs(item.actual - item.predicted) > 1
+          const { differs } = item
           return (
             <li
               key={item.key}

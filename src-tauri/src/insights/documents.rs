@@ -81,6 +81,8 @@ pub struct PredictedBox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub actual: Option<f64>,
+    /// The W-2 states it more than a dollar away from the prediction.
+    pub differs: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, TS)]
@@ -689,11 +691,17 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
                 from_date: day(document.date.as_deref())?,
                 boxes: boxes
                     .into_iter()
-                    .map(|(key, label, predicted)| PredictedBox {
-                        key: key.into(),
-                        label: label.into(),
-                        predicted: round2(predicted),
-                        actual: w2.and_then(|w2| w2.amount(key)),
+                    .map(|(key, label, predicted)| {
+                        let actual = w2.and_then(|w2| w2.amount(key));
+                        PredictedBox {
+                            key: key.into(),
+                            label: label.into(),
+                            predicted: round2(predicted),
+                            differs: actual.is_some_and(|actual| {
+                                (minor_units(actual) - minor_units(predicted)).abs() > 100
+                            }),
+                            actual,
+                        }
                     })
                     .collect(),
                 w2: w2.map(|w2| w2.id.clone()),
@@ -980,14 +988,7 @@ pub fn needs(
     }
     for year in &documents.years {
         for prediction in &year.predictions {
-            let differs = prediction
-                .boxes
-                .iter()
-                .filter(|item| {
-                    item.actual
-                        .is_some_and(|actual| (actual - item.predicted).abs() > 1.0)
-                })
-                .count();
+            let differs = prediction.boxes.iter().filter(|item| item.differs).count();
             if let (Some(w2), true) = (&prediction.w2, differs > 0) {
                 needs.push(AttentionItem {
                     id: format!("w2-differs:{w2}"),

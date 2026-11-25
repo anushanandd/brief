@@ -42,6 +42,8 @@ pub struct People {
     pub people: Vec<PersonSummary>,
     /// Everything sent to people through payment apps, positive.
     pub sent: f64,
+    /// Everything received from them through payment apps.
+    pub received: f64,
     /// Names Zelle descriptors carry that match nobody.
     pub suggestions: Vec<NameSuggestion>,
 }
@@ -430,6 +432,12 @@ pub fn people(transactions: &[Transaction], people: &[Person], trips: &[Trip]) -
             summaries
                 .iter()
                 .map(|person| minor_units(person.sent.abs()))
+                .sum(),
+        ),
+        received: from_minor(
+            summaries
+                .iter()
+                .map(|person| minor_units(person.received))
                 .sum(),
         ),
         people: summaries,

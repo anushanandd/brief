@@ -264,6 +264,13 @@ fn the_latest_pay_statement_predicts_the_w2_and_a_differing_w2_is_raised() {
         .is_some_and(|id| id.ends_with("w2")));
     // Every employer's W-2 is in, so wages come from it.
     assert_eq!(year.income.as_ref().unwrap().wages_from, "w2");
+    let differs = year.predictions[0]
+        .boxes
+        .iter()
+        .filter(|item| item.differs)
+        .map(|item| item.key.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(differs, ["box2"]);
     let needs = super::needs(&result, &all, day("2027-02-01"));
     assert!(needs.iter().any(|need| matches!(
         &need.item,

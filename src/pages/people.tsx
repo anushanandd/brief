@@ -273,8 +273,7 @@ function PeopleList({ data, photos }: { data: FinanceSnapshot; photos: Record<st
     )
   }
 
-  const sent = known.reduce((total, { summary }) => total + Math.abs(summary.sent), 0)
-  const received = known.reduce((total, { summary }) => total + summary.received, 0)
+  const { sent, received } = data.insights?.people ?? { sent: 0, received: 0 }
   const thisMonth = known.filter(
     ({ summary }) => summary.last && daysBetween(summary.last, today) <= 30,
   ).length

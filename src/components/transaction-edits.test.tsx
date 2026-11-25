@@ -44,11 +44,13 @@ const payback = (id: string, patch: Partial<Transaction> = {}) =>
   })
 
 it('lists a purchase’s paybacks, the share left, and the way to link another', () => {
+  // Rust sends the share left; the page only writes it.
+  const repaid = { ...tickets, yourShare: -100 }
   const data = {
     ...emptySnapshot(),
-    transactions: [tickets, payback('Alex', { refundOf: 'tickets' }), payback('Sam')],
+    transactions: [repaid, payback('Alex', { refundOf: 'tickets' }), payback('Sam')],
   }
-  const html = render(data, tickets)
+  const html = render(data, repaid)
   expect(html).toContain('<span>Paid back</span>')
   expect(html).toContain('Zelle from Alex on Sep 14, 2026 · $50.00')
   expect(html).toContain('Your share <span class="sensitive-value">−$100.00</span>')

@@ -175,6 +175,10 @@ pub struct IraYear {
     #[ts(optional)]
     pub limit: Option<f64>,
     pub contributed: f64,
+    /// What the limit leaves; none while the limit is unknown or contributions passed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remaining: Option<f64>,
     pub deadline: NaiveDate,
 }
 
@@ -263,7 +267,9 @@ pub struct Coverage {
     pub spending: f64,
     /// The monthly costs you planned, for a year.
     pub planned: f64,
-    /// `invested` over a year of `spending` and `planned`.
+    /// `spending` and `planned` together.
+    pub annual: f64,
+    /// `invested` over `annual`, to a tenth of a year.
     pub years: f64,
 }
 
@@ -543,18 +549,26 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
 
     let ira_years = if plans.values().any(|plan| *plan == Plan::Ira) {
         (first_ira_year..=year)
-            .map(|tax_year| IraYear {
-                tax_year,
-                limit: limits(tax_year).map(|limits| {
+            .map(|tax_year| {
+                let limit = limits(tax_year).map(|limits| {
                     limits.ira
                         + if age(tax_year).is_some_and(|age| age >= 50) {
                             limits.ira_catch_up50
                         } else {
                             0.0
                         }
-                }),
-                contributed: from_minor(ira.get(&tax_year).copied().unwrap_or_default()),
-                deadline: ira_deadline(tax_year),
+                });
+                let contributed = ira.get(&tax_year).copied().unwrap_or_default();
+                IraYear {
+                    tax_year,
+                    limit,
+                    contributed: from_minor(contributed),
+                    remaining: limit
+                        .map(|limit| minor_units(limit) - contributed)
+                        .filter(|left| *left >= 0)
+                        .map(from_minor),
+                    deadline: ira_deadline(tax_year),
+                }
             })
             .collect()
     } else {
@@ -664,7 +678,8 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
             complete: buckets.complete,
             spending: from_minor(annual - planned),
             planned: from_minor(planned),
-            years: round2(invested as f64 / annual as f64),
+            annual: from_minor(annual),
+            years: (invested as f64 * 10.0 / annual as f64).round() / 10.0,
         });
 
     let uncounted = accounts

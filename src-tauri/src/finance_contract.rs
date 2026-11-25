@@ -528,6 +528,11 @@ pub struct Transaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub refund_of: Option<String>,
+    /// For a purchase with paybacks linked to it, what is left yours once they are taken off.
+    /// Set when insights are read (`transaction_policy::your_shares`), so no saved row has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub your_share: Option<f64>,
     /// The other leg of a move between two of your accounts, by id, as
     /// `transaction_policy` paired them.
     #[serde(default, skip_serializing_if = "Option::is_none")]

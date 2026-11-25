@@ -283,8 +283,8 @@ fn summarizes_people_and_offers_unmatched_zelle_names() {
     assert_eq!(a.first, NaiveDate::from_ymd_opt(2026, 9, 1));
     assert_eq!(a.last, NaiveDate::from_ymd_opt(2026, 9, 5));
     assert_eq!(summary.people[1].transaction_count, 0);
-    // Only what went to people they know adds up.
-    assert_eq!(summary.sent, 40.10);
+    // Only what went to or came from people they know adds up.
+    assert_eq!((summary.sent, summary.received), (40.10, 12.05));
     assert_eq!(
         summary.suggestions,
         [NameSuggestion {

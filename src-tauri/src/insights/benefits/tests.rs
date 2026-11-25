@@ -1483,6 +1483,7 @@ fn each_year_sums_the_benefits_shown_and_what_went_to_others() {
                     left: none,
                 },
                 for_others: 0.0,
+                for_you: 30.0,
             },
             CardBenefitYear {
                 totals: BenefitYear {
@@ -1494,6 +1495,7 @@ fn each_year_sums_the_benefits_shown_and_what_went_to_others() {
                 },
                 // Net of the reversal; a pending credit isn't counted yet.
                 for_others: 20.0,
+                for_you: 30.0,
             },
         ]
     );

@@ -250,6 +250,48 @@ fn spending_is_never_a_transfer() {
 }
 
 #[test]
+fn an_other_payback_leaves_your_share_at_the_purchase_amount() {
+    let share = |annotations: &[(&str, Annotation)]| {
+        let mut transactions = vec![
+            purchase("tickets", "Example Theater", "Entertainment", "2026-09-10"),
+            transaction("Zelle from Example Friend", "Transfer In", 50.0),
+            transaction("Zelle from Example Cousin", "Transfer In", 30.0),
+        ];
+        transactions[0].amount = -150.0;
+        transactions[1].id = "friend".into();
+        transactions[2].id = "cousin".into();
+        let annotations = annotations
+            .iter()
+            .map(|(id, annotation)| ((*id).to_owned(), annotation.clone()))
+            .collect();
+        super::apply(&mut transactions, [], &annotations, &Catalog::example());
+        your_shares(&mut transactions);
+        transactions[0].your_share
+    };
+    let repays = |other: bool| Annotation {
+        refund_of: Some("tickets".into()),
+        other: other.then_some(true),
+        ..Default::default()
+    };
+    assert_eq!(share(&[]), None);
+    assert_eq!(
+        share(&[("friend", repays(false)), ("cousin", repays(false))]),
+        Some(-70.0)
+    );
+    // A payback marked someone else's never left your spending, so your share is the purchase.
+    assert_eq!(share(&[("cousin", repays(true))]), Some(-150.0));
+    // A purchase made for someone else is none of yours.
+    let theirs = Annotation {
+        other: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        share(&[("tickets", theirs), ("friend", repays(false))]),
+        None
+    );
+}
+
+#[test]
 fn an_unpaired_ach_debit_is_spending() {
     let read = |merchant: &str, amount: f64| {
         let mut values =

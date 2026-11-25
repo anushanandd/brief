@@ -11,7 +11,7 @@ export const emptyInsightDetails = {
   credit: { cards: [], balance: 0, limit: 0, cardsWithoutLimit: 0 },
   anomalies: { duplicates: [], unusual: [] },
   trips: { trips: [], years: [], bases: [] },
-  people: { people: [], sent: 0, suggestions: [] },
+  people: { people: [], sent: 0, received: 0, suggestions: [] },
   taxes: {
     years: [],
     harvest: [],

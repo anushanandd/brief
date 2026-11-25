@@ -746,6 +746,27 @@ pub(crate) fn link_refunds(transactions: &mut [Transaction], refunds: Vec<(usize
     }
 }
 
+/// Your share of each purchase paybacks are linked to: the purchase less the paybacks that are
+/// yours, never past zero. A payback marked someone else's never left your spending, and a
+/// purchase made for someone else has no share of yours. Insights assign it on read rather
+/// than `apply`, which a refresh's projection also runs, so committed rows never carry it.
+pub(crate) fn your_shares(transactions: &mut [Transaction]) {
+    use crate::numeric::{from_minor, minor_units};
+    let mut repaid = BTreeMap::<String, i64>::new();
+    for t in transactions.iter() {
+        if let Some(purchase) = &t.refund_of {
+            *repaid.entry(purchase.clone()).or_default() +=
+                if t.other { 0 } else { minor_units(t.amount) };
+        }
+    }
+    for t in transactions.iter_mut() {
+        t.your_share = repaid
+            .get(&t.id)
+            .filter(|_| t.amount < 0.0 && !t.other)
+            .map(|cents| from_minor((minor_units(t.amount) + cents).min(0)));
+    }
+}
+
 /// One side of a possible move between your accounts.
 struct Leg {
     index: usize,

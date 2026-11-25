@@ -237,6 +237,8 @@ pub struct HarvestEstimate {
     /// Unrealized losses on lots held a year or less, and longer, negative.
     pub short_term_loss: f64,
     pub long_term_loss: f64,
+    /// The two together.
+    pub loss: f64,
     /// This year's estimate less the estimate with this sale alone, when there is a tax
     /// profile: a loss beyond this year's gains and the capital-loss limit carries over and
     /// isn't counted.
@@ -1258,6 +1260,7 @@ fn harvest(
                 account_id: account_id.clone(),
                 short_term_loss: from_minor(short_term_loss),
                 long_term_loss: from_minor(long_term_loss),
+                loss: from_minor(short_term_loss + long_term_loss),
                 tax_savings: saving(short_term_loss, long_term_loss),
                 wash_until: latest_purchase.map(|date| date + Duration::days(WASH_DAYS)),
             })
@@ -2034,8 +2037,8 @@ mod tests {
         assert_eq!(result.harvest.len(), 2);
         let test = &result.harvest[0];
         assert_eq!(
-            (test.short_term_loss, test.long_term_loss),
-            (-150.25, -300.0)
+            (test.short_term_loss, test.long_term_loss, test.loss),
+            (-150.25, -300.0, -450.25)
         );
         // With no gains this year, the whole loss comes off ordinary income at 22%. State tax
         // here is on investment income only, which has none to reduce.

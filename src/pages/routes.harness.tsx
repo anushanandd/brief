@@ -102,9 +102,12 @@ const scenarioCardYears = (
         .flatMap(({ activityIds }) => activityIds)
         .flatMap((id) => activity.filter((item) => item.id === id && others.has(id)))
         .filter(({ pending, kind }) => !pending && (kind === 'credit' || kind === 'reversal'))
+      const totals = scenarioBenefitYear(rows, year)
+      const theirs = scenarioCents(forOthers.map(({ amount }) => amount))
       return {
-        ...scenarioBenefitYear(rows, year),
-        forOthers: scenarioCents(forOthers.map(({ amount }) => amount)),
+        ...totals,
+        forOthers: theirs,
+        forYou: scenarioCents([totals.captured, -theirs]),
       }
     })
 // When the scenario's snapshot was saved; Rust dates Spending's periods from it.

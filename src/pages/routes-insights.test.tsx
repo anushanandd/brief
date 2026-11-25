@@ -185,6 +185,7 @@ it('lists people with what was sent and received, and names payments carry', asy
         { id: 'person:b', transactionCount: 0, sent: 0, received: 0, tripIds: [] },
       ],
       sent: 40.1,
+      received: 12.05,
       suggestions: [
         {
           name: 'Example',
@@ -276,6 +277,7 @@ it('opens a person: their figures, tagged activity, trips, and details behind a 
         },
       ],
       sent: 40.1,
+      received: 0,
       suggestions: [],
     },
   }

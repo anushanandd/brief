@@ -14,6 +14,10 @@ spending: number,
  */
 planned: number, 
 /**
- * `invested` over a year of `spending` and `planned`.
+ * `spending` and `planned` together.
+ */
+annual: number, 
+/**
+ * `invested` over `annual`, to a tenth of a year.
  */
 years: number, };

@@ -413,6 +413,15 @@ fn an_excess_ira_contribution_is_urgent() {
         RetirementProfile::default(),
         "2026-10-15",
     );
+    // Nothing is left, and over the limit is not a negative amount left.
+    assert_eq!(result.ira[0].remaining, None);
+    let under = run(
+        &transactions[..1],
+        &accounts(),
+        RetirementProfile::default(),
+        "2026-10-15",
+    );
+    assert_eq!(under.ira[0].remaining, Some(2_500.0));
     let need = &needs(&result)[0];
     assert_eq!(need.severity, Severity::Urgent);
     assert!(matches!(
@@ -544,7 +553,8 @@ fn coverage_needs_a_full_year_of_spending_and_adds_planned_costs() {
     assert_eq!(coverage.invested, 17_500.0);
     assert!(coverage.complete);
     assert_eq!((coverage.spending, coverage.planned), (6_000.0, 6_000.0));
-    assert_eq!(coverage.years, 1.46);
+    assert_eq!(coverage.annual, 12_000.0);
+    assert_eq!(coverage.years, 1.5);
 }
 
 #[test]

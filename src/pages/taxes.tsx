@@ -167,7 +167,7 @@ export function TaxesPage() {
                           </small>
                         </span>
                         <span>
-                          {money(item.shortTermLoss + item.longTermLoss)}
+                          {money(item.loss)}
                           {item.taxSavings != null ? (
                             <small>saves ~{money(item.taxSavings)}</small>
                           ) : null}

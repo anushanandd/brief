@@ -242,8 +242,9 @@ pub struct Insights {
 }
 
 /// Derives insights for an annotation-aware snapshot. The snapshot takes the saved tax
-/// treatments, the card credits that follow a purchase made for someone else, and each
-/// transaction's recurring series identity. `now` and `zone` define the user's calendar day.
+/// treatments, the card credits that follow a purchase made for someone else, each
+/// transaction's recurring series identity, and each repaid purchase's share left yours. `now`
+/// and `zone` define the user's calendar day.
 #[cfg(test)]
 pub fn derive(
     snapshot: &mut Snapshot,
@@ -289,6 +290,7 @@ pub fn derive_with_documents(
     for transaction in &mut snapshot.transactions {
         transaction.recurring_id = Some(forecast::recurring_key(transaction));
     }
+    crate::transaction_policy::your_shares(&mut snapshot.transactions);
     people::assign(&mut snapshot.transactions, &settings.people);
     let snapshot = &*snapshot;
     let (transactions, accounts, updated_at) = (

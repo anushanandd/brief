@@ -965,11 +965,7 @@ export function BenefitGrid({
           <div className="benefit-metrics">
             <Metric
               label={`For you in ${year}`}
-              value={
-                <span className="sensitive-value">
-                  {formatCurrency(totals ? totals.captured - forOthers : null)}
-                </span>
-              }
+              value={<span className="sensitive-value">{formatCurrency(totals?.forYou)}</span>}
             />
             {forOthers > 0 ? (
               <Metric

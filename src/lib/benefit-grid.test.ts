@@ -28,8 +28,8 @@ it("reads a benefit's year as Rust summed it, and none for a year Rust didn't su
 })
 
 it("reads the card's year over the benefits shown, with what went to someone else", () => {
-  const card: Pick<CardBenefits, 'years'> = { years: [{ ...year, forOthers: 20 }] }
-  expect(cardYearTotals(card, 2026)).toMatchObject({ captured: 60, forOthers: 20 })
+  const card: Pick<CardBenefits, 'years'> = { years: [{ ...year, forOthers: 20, forYou: 40 }] }
+  expect(cardYearTotals(card, 2026)).toMatchObject({ captured: 60, forOthers: 20, forYou: 40 })
   expect(cardYearTotals(card, 2025)).toBeUndefined()
   // Without card rules there is nothing to sum, so "For you" isn't $0.
   expect(cardYearTotals(undefined, 2026)).toBeUndefined()

@@ -107,7 +107,6 @@ export function TransactionEdits({
       )
   const repayable = transaction.refundOf || suggested ? [] : repayablePurchases(data, transaction)
   const paybacks = transaction.amount < 0 ? purchasePaybacks(data, transaction) : undefined
-  const repaid = paybacks?.linked.reduce((sum, { amount }) => sum + amount, 0) ?? 0
   const startSplit = () =>
     setDraft(
       transaction.splits?.length
@@ -448,12 +447,10 @@ export function TransactionEdits({
                 </Button>
               </span>
             ))}
-            {paybacks.linked.length ? (
+            {transaction.yourShare != null ? (
               <span className="transaction-edit-note">
                 Your share{' '}
-                <span className="sensitive-value">
-                  {formatCurrency(Math.min(0, transaction.amount + repaid))}
-                </span>
+                <span className="sensitive-value">{formatCurrency(transaction.yourShare)}</span>
               </span>
             ) : null}
             {paybacks.candidates.length ? (

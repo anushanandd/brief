@@ -107,6 +107,8 @@ pub struct CardBenefitYear {
     #[serde(flatten)]
     pub totals: BenefitYear,
     pub for_others: f64,
+    /// What it captured less what landed on purchases for someone else.
+    pub for_you: f64,
 }
 
 /// Each year from the first period through this one, over the benefits shown that year: not
@@ -151,8 +153,10 @@ pub fn card_years(
                     })
                     .map(|item| item.amount),
             );
+            let totals = year_totals(rows, year);
             CardBenefitYear {
-                totals: year_totals(rows, year),
+                for_you: from_minor(minor_units(totals.captured) - minor_units(for_others)),
+                totals,
                 for_others,
             }
         })

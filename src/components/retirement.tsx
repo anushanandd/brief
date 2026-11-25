@@ -115,7 +115,9 @@ function Contributions({ retirement, name }: { retirement: Retirement; name: Nam
             details={[
               year.limit == null
                 ? unpublished(year.taxYear)
-                : `${formatCurrency(Math.max(year.limit - year.contributed, 0))} left`,
+                : year.remaining == null
+                  ? 'Over the limit'
+                  : `${formatCurrency(year.remaining)} left`,
               `Until ${formatShortDay(year.deadline)}${
                 year.deadline.slice(0, 4) === String(retirement.year)
                   ? ''
@@ -322,21 +324,14 @@ function Coverage({ data, retirement }: { data: FinanceSnapshot; retirement: Ret
       {coverage ? (
         <>
           <div className="account-summary-metrics retirement-metrics">
-            <Metric
-              label={`Of ${FI_YEARS} for the 4% rule`}
-              value={`${coverage.years.toFixed(1)} years`}
-            />
+            <Metric label={`Of ${FI_YEARS} for the 4% rule`} value={`${coverage.years} years`} />
             <Metric
               label="Invested"
               value={<span className="sensitive-value">{formatCurrency(coverage.invested)}</span>}
             />
             <Metric
               label={coverage.planned ? 'A year, with planned costs' : 'A year of spending'}
-              value={
-                <span className="sensitive-value">
-                  {formatCurrency(coverage.spending + coverage.planned)}
-                </span>
-              }
+              value={<span className="sensitive-value">{formatCurrency(coverage.annual)}</span>}
             />
           </div>
           {coverage.complete && planned ? null : (
