@@ -196,7 +196,7 @@ fn reads_come_from_the_tables_which_never_drift_from_the_view() {
     );
     assert!(storage.object("transaction:missing").unwrap().is_none());
 
-    storage.erase().unwrap();
+    storage.erase(Vec::new()).unwrap();
     let cleared: i64 = rusqlite::Connection::open(storage.database_path())
         .unwrap()
         .query_row("SELECT COUNT(*) FROM graph_objects", [], |row| row.get(0))

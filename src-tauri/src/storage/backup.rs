@@ -9,8 +9,8 @@ use std::{
 use serde_json::Value;
 
 use super::{
-    change::Reason, empty_state, legacy::LEGACY_FINANCE_FILES, validate_state, BackupInfo,
-    FinanceState, Storage, EDIT_BACKUP_INTERVAL,
+    change::Reason, empty_state, validate_state, BackupInfo, FinanceState, Storage,
+    EDIT_BACKUP_INTERVAL,
 };
 use crate::database::Database;
 use crate::documents::{crypto::DocumentKey, files::DocumentFiles};
@@ -120,23 +120,26 @@ impl Storage {
         self.snapshot()
     }
 
-    /// Erases every copy of the user's finance data Brief keeps, and every cache derived from
-    /// it. Keychain credentials stay: removing them is a separate action.
-    pub fn erase(&mut self) -> Result<Value, String> {
+    /// Erases every copy of the user's finance data Brief keeps in its folder: each file
+    /// `inventory::KNOWN` says erasing removes, and the finance database's rows. Documents'
+    /// originals go too; this Mac's document key stays in Keychain, so backups saved earlier
+    /// still open, as do other Keychain credentials. `warnings` say what erasing couldn't reach,
+    /// and stay in the erased snapshot until the next refresh.
+    pub fn erase(&mut self, warnings: Vec<String>) -> Result<Value, String> {
         self.ensure_writable()?;
         let directory = self.data_directory()?;
-        // Documents' originals go too; this Mac's document key stays in Keychain, so backups
-        // saved earlier still open.
-        let mut removable = vec![self.documents_path()?];
-        removable.extend(LEGACY_FINANCE_FILES.map(|name| directory.join(name)));
-        // A panic's message may quote what it was handling.
-        removable.push(directory.join(crate::panic_log::FILE));
-        for path in removable {
-            if path.exists() {
-                fs::remove_file(path).map_err(|_| "Could not remove retained financial data")?;
+        for entry in fs::read_dir(directory)
+            .map_err(|_| "Brief's data folder can't be read")?
+            .flatten()
+        {
+            let removed = crate::inventory::known(&entry.file_name().to_string_lossy())
+                .is_some_and(|(_, on_erase)| on_erase == crate::inventory::OnErase::Removed);
+            if removed && entry.path().is_file() {
+                fs::remove_file(entry.path())
+                    .map_err(|_| "Could not remove retained financial data")?;
             }
         }
-        // Every copy of the finance database, wherever it was kept.
+        // The copies in backups/ and releases/.
         super::generations::erase(directory)?;
         let opened = self.opened_directory()?;
         if opened.exists() {
@@ -144,6 +147,7 @@ impl Storage {
         }
 
         let mut next = empty_state()?;
+        next.snapshot.sync_warnings = warnings;
         next.revision = self
             .data
             .revision

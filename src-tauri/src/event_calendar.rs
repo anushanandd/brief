@@ -1038,13 +1038,17 @@ pub(crate) async fn create_brief_calendar(
         .ok_or_else(|| "Couldn't make the Brief calendar".into())
 }
 
-/// Removes every event Brief wrote to the Brief calendar, from eight years back to a year
-/// ahead. The calendar itself stays: it may be one the user made, and holds their own events.
 #[tauri::command]
 pub(crate) async fn remove_brief_events(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let Some(id) = state.storage()?.data.settings.calendar_id.clone() else {
         return Ok(());
     };
+    remove_events(id).await
+}
+
+/// Removes every event Brief wrote to the calendar `id`, from eight years back to a year
+/// ahead. The calendar itself stays: it may be one the user made, and holds their own events.
+pub(crate) async fn remove_events(id: String) -> Result<(), String> {
     if access() != Access::Allowed {
         return Err("Brief doesn't have full access to Calendar".into());
     }

@@ -371,7 +371,7 @@ fn erasure_starts_the_log_over_from_the_erased_state() {
     for day in life.refresh_days().into_iter().take(3) {
         refresh(&mut storage, life.refresh(day));
     }
-    storage.erase().unwrap();
+    storage.erase(Vec::new()).unwrap();
     let summary = storage.log_summary().unwrap();
     assert_eq!((summary.changesets, summary.checkpoints), (1, 1));
     assert_replays(&storage);

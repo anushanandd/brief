@@ -86,6 +86,30 @@ struct AppState {
 }
 
 impl AppState {
+    /// The app's state over the data folder `directory`, as launch builds it.
+    #[cfg(test)]
+    fn for_tests(directory: &std::path::Path) -> Self {
+        Self {
+            startup_market: startup_market::StartupMarket::new(
+                directory.join("startup-market.sqlite3"),
+            ),
+            storage: Mutex::new(Storage::new(directory.to_owned()).unwrap()),
+            providers: Providers::new()
+                .unwrap()
+                .with_news_cache(&directory.join("news.sqlite3")),
+            refresh: tokio::sync::Mutex::new(()),
+            notified: Mutex::new(Default::default()),
+            market_owner: Mutex::new(None),
+            holding_owner: Mutex::new(None),
+            holding_selection: Mutex::new(None),
+            statement_draft: Mutex::new(None),
+            places: tokio::sync::Mutex::new(()),
+            search: Mutex::new(None),
+            written: Mutex::default(),
+            summary_runs: summary::SummaryRuns::default(),
+        }
+    }
+
     /// The finance store; a panic in one command doesn't lock every later one out.
     pub(crate) fn storage(&self) -> Result<std::sync::MutexGuard<'_, Storage>, String> {
         Ok(Storage::unpoisoned(&self.storage))

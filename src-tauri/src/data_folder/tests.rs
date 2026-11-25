@@ -98,7 +98,8 @@ fn never_replaces_or_removes_a_folder_brief_did_not_write() {
     fs::create_dir_all(target(&chosen)).unwrap();
     fs::write(target(&chosen).join("mine.txt"), "keep").unwrap();
     assert!(write(&chosen, &graph(), false, "now").is_err());
-    assert!(remove(&chosen).is_err());
+    // Nothing of Brief's is there to remove, so removing succeeds and leaves it.
+    remove(&chosen).unwrap();
     assert!(target(&chosen).join("mine.txt").exists());
     fs::remove_dir_all(target(&chosen)).unwrap();
 

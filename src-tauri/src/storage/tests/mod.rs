@@ -425,7 +425,7 @@ fn explicit_erasure_replaces_finance_state_and_removes_retained_copies() {
     fs::write(&leftover_wal, b"leftover journal").unwrap();
     let revision = storage.data.revision;
 
-    let snapshot = storage.erase().unwrap();
+    let snapshot = storage.erase(Vec::new()).unwrap();
 
     assert_eq!(snapshot["netWorth"], 0.0);
     assert_eq!(snapshot["revision"], revision + 1);
@@ -568,7 +568,7 @@ fn settings_and_annotations_persist_apply_at_read_time_and_are_erased() {
         reopened.data.settings.spending_account_id.as_deref(),
         Some("plaid:card")
     );
-    let erased = reopened.erase().unwrap();
+    let erased = reopened.erase(Vec::new()).unwrap();
     assert!(erased["settings"]["spendingAccountId"].is_null());
     fs::remove_dir_all(directory).unwrap();
 }
@@ -868,7 +868,7 @@ fn a_repeated_read_reuses_the_derived_view_and_every_edit_is_visible_at_once() {
         true
     );
 
-    storage.erase().unwrap();
+    storage.erase(Vec::new()).unwrap();
     assert_eq!(
         storage.snapshot().unwrap()["settings"]["backgroundRefresh"],
         false

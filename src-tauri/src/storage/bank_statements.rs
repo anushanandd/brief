@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(fs::read(&august).unwrap(), b"%PDF-august");
         assert!(storage.open_copy("missing").is_err());
 
-        storage.erase().unwrap();
+        storage.erase(Vec::new()).unwrap();
         assert!(storage.bank_statements().unwrap().is_empty());
         assert!(!august.exists());
         drop(storage);

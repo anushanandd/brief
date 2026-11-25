@@ -201,7 +201,7 @@ fn erasure_removes_every_copy_and_the_failure_log() {
     fs::write(release.join("finance-state.sqlite3"), b"copy").unwrap();
     fs::write(directory.join(crate::panic_log::FILE), b"a panic\n").unwrap();
 
-    storage.erase().unwrap();
+    storage.erase(Vec::new()).unwrap();
     assert!(!directory.join(copies::DIRECTORY).exists());
     assert!(!directory.join(copies::RELEASES).exists());
     assert!(!directory.join(crate::panic_log::FILE).exists());
@@ -227,7 +227,7 @@ fn erasure_removes_a_copys_journal_and_scratch_files() {
     for name in LEFTOVERS {
         fs::write(directory.join(name), b"copy").unwrap();
     }
-    storage.erase().unwrap();
+    storage.erase(Vec::new()).unwrap();
     for name in LEFTOVERS {
         assert!(!directory.join(name).exists(), "{name}");
     }

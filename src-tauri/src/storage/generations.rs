@@ -289,18 +289,10 @@ pub(super) fn candidates(data: &Path) -> Vec<Candidate> {
     found
 }
 
-/// Removes every copy of the finance database: those beside it (whatever made them, with their
-/// journals and scratch files), and those in `backups/` and `releases/`, with each folder once
-/// empty. Only the live database, its journal, and the lock stay, and only files named as
-/// finance database copies go; anything else stays.
+/// Removes every copy in `backups/` and `releases/`, and each folder once empty. Only files
+/// named as finance database copies (and their scratch files) go; anything else stays. The
+/// copies beside the database go by `inventory::KNOWN`.
 pub(super) fn erase(data: &Path) -> Result<(), String> {
-    let live_journal = format!("{LIVE}-journal");
-    for (name, path) in entries(data) {
-        let copy = name.starts_with(PREFIX) && ![LIVE, LOCK, &live_journal].contains(&&*name);
-        if copy && path.is_file() {
-            fs::remove_file(path).map_err(|_| "Could not remove retained financial data")?;
-        }
-    }
     let remove = |folder: &Path| -> Result<(), String> {
         for (name, path) in entries(folder) {
             if name.starts_with(PREFIX) && path.is_file() {

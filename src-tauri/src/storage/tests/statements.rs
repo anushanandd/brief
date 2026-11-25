@@ -255,7 +255,7 @@ fn erasure_removes_imported_statements() {
         )
         .unwrap();
     storage.import_statement(draft, "plaid:cash").unwrap();
-    storage.erase().unwrap();
+    storage.erase(Vec::new()).unwrap();
     assert!(storage.data.statements.is_empty());
     drop(storage);
     assert!(Storage::new(directory.clone())

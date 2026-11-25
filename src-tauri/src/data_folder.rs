@@ -482,17 +482,13 @@ pub fn write(chosen: &Path, graph: &Graph, masked: bool, written_at: &str) -> Re
     result
 }
 
-/// Removes the copy Brief wrote, as erasure and turning the folder off do.
+/// Removes the copy Brief wrote, as erasure and turning the folder off do. A folder of that
+/// name Brief didn't write holds nothing of Brief's, so it stays and nothing fails.
 pub fn remove(chosen: &Path) -> Result<(), String> {
     sweep(chosen);
     let target = target(chosen);
-    if !target.exists() {
+    if !target.exists() || !ours(&target) {
         return Ok(());
-    }
-    if !ours(&target) {
-        return Err(format!(
-            "{FOLDER_NAME} wasn't written by Brief, so it was left in place"
-        ));
     }
     fs::remove_dir_all(&target).map_err(|_| "Could not remove the data folder".to_string())
 }
