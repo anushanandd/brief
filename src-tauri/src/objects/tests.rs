@@ -166,42 +166,82 @@ fn a_trade_and_a_wallet_match_each_find_their_own_records() {
 }
 
 #[test]
-fn reads_come_from_the_tables_which_never_drift_from_the_view() {
-    let (directory, mut storage) = lived(3);
+fn an_object_is_read_from_the_built_graph() {
+    let (directory, storage) = lived(3);
+    // Nothing on disk holds the graph.
+    let tables: i64 = rusqlite::Connection::open(storage.database_path())
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'graph_%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0);
     let transaction = storage.read_view().unwrap().snapshot.transactions[0].clone();
     let id = Kind::Transaction.id(&transaction.id);
     let detail = storage.object(&id).unwrap().unwrap();
+    let graph = storage.graph().unwrap();
+    assert_eq!(
+        Some(&detail.object),
+        graph.objects.iter().find(|object| object.id == id)
+    );
     assert_eq!(detail.object.title, transaction.merchant);
     assert!(detail
         .links
         .iter()
         .any(|link| link.relation == Relation::Account && link.from == id));
+    assert!(detail
+        .links
+        .iter()
+        .all(|link| link.from == id || link.to == id));
     assert!(detail.facts.iter().any(|fact| fact.predicate == "amount"));
+    assert!(detail.facts.iter().all(|fact| fact.subject == id));
     assert!(
         detail.sources.contains_key("Plaid"),
         "Plaid's own record of it"
     );
+    assert!(storage.object("transaction:missing").unwrap().is_none());
+    drop(storage);
+    std::fs::remove_dir_all(directory).unwrap();
+}
 
-    // A row changed behind Brief's back is rewritten before it's read.
-    rusqlite::Connection::open(storage.database_path())
-        .unwrap()
-        .execute(
-            "UPDATE graph_objects SET title = 'Changed' WHERE id = ?1",
-            [&id],
+#[test]
+fn search_rebuilds_only_when_the_graph_key_changes() {
+    let (directory, mut storage) = lived(3);
+    let mut index = None;
+    let mut builds = 0;
+    let mut refresh = |storage: &Storage| {
+        crate::search::refresh_index(&mut index, storage.graph_key().unwrap(), || {
+            builds += 1;
+            Ok(storage.graph()?.objects.clone())
+        })
+        .unwrap();
+    };
+    refresh(&storage);
+    refresh(&storage);
+    // An edit changes the graph, so the next search builds again.
+    let purchase = storage.data.snapshot.transactions[0].id.clone();
+    storage
+        .save_annotations(
+            std::collections::BTreeMap::from([(
+                purchase,
+                crate::storage::Annotation {
+                    note: Some("Team lunch".into()),
+                    ..Default::default()
+                },
+            )]),
+            false,
         )
         .unwrap();
+    refresh(&storage);
+    refresh(&storage);
+    drop(refresh);
+    assert_eq!(builds, 2);
     assert_eq!(
-        storage.object(&id).unwrap().unwrap().object.title,
-        transaction.merchant
+        storage.graph_key().unwrap(),
+        storage.graph().unwrap().hash().unwrap()
     );
-    assert!(storage.object("transaction:missing").unwrap().is_none());
-
-    storage.erase(Vec::new()).unwrap();
-    let cleared: i64 = rusqlite::Connection::open(storage.database_path())
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM graph_objects", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(cleared, 0);
     drop(storage);
     std::fs::remove_dir_all(directory).unwrap();
 }

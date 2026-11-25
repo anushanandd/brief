@@ -43,7 +43,6 @@ export const objectKinds: Record<ObjectKind, { label: string; plural: string; pr
 export const tierLabels: Record<FactTier, { label: string; detail: string }> = {
   observed: { label: 'Observed', detail: 'A source states it, or you set it' },
   derived: { label: 'Derived', detail: 'Arithmetic over observed facts' },
-  explained: { label: 'Explained', detail: 'A rule Brief no longer has concluded it' },
   suggested: { label: 'Possible', detail: 'A pattern Brief infers; yours to confirm' },
 }
 

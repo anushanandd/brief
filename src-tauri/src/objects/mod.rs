@@ -4,10 +4,8 @@
 //! it changes only when they do. Search, the raw view, the readable folder, and later rules
 //! read it; nothing writes to it but `graph`.
 //!
-//! The graph is saved whole to `graph_objects`, `graph_links`, and `graph_facts` when it
-//! changes, as derived data: never in the change log, and cleared by erasure. A read of one
-//! object compares those rows with the graph built from the view and rewrites any that
-//! drifted before answering, so the raw view never shows what the view doesn't hold.
+//! The graph is never saved: `Storage` builds it once per derived view and keeps it beside the
+//! view, so the raw view never shows what the view doesn't hold.
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -160,7 +158,7 @@ pub struct Link {
     pub to: String,
 }
 
-/// How a fact is known; the four are never mixed.
+/// How a fact is known; the three are never mixed.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename = "FactTier")]
@@ -169,9 +167,6 @@ pub enum Tier {
     Observed,
     /// Arithmetic or a date read from observed facts.
     Derived,
-    /// What a retired rule concluded. Nothing reaches it now; a graph saved by an older build
-    /// still reads until it is rebuilt.
-    Explained,
     /// A pattern Brief infers; yours to confirm or dismiss.
     Suggested,
 }
@@ -212,7 +207,7 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// The SHA-256 of the graph, which says whether its tables hold it.
+    /// The SHA-256 of the graph, which says whether search's index holds it.
     pub fn hash(&self) -> Result<String, String> {
         serde_json::to_vec(self)
             .map(|bytes| crate::database::sha256(&bytes))

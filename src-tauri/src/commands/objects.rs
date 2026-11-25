@@ -40,14 +40,14 @@ async fn stories(state: &State<'_, AppState>, tickers: &[String]) -> Vec<crate::
 
 /// Brings the index up to date with the graph and saved stories.
 async fn current_index(state: &State<'_, AppState>) -> Result<std::path::PathBuf, String> {
-    let (graph, directory) = {
+    let (graph, graph_key, directory) = {
         let storage = state.storage()?;
         let directory = storage
             .database_path()
             .parent()
             .ok_or("Local data directory unavailable")?
             .to_owned();
-        (storage.graph()?, directory)
+        (storage.graph()?, storage.graph_key()?, directory)
     };
     let tickers = graph
         .objects
@@ -59,8 +59,7 @@ async fn current_index(state: &State<'_, AppState>) -> Result<std::path::PathBuf
         .collect::<Vec<_>>();
     let stories = stories(state, &tickers).await;
     let key = format!(
-        "{}:{}",
-        graph.hash()?,
+        "{graph_key}:{}",
         crate::database::sha256(
             stories
                 .iter()
@@ -70,11 +69,9 @@ async fn current_index(state: &State<'_, AppState>) -> Result<std::path::PathBuf
                 .as_bytes()
         )
     );
-    let mut index = search_index(state)?;
-    if index.as_ref().is_none_or(|index| index.key != key) {
-        let objects = graph.objects.iter().cloned().chain(stories).collect();
-        *index = Some(Index::build(key, objects)?);
-    }
+    search::refresh_index(&mut *search_index(state)?, key, || {
+        Ok(graph.objects.iter().cloned().chain(stories).collect())
+    })?;
     Ok(directory.join("embeddings.sqlite3"))
 }
 

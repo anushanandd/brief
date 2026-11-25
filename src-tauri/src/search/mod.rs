@@ -100,6 +100,18 @@ struct Meanings {
     vectors: Vec<Vec<f32>>,
 }
 
+/// Builds `index` from `objects` unless it already holds what `key` names.
+pub fn refresh_index(
+    index: &mut Option<Index>,
+    key: String,
+    objects: impl FnOnce() -> Result<Vec<Object>, String>,
+) -> Result<(), String> {
+    if index.as_ref().is_none_or(|index| index.key != key) {
+        *index = Some(Index::build(key, objects()?)?);
+    }
+    Ok(())
+}
+
 pub struct Index {
     /// Says which objects the index holds; a different key means rebuild.
     pub key: String,

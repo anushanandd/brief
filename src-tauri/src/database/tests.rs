@@ -10,6 +10,15 @@ pub(crate) fn database_at(path: &Path, version: u32, state: &FinanceState) {
     drop(database);
     let connection = Connection::open(path).unwrap();
     let run = |sql: &str| connection.execute_batch(sql).unwrap();
+    if (21..30).contains(&version) {
+        run(
+            "CREATE TABLE graph_objects (id TEXT PRIMARY KEY, record_json TEXT NOT NULL) STRICT;
+             CREATE TABLE graph_links (source TEXT, relation TEXT, target TEXT) STRICT;
+             CREATE TABLE graph_facts (subject TEXT, predicate TEXT) STRICT;
+             CREATE TABLE graph_meta (id INTEGER PRIMARY KEY, hash TEXT NOT NULL) STRICT;
+             INSERT INTO graph_objects VALUES ('transaction:one', '{}');",
+        );
+    }
     if version < 29 {
         run("ALTER TABLE statement_files DROP COLUMN amounts;");
     }
@@ -34,15 +43,6 @@ pub(crate) fn database_at(path: &Path, version: u32, state: &FinanceState) {
     }
     if version < 23 {
         run("DROP TABLE theses;");
-    }
-    if version < 22 {
-        run("ALTER TABLE graph_facts DROP COLUMN proof_json;");
-    }
-    if version < 21 {
-        run(
-            "DROP TABLE graph_objects; DROP TABLE graph_links; DROP TABLE graph_facts;
-             DROP TABLE graph_meta;",
-        );
     }
     if version < 20 {
         run("DROP TABLE changesets; DROP TABLE log_device; DROP TABLE blobs;");
@@ -84,7 +84,7 @@ pub(crate) fn user_version(path: &Path) -> u32 {
 
 #[test]
 fn intermediate_versions_migrate_to_the_current_schema_and_a_second_open_writes_nothing() {
-    for version in [4, 10, 15, 20, 21, 23, 25, 26, 27, 28] {
+    for version in [4, 10, 15, 20, 21, 23, 25, 26, 27, 28, 29] {
         let path =
             std::env::temp_dir().join(format!("brief-v{version}-{}.sqlite3", uuid::Uuid::new_v4()));
         let mut state = crate::storage::empty_state().unwrap();
@@ -135,6 +135,16 @@ fn intermediate_versions_migrate_to_the_current_schema_and_a_second_open_writes_
             )
             .unwrap();
         assert_eq!(workspace, 0, "from {version}");
+        // And the graph's tables: the graph lives in memory.
+        let graph: i64 = database
+            .connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'graph%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(graph, 0, "from {version}");
         let start = chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
         assert!(database.saved_summary("*", start).unwrap().is_none());
         drop(database);
@@ -502,50 +512,4 @@ fn normalized_store_round_trips_and_rejects_duplicate_entity_ids() {
         ("plaid:two".into(), "snaptrade:same".into()),
     ]);
     assert!(database.checkpoint(&state, Reason::Start).is_err());
-}
-
-#[test]
-fn version_twenty_two_keeps_proofs() {
-    let path =
-        std::env::temp_dir().join(format!("brief-migration-{}.sqlite3", uuid::Uuid::new_v4()));
-    let mut db = Database::open(&path).unwrap();
-    db.checkpoint(&crate::storage::empty_state().unwrap(), Reason::Start)
-        .unwrap();
-    // Version 21's facts table, with no proofs and a saved graph hash.
-    db.connection
-        .execute_batch(
-            "DROP TABLE graph_facts;
-             CREATE TABLE graph_facts (
-               subject TEXT NOT NULL, predicate TEXT NOT NULL,
-               value_json TEXT NOT NULL CHECK (json_valid(value_json)),
-               valid_from TEXT, valid_to TEXT,
-               sources_json TEXT NOT NULL CHECK (json_valid(sources_json)),
-               grade TEXT, tier TEXT NOT NULL
-             ) STRICT;
-             INSERT INTO graph_meta(id, hash) VALUES (1, printf('%064d', 0));
-             PRAGMA user_version = 21;",
-        )
-        .unwrap();
-    drop(db);
-    let db = Database::open(&path).unwrap();
-    // The old graph's hash is forgotten, so the next read writes the graph whole.
-    assert_eq!(db.graph_hash().unwrap(), None);
-    let graph = crate::objects::Graph {
-        objects: Vec::new(),
-        links: Vec::new(),
-        facts: vec![crate::objects::Fact {
-            subject: "transaction:t1".into(),
-            predicate: "amount".into(),
-            value: serde_json::json!(-12.5),
-            from: Some("2026-07-15".into()),
-            to: None,
-            sources: vec!["plaid".into()],
-            grade: None,
-            tier: crate::objects::Tier::Observed,
-        }],
-    };
-    db.write_graph(&graph, &graph.hash().unwrap()).unwrap();
-    assert_eq!(db.graph_facts(None).unwrap(), graph.facts);
-    drop(db);
-    fs::remove_file(path).unwrap();
 }

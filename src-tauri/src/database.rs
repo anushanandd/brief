@@ -19,7 +19,6 @@ use crate::{
 mod bank_statements;
 mod blobs;
 mod changesets;
-mod graph;
 mod journal;
 mod migrations;
 mod summaries;
@@ -43,7 +42,7 @@ const COLLECTIONS: [&str; 11] = [
     "brokeragePerformance",
     "possibleDuplicateAccounts",
 ];
-pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 29;
+pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 30;
 const DATABASE_APPLICATION_ID: u32 = 0x4252_4946; // BRIF
 
 pub struct Database {
@@ -579,7 +578,6 @@ impl Database {
         transaction
             .execute("DELETE FROM market_events", [])
             .map_err(db_error)?;
-        Self::clear_graph(&transaction)?;
         Self::clear_summaries(&transaction)?;
         transaction
             .execute("DELETE FROM bank_statements", [])

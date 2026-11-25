@@ -145,7 +145,6 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
             .and_then(|()| connection.execute_batch(DOCUMENTS_SCHEMA))
             .and_then(|()| connection.execute_batch(super::blobs::SCHEMA))
             .and_then(|()| connection.execute_batch(super::changesets::SCHEMA))
-            .and_then(|()| connection.execute_batch(super::graph::SCHEMA))
             .and_then(|()| connection.execute_batch(THESES_SCHEMA))
             .and_then(|()| connection.execute_batch(super::summaries::SCHEMA))
             .map_err(db_error);
@@ -307,26 +306,8 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
         .execute_batch(super::blobs::SCHEMA)
         .and_then(|()| connection.execute_batch(super::changesets::SCHEMA))
         .map_err(db_error)?;
-    // Version 21 keeps the object graph read from the view, for search and the raw view.
-    connection
-        .execute_batch(super::graph::SCHEMA)
-        .map_err(db_error)?;
-    // Version 22 keeps each rule conclusion's proof. The graph is derived, so forgetting its
-    // hash has the next read write it whole.
-    let has_proof = connection
-        .prepare("SELECT 1 FROM pragma_table_info('graph_facts') WHERE name = 'proof_json'")
-        .and_then(|mut statement| statement.exists([]))
-        .map_err(db_error)?;
-    if !has_proof {
-        connection
-            .execute_batch(
-                "ALTER TABLE graph_facts ADD COLUMN proof_json TEXT
-                   CHECK (proof_json IS NULL OR json_valid(proof_json));
-                 DELETE FROM graph_meta;",
-            )
-            .map_err(db_error)?;
-    }
-    // Version 22 also kept a log of web research; version 26 drops it, since its queries named
+    // Versions 21 to 29 kept the object graph in tables; version 30 drops them, below.
+    // Version 22 kept a log of web research; version 26 drops it, since its queries named
     // the user's cards.
     connection
         .execute_batch("DROP TABLE IF EXISTS research_log; DROP TABLE IF EXISTS research_sources;")
@@ -339,16 +320,6 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
     connection
         .execute_batch(super::summaries::SCHEMA)
         .map_err(db_error)?;
-    // Version 25 retires life chapters and program rules. A graph saved before names their
-    // objects and links, so it is cleared, and the next read writes it whole.
-    if version < 25 {
-        connection
-            .execute_batch(
-                "DELETE FROM graph_objects; DELETE FROM graph_links; DELETE FROM graph_facts;
-                 DELETE FROM graph_meta;",
-            )
-            .map_err(db_error)?;
-    }
     // Version 27 drops the workspace table versions 3 to 26 created, which nothing read or wrote.
     connection
         .execute_batch("DROP TABLE IF EXISTS workspace;")
@@ -383,6 +354,14 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
             )
             .map_err(db_error)?;
     }
+    // Version 30 drops the object graph's tables, which versions 21 to 29 kept: the graph lives
+    // in memory beside the view it is built from.
+    connection
+        .execute_batch(
+            "DROP TABLE IF EXISTS graph_objects; DROP TABLE IF EXISTS graph_links;
+             DROP TABLE IF EXISTS graph_facts; DROP TABLE IF EXISTS graph_meta;",
+        )
+        .map_err(db_error)?;
     Ok(())
 }
 

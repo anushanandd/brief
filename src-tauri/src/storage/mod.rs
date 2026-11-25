@@ -5,10 +5,10 @@
 //! opened opens read-only from the newest retained copy, and writes stay blocked until the user
 //! restores or starts fresh.
 //!
-//! A read derives the view and saves nothing but the object graph. The view is reused until
-//! saved data or the quarter hour changes; every time zone's offset is a whole number of
-//! quarter hours, so a local midnight anywhere starts a new view. No read waits on the network
-//! or the on-device model.
+//! A read derives the view and saves nothing; the object graph is built from it in memory. The
+//! view is reused until saved data or the quarter hour changes; every time zone's offset is a
+//! whole number of quarter hours, so a local midnight anywhere starts a new view. No read waits
+//! on the network or the on-device model.
 //!
 //! Only `finance-state.sqlite3` and `documents.sqlite3` are authoritative; the other databases
 //! are caches. Files are private to the user (`protect_directory`) but not encrypted; only
@@ -156,6 +156,8 @@ struct CachedView {
     json: Value,
     /// The object graph of this view, built on the first read that needs it.
     graph: Option<std::sync::Arc<crate::objects::Graph>>,
+    /// The graph's hash, computed the first time search asks for it.
+    graph_key: std::cell::OnceCell<String>,
 }
 
 /// The view as the renderer receives it: the snapshot with the edits and insights it was
@@ -575,6 +577,7 @@ impl Storage {
                 view: std::sync::Arc::new(view),
                 json,
                 graph: None,
+                graph_key: std::cell::OnceCell::new(),
             });
         }
         let view = self.view.borrow();
@@ -583,42 +586,56 @@ impl Storage {
         ))
     }
 
-    /// The object graph of the current view. Building it also saves it to the graph's tables,
-    /// which the readers of single objects use.
+    /// The object graph of the current view, built once per view and never saved.
     pub fn graph(&self) -> Result<std::sync::Arc<crate::objects::Graph>, String> {
         if let Some(graph) = self.view(|cached| cached.graph.clone())? {
             return Ok(graph);
         }
         let view = self.read_view()?;
         let graph = std::sync::Arc::new(crate::objects::graph(&self.data, &view));
-        let hash = graph.hash()?;
-        // A failed save leaves the tables as they were; the next read compares and retries.
-        if self.database.graph_hash().ok().flatten() != Some(hash.clone()) {
-            let _ = self.database.write_graph(&graph, &hash);
-        }
         if let Some(cached) = self.view.borrow_mut().as_mut() {
             cached.graph = Some(graph.clone());
         }
         Ok(graph)
     }
 
-    /// One object with its links and facts, read from the graph's tables. Every read compares
-    /// the object with the graph built from the view; tables that differ (a save that failed)
-    /// are rewritten first, so a reader never sees them drift.
+    /// The current graph's hash, which says whether search's index still holds it: one
+    /// serialization per view, and none until search asks.
+    pub fn graph_key(&self) -> Result<String, String> {
+        let graph = self.graph()?;
+        let view = self.view.borrow();
+        let cached = view.as_ref().ok_or("The derived view is unavailable")?;
+        if let Some(key) = cached.graph_key.get() {
+            return Ok(key.clone());
+        }
+        let key = graph.hash()?;
+        Ok(cached.graph_key.get_or_init(|| key).clone())
+    }
+
+    /// One object with its links and facts, from the current graph.
     pub fn object(&self, id: &str) -> Result<Option<crate::objects::Detail>, String> {
         let graph = self.graph()?;
-        let built = graph.objects.iter().find(|candidate| candidate.id == id);
-        if self.database.graph_object(id)?.as_ref() != built {
-            self.database.write_graph(&graph, &graph.hash()?)?;
-        }
-        let Some(object) = self.database.graph_object(id)? else {
+        let Some(object) = graph.objects.iter().find(|candidate| candidate.id == id) else {
             return Ok(None);
         };
+        let mut facts = graph
+            .facts
+            .iter()
+            .filter(|fact| fact.subject == id)
+            .cloned()
+            .collect::<Vec<_>>();
+        facts.sort_by(|left, right| left.predicate.cmp(&right.predicate));
         Ok(Some(crate::objects::Detail {
-            links: self.database.graph_links(id)?,
-            facts: self.database.graph_facts(Some(id))?,
-            sources: crate::objects::source_records(&self.data, &object),
-            object,
+            // Sorted and unique already.
+            links: graph
+                .links
+                .iter()
+                .filter(|link| link.from == id || link.to == id)
+                .cloned()
+                .collect(),
+            facts,
+            sources: crate::objects::source_records(&self.data, object),
+            object: object.clone(),
         }))
     }
 
