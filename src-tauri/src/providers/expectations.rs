@@ -104,6 +104,9 @@ fn mid(snapshot: &Value) -> Option<f64> {
 /// An OCC option symbol's expiration, type, and strike: `TEST261120C00125000`.
 fn occ(symbol: &str) -> Option<(NaiveDate, char, f64)> {
     let tail = symbol.get(symbol.len().checked_sub(15)?..)?;
+    if !tail.is_ascii() {
+        return None;
+    }
     let date = NaiveDate::parse_from_str(&format!("20{}", &tail[..6]), "%Y%m%d").ok()?;
     let kind = tail[6..7]
         .chars()
@@ -435,5 +438,12 @@ mod tests {
             Some((day("2026-11-20"), 'C', 450.5))
         );
         assert_eq!(occ("BAD"), None);
+    }
+
+    #[test]
+    fn an_option_symbol_with_a_wide_character_is_none() {
+        assert_eq!(occ("TEST2611é0C0012500"), None);
+        // The character straddles the date's end, where a byte slice would split it.
+        assert_eq!(occ("TEST26112éC0012500"), None);
     }
 }
