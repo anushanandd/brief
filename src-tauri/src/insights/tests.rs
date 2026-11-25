@@ -299,12 +299,15 @@ fn plan_paces_categories_and_covers_expected_outflows_in_cents() {
     assert_eq!(home.projected, 206.25);
     assert_eq!(plan.monthly_spending, Some(1_540.0));
     assert_eq!(plan.runway_months, Some(0.7));
-    assert_eq!(plan.coverage.cash, 1_200.1);
+    assert_eq!(insights.cash.cash, 1_200.1);
     // Rent is expected on Oct 1 and exceeds cash, so coverage is short and ranked first.
-    assert_eq!(plan.coverage.expected_outflows, 1_500.0);
     assert!(matches!(
         insights.brief.needs[0].item,
-        attention::Item::CoverageShort { .. }
+        attention::Item::CoverageShort {
+            cash: 1_200.1,
+            expected_outflows: 1_500.0,
+            shortfall: 299.9,
+        }
     ));
 }
 
@@ -444,12 +447,8 @@ fn split_parts_count_under_their_own_categories() {
             amount: -200.0,
         },
     ];
-    let plan = plan::plan(
-        &transactions,
-        &[],
-        &[],
-        NaiveDate::from_ymd_opt(2026, 9, 16).unwrap(),
-    );
+    let today = NaiveDate::from_ymd_opt(2026, 9, 16).unwrap();
+    let plan = plan::plan(&transactions, &cashline::timeline(&[], &[], today), today);
     let spent = |category: &str| {
         plan.categories
             .iter()
@@ -945,6 +944,46 @@ fn card_payments_due_within_a_week_need_attention_until_paid() {
         None,
         "a covering payment clears it"
     );
+}
+
+#[test]
+fn card_charges_never_count_against_cash() {
+    let charges = ["06", "07", "08", "09"]
+        .iter()
+        .map(|month| {
+            let mut charge = txn(
+                &format!("video-{month}"),
+                &format!("2026-{month}-05"),
+                "Example Video",
+                "Entertainment",
+                -15.99,
+                Kind::Expense,
+            );
+            charge.account_id = Some("plaid:card".into());
+            charge
+        })
+        .collect::<Vec<_>>();
+    let card = account("plaid:card", "credit", -15.99);
+    let short = |accounts: &[Account]| {
+        compute(
+            &charges,
+            accounts,
+            &FinanceSettings::default(),
+            "2026-09-16T12:00:00Z",
+            now(),
+            &NamedZone::Utc,
+        )
+        .brief
+        .needs
+        .iter()
+        .any(|need| matches!(need.item, attention::Item::CoverageShort { .. }))
+    };
+    assert!(!short(&[
+        account("plaid:checking", "cash", 10.0),
+        card.clone()
+    ]));
+    // With no cash account, what cash covers is unknown, not short.
+    assert!(!short(&[card]));
 }
 
 #[test]

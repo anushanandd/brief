@@ -612,14 +612,6 @@ function scenarioInsights(transactions: ScenarioTransaction[]): import('../lib/s
       spent: 0,
       projected: 0,
       categories: [],
-      coverage: {
-        cash: 0,
-        cashIncomplete: false,
-        expectedOutflows: 0,
-        expectedInflows: 0,
-        afterOutflows: 0,
-        horizonDays: 30,
-      },
     },
     brief: { needs: [] },
     cash: {

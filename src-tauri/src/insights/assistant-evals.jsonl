@@ -21,7 +21,7 @@
 {"id":"next-premier-pay","question":"When is my next paycheck into Premier Checking and how much?","tool":"upcomingActivity","arguments":{"days":30},"expect":{"/estimates/2/account":"Premier Checking - 5678","/estimates/2/date":"2026-10-30","/estimates/2/estimatedAmount":2600.0},"says":[["2600"],["2026-10-30","October 30"]]}
 {"id":"next-card-payment","question":"When is my next card payment?","tool":"upcomingActivity","arguments":{"days":30},"expect":{"/estimates/0/title":"Card Payment","/estimates/0/date":"2026-10-20","/estimates/0/estimatedAmount":-900.0},"says":[["2026-10-20","October 20"]]}
 {"id":"spent-this-month","question":"How much have I spent so far this month?","tool":"monthPlan","arguments":{},"expect":{"/spent":2929.42,"/monthStart":"2026-10-01"},"says":[["2929.42"]],"range":{"start":"2026-10-01","end":"2026-10-17"}}
-{"id":"cash-now","question":"How much cash do I have?","tool":"monthPlan","arguments":{},"expect":{"/coverage/cash":24600.0},"says":[["24600"]]}
+{"id":"cash-now","question":"How much cash do I have?","tool":"monthPlan","arguments":{},"expect":{"/cash":24600.0},"says":[["24600"]]}
 {"id":"typical-rent","question":"What's my typical monthly rent?","tool":"monthPlan","arguments":{},"expect":{"/categories/0/category":"Rent And Utilities","/categories/0/typical":2400.0},"says":[["2400"]]}
 {"id":"runway","question":"How many months of spending does my cash cover?","tool":"monthPlan","arguments":{},"expect":{"/runwayMonths":7.1},"says":[["7.1"]]}
 {"id":"card-balance","question":"What's the balance on my Example Card?","tool":"creditCards","arguments":{},"expect":{"/cards/1/card":"Example Card","/cards/1/balance":1240.0},"says":[["1240"]]}

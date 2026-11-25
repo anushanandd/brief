@@ -248,7 +248,7 @@ impl<'a> Ledger<'a> {
             "searchTransactions" => self.search_transactions(arguments),
             "merchantHistory" => self.merchant_history(arguments),
             "upcomingActivity" => self.upcoming(arguments),
-            "monthPlan" => self.insights().and_then(|insights| to_json(&insights.plan)),
+            "monthPlan" => self.month_plan(),
             "topHoldings" => Ok(self.top_holdings(arguments)),
             "creditCards" => self.credit_cards(),
             "taxSummary" => self.tax_summary(),
@@ -455,6 +455,14 @@ impl<'a> Ledger<'a> {
             })
             .collect::<Vec<_>>();
         Ok(json!({ "throughDate": calendar::iso(horizon), "estimates": events }))
+    }
+
+    /// The month's plan, with the cash line's known cash; none while a cash balance is unknown.
+    fn month_plan(&self) -> Result<Value, String> {
+        let insights = self.insights()?;
+        let mut plan = to_json(&insights.plan)?;
+        plan["cash"] = json!((!insights.cash.cash_incomplete).then_some(insights.cash.cash));
+        Ok(plan)
     }
 
     fn credit_cards(&self) -> Result<Value, String> {

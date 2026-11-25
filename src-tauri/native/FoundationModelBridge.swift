@@ -224,7 +224,7 @@ private func ledgerTools(_ host: LedgerHost) -> [any Tool] {
     LedgerTool<NoArguments>(
       name: "monthPlan",
       description:
-        "Shows this month's spending against targets, cash, upcoming bills, and runway.",
+        "Shows this month's spending against what is typical, cash, and runway.",
       host: host),
     LedgerTool<RowLimit>(
       name: "topHoldings",

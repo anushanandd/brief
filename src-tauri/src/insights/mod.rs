@@ -845,15 +845,15 @@ fn cashflow(
         .filter(|(account, _)| !is_spending_card(account))
         .map(|(account, rules)| card_benefits(account, rules))
         .collect::<Vec<_>>();
-    let plan = plan::plan(transactions, accounts, &expected, today);
+    let horizon = series.within(cashline::HORIZON_DAYS);
+    let cash = cashline::timeline(accounts, &horizon, today);
+    let plan = plan::plan(transactions, &cash, today);
     let context = attention::Context {
         today,
         spending_account_id: card.map(|card| card.id.as_str()),
         statement: statement.as_ref(),
-        plan: &plan,
+        cash: &cash,
     };
-    let horizon = series.within(cashline::HORIZON_DAYS);
-    let cash = cashline::timeline(accounts, &horizon, today);
     let year_ahead = series.within(subscriptions::HORIZON_DAYS);
     let subscriptions = subscriptions::subscriptions(&year_ahead, transactions);
     let credit = credit::credit(
@@ -878,7 +878,6 @@ fn cashflow(
                 })
                 .collect::<Vec<_>>(),
             &settings.hidden_benefit_ids,
-            &cash,
             &credit,
             &anomalies,
         ),
