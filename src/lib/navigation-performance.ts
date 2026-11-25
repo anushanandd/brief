@@ -1,5 +1,5 @@
 /** A step through the sidebar or a selector should paint within this, as speed is the feature. */
-export const navigationBudgetMs = 100
+const navigationBudgetMs = 100
 const measureName = 'brief:navigation-to-frame'
 
 // Local performance entries contain timings only, never search parameters or finance data.
@@ -46,20 +46,5 @@ export function measureNavigation(router: {
     generation++
     before()
     rendered()
-  }
-}
-
-/** How recent navigation compares with the budget: the slowest typical step and the misses. */
-export function navigationBudget() {
-  const durations = performance
-    .getEntriesByName(measureName)
-    .map(({ duration }) => duration)
-    .toSorted((left, right) => left - right)
-  const p95 = durations[Math.min(durations.length - 1, Math.floor(durations.length * 0.95))]
-  return {
-    budgetMs: navigationBudgetMs,
-    count: durations.length,
-    p95Ms: p95 === undefined ? null : Math.round(p95),
-    overBudget: durations.filter((duration) => duration > navigationBudgetMs).length,
   }
 }

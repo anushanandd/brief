@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { measureNavigation, navigationBudget } from './navigation-performance'
+import { measureNavigation } from './navigation-performance'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -48,7 +48,7 @@ it('records completed visible switches after two frames and discards superseded 
   expect(listeners.size).toBe(0)
 })
 
-it('counts selector steps that change only the search and reports misses against the budget', () => {
+it('counts selector steps that change only the search and warns of misses against the budget', () => {
   const listeners = new Map<
     string,
     (event: { fromLocation?: unknown; pathChanged: boolean; hrefChanged?: boolean }) => void
@@ -56,7 +56,7 @@ it('counts selector steps that change only the search and reports misses against
   const frames: FrameRequestCallback[] = []
   vi.stubGlobal('document', { hidden: false })
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))
-  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   const now = vi.spyOn(performance, 'now')
   measureNavigation({
     subscribe: (name, callback) => {
@@ -74,5 +74,8 @@ it('counts selector steps that change only the search and reports misses against
   }
   step(0, 40)
   step(100, 260)
-  expect(navigationBudget()).toEqual({ budgetMs: 100, count: 2, p95Ms: 160, overBudget: 1 })
+  expect(
+    performance.getEntriesByName('brief:navigation-to-frame').map(({ duration }) => duration),
+  ).toEqual([40, 160])
+  expect(warn).toHaveBeenCalledOnce()
 })

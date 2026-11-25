@@ -3,7 +3,6 @@ import type { Transaction } from './schema'
 // Native policy is authoritative; missing fields are rejected at the IPC boundary.
 export type TransactionMarkKind = Transaction['classification']['mark']
 export const transactionMarkKind = (t: Transaction) => t.classification.mark
-export const moneyKind = (t: Transaction) => t.classification.kind
 export const isSpendingTransaction = (t: Transaction) => t.classification.spending
 
 /**

@@ -37,14 +37,3 @@ export function openModal(): HTMLElement | undefined {
   const focused = document.activeElement
   return modals.find((modal) => focused && modal.contains(focused)) ?? modals.at(-1)
 }
-
-export function pageShortcutBlocked(
-  event?: Pick<Event, 'defaultPrevented' | 'target'> & { isComposing?: boolean },
-) {
-  return (
-    event?.defaultPrevented ||
-    event?.isComposing ||
-    shortcutOverlayOpen() ||
-    shortcutInput(event ? event.target : document.activeElement)
-  )
-}

@@ -176,11 +176,6 @@ export function institutionLogoUrl(
   return external && domain ? logoDevUrl(null, domain) : undefined
 }
 
-export function transactionMarkLabel(transaction: Transaction): string {
-  if (isAmericanExpressPayment(transaction)) return 'AMEX'
-  return brandMarkLabel(transaction.logoName?.trim() || transaction.merchant.trim())
-}
-
 export function stockMarkColor(ticker: string): string {
   return markColor(stockMarkLabel(ticker))
 }

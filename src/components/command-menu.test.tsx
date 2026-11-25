@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { ActionProvider, useRegisterActions, type AppAction } from '../lib/action-system'
 import { datePresets } from '../lib/palette-filters'
-import { heldSecurities, paletteQuestion } from '../lib/palette-rows'
+import { heldSecurities } from '../lib/palette-rows'
 import { CommandMenu } from './command-menu'
 import { ObjectDetailsProvider } from './object-details'
 
@@ -254,11 +254,6 @@ it('offers date filters that end today', () => {
     { label: 'This month', from: '2026-09-01', to: '2026-09-15' },
     { label: 'This year', from: '2026-01-01', to: '2026-09-15' },
   ])
-})
-
-it('keeps the question after a leading ?', () => {
-  expect(paletteQuestion('dividends')).toBeNull()
-  expect(paletteQuestion('  ? Why did dividends rise?  ')).toBe('Why did dividends rise?')
 })
 
 it('ranks an exact ticker, then Activity search, then matching entries', async () => {

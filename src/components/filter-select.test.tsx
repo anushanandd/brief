@@ -4,7 +4,7 @@ import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { pageShortcutBlocked } from '../lib/keyboard'
+import { shortcutInput, shortcutOverlayOpen } from '../lib/keyboard'
 import { ChartRangeSelect } from './ui'
 
 let root: Root
@@ -103,7 +103,7 @@ it('focuses the named chart after pointer selection so page shortcuts remain usa
     )
   })
   expect(trigger.textContent).toContain('Month')
-  expect(pageShortcutBlocked()).toBe(false)
+  expect(shortcutOverlayOpen() || shortcutInput(document.activeElement)).toBe(false)
 })
 
 it('retains trigger focus when no chart region is available', async () => {

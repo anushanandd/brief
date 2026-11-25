@@ -66,11 +66,6 @@ const inspectorKeys = [
 const keyLabel = (key: string) =>
   key === 'ArrowDown' ? '↓' : key === 'ArrowUp' ? '↑' : key.toUpperCase()
 
-/** Which inspector key `key` presses, if any. */
-export function inspectorKey(key: string) {
-  return inspectorKeys.find(({ keys }) => keys.some((bound) => bound === key))?.id
-}
-
 /**
  * One activity in full, as a modal like Settings: the amount, when and where it happened, where
  * its category came from, and the rest of the activity at the same merchant.
