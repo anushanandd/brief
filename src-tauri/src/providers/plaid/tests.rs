@@ -1,9 +1,10 @@
 use super::sync::{
-    allowed_plaid_account, balance_endpoint, billed_endpoints, merge_plaid_data,
-    plaid_history_start, validate_plaid_page, CACHED_BALANCES, INVESTMENT_TRANSACTIONS,
+    absorb, allowed_plaid_account, balance_endpoint, billed_endpoints, merge_plaid_data,
+    plaid_history_start, validate_plaid_page, ItemResult, CACHED_BALANCES, INVESTMENT_TRANSACTIONS,
     LIABILITIES, LIVE_BALANCES, RECURRING,
 };
 use super::*;
+use crate::providers::tests::serve_locally;
 
 /// AGENTS.md: never call billed Plaid endpoints on an ordinary or background refresh. The
 /// background refresh asks for no live balances, and default settings turn on no product.
@@ -554,4 +555,143 @@ fn a_ledger_that_keeps_changing_fails_the_walk_after_its_attempts() {
             .as_deref(),
         Some("TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION")
     );
+}
+
+fn bank(id: &str) -> PlaidItem {
+    PlaidItem {
+        item_id: id.into(),
+        access_token: format!("access-{id}"),
+        institution_id: None,
+        institution_name: Some("Example Bank".into()),
+        investments: false,
+        statements: false,
+    }
+}
+
+fn refused(code: &str) -> (u16, Value) {
+    (
+        400,
+        json!({ "error_type": "ITEM_ERROR", "error_code": code, "request_id": "request-0000" }),
+    )
+}
+
+fn synced(cursor: &str, added: Vec<Value>) -> (u16, Value) {
+    (
+        200,
+        json!({
+            "added": added, "modified": [], "removed": [], "next_cursor": cursor,
+            "has_more": false, "transactions_update_status": "HISTORICAL_UPDATE_COMPLETE",
+        }),
+    )
+}
+
+fn account(id: &str, kind: &str) -> Value {
+    json!({ "account_id": id, "type": kind, "balances": { "current": 100.0 } })
+}
+
+/// A saved Item whose transactions are in the current format, holding `accounts`.
+fn saved(cursor: &str, accounts: Vec<Value>) -> PlaidItemCache {
+    PlaidItemCache {
+        cursor: Some(cursor.into()),
+        taxonomy: Some(PLAID_TRANSACTION_FORMAT.into()),
+        data: Some(PlaidData {
+            accounts,
+            ..PlaidData::default()
+        }),
+        ..PlaidItemCache::default()
+    }
+}
+
+/// Refreshes `items` against a local Plaid that answers with `answer`.
+async fn sync_locally(
+    items: Vec<PlaidItem>,
+    cache: &PlaidCache,
+    options: PlaidSyncOptions,
+    answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
+) -> (Vec<ItemResult>, Vec<String>) {
+    let (base, asked) = serve_locally(answer);
+    let mut providers = Providers::new().unwrap();
+    providers.plaid_base = base;
+    let credentials = PlaidCredentials {
+        client_id: "client-synthetic".into(),
+        secret: "secret-synthetic".into(),
+    };
+    let results = providers
+        .sync_items(&credentials, items, cache, options, &|_| {})
+        .await;
+    let asked = asked.lock().unwrap().clone();
+    (results, asked)
+}
+
+#[tokio::test]
+async fn a_failed_balance_request_leaves_the_cursor_where_it_was() {
+    let mut cache = PlaidCache::default();
+    cache.items.insert(
+        "bank".into(),
+        saved("cursor-old", vec![account("checking", "depository")]),
+    );
+    let (results, _) = sync_locally(
+        vec![bank("bank")],
+        &cache,
+        PlaidSyncOptions::default(),
+        |path, _| match path {
+            "/transactions/sync" => synced(
+                "cursor-new",
+                vec![json!({ "transaction_id": "new", "account_id": "checking" })],
+            ),
+            _ => {
+                // The walk finishes first, so only the balance failure can hold the cursor.
+                std::thread::sleep(StdDuration::from_millis(200));
+                refused("ITEM_LOGIN_REQUIRED")
+            }
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results, None).unwrap();
+    let item = &cache.items["bank"];
+    assert_eq!(item.cursor.as_deref(), Some("cursor-old"));
+    assert!(item.transactions.is_empty());
+    assert!(item.error.is_some());
+    assert!(data.refreshed_account_ids.is_empty());
+    assert_eq!(data.accounts.len(), 1, "the saved account stays");
+}
+
+#[tokio::test]
+async fn one_failed_item_keeps_its_saved_accounts() {
+    let mut cache = PlaidCache::default();
+    cache.items.insert(
+        "broken".into(),
+        saved("cursor-broken", vec![account("broken-card", "credit")]),
+    );
+    let (results, _) = sync_locally(
+        vec![bank("good"), bank("broken")],
+        &cache,
+        PlaidSyncOptions::default(),
+        |path, body| match (path, body["access_token"].as_str()) {
+            (_, Some("access-broken")) => refused("ITEM_LOGIN_REQUIRED"),
+            ("/transactions/sync", _) => synced("cursor-good", vec![]),
+            ("/accounts/get", _) => (
+                200,
+                json!({ "accounts": [account("good-checking", "depository")] }),
+            ),
+            _ => refused("INVALID_PRODUCT"),
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results, None).unwrap();
+    assert_eq!(data.refreshed_account_ids, ["plaid:good-checking"]);
+    let mut ids = data
+        .accounts
+        .iter()
+        .map(|account| account["account_id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    ids.sort();
+    assert_eq!(ids, ["broken-card", "good-checking"]);
+    assert_eq!(cache.items["good"].cursor.as_deref(), Some("cursor-good"));
+    assert!(cache.items["broken"].error.is_some());
+    assert_eq!(
+        cache.items["broken"].cursor.as_deref(),
+        Some("cursor-broken")
+    );
+    assert_eq!(data.warnings.len(), 1);
 }

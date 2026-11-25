@@ -69,17 +69,25 @@ impl Providers {
         cache
             .items
             .retain(|id, _| items.iter().any(|item| &item.item_id == id));
+        let results = self
+            .sync_items(&credentials, items, cache, options, progress)
+            .await;
+        absorb(cache, results, previous)
+    }
+
+    /// Refreshes every Item concurrently, each from a copy of its saved cache, and returns
+    /// their results in the order given.
+    pub(super) async fn sync_items(
+        &self,
+        credentials: &PlaidCredentials,
+        items: Vec<PlaidItem>,
+        cache: &PlaidCache,
+        options: PlaidSyncOptions,
+        progress: &(dyn Fn(PlaidRefreshProgress) + Sync),
+    ) -> Vec<ItemResult> {
         let count = items.len();
-        let work = items
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let staged = cache.items.get(&item.item_id).cloned().unwrap_or_default();
-                (index, item, staged)
-            })
-            .collect::<Vec<_>>();
-        let mut results = stream::iter(work.into_iter().map(|(index, item, mut staged)| {
-            let credentials = &credentials;
+        let mut results = stream::iter(items.into_iter().enumerate().map(|(index, item)| {
+            let mut staged = cache.items.get(&item.item_id).cloned().unwrap_or_default();
             async move {
                 let sync = ItemSync {
                     providers: self,
@@ -91,66 +99,81 @@ impl Providers {
                     progress,
                 };
                 let result = sync.run(&mut staged).await;
-                (index, item, staged, result)
+                (index, (item, staged, result))
             }
         }))
         .buffer_unordered(PLAID_ITEM_CONCURRENCY)
         .collect::<Vec<_>>()
         .await;
-        results.sort_by_key(|(index, _, _, _)| *index);
-
-        let mut data = PlaidData::default();
-        let mut legacy_failure = false;
-        let mut first_error = None;
-        for (_, item, mut staged, result) in results {
-            match result {
-                Ok(mut fresh) => {
-                    // Notices belong to this refresh only, never to the reusable item cache.
-                    data.warnings.append(&mut fresh.warnings);
-                    data.refreshed_account_ids.extend(
-                        account_ids(fresh.accounts.iter().chain(&fresh.investment_accounts))
-                            .into_iter()
-                            .map(|id| format!("plaid:{id}")),
-                    );
-                    staged.data = Some(fresh.clone());
-                    staged.error = None;
-                    cache.items.insert(item.item_id.clone(), staged);
-                    merge_plaid_data(&mut data, fresh);
-                }
-                Err(error) => {
-                    let message = error.to_string();
-                    data.diagnostics.push(error.diagnostic());
-                    first_error.get_or_insert(error);
-                    let cached = cache.items.entry(item.item_id.clone()).or_default();
-                    cached.error = Some(message.clone());
-                    let institution = item
-                        .institution_name
-                        .as_deref()
-                        .unwrap_or("Plaid connection");
-                    data.warnings.push(format!("{institution}: {message}"));
-                    match &cached.data {
-                        Some(saved) => merge_plaid_data(&mut data, saved.clone()),
-                        None => legacy_failure = true,
-                    }
-                }
-            }
-        }
-        // Older caches have no Item/account mapping. Preserve their aggregate until each
-        // connection has been refreshed once; overlay only identified successful accounts.
-        if legacy_failure {
-            if let Some(previous) = previous {
-                let mut retained = previous.clone();
-                retained.warnings = data.warnings.clone();
-                retained.refreshed_account_ids = data.refreshed_account_ids.clone();
-                merge_plaid_data(&mut retained, data);
-                return Ok(retained);
-            }
-            return Err(first_error
-                .unwrap_or_else(|| ProviderError::invalid_response("Plaid", "/refresh", 1)));
-        }
-        Ok(data)
+        results.sort_by_key(|(index, _)| *index);
+        results.into_iter().map(|(_, result)| result).collect()
     }
+}
 
+/// One Item's refresh: the Item, its staged cache, and what it fetched.
+pub(super) type ItemResult = (PlaidItem, PlaidItemCache, Result<PlaidData, ProviderError>);
+
+/// Saves each Item's result in `cache` and merges the refresh's data: a succeeded Item's
+/// staged cache replaces its saved one, and a failed Item keeps its saved rows with a notice.
+pub(super) fn absorb(
+    cache: &mut PlaidCache,
+    results: Vec<ItemResult>,
+    previous: Option<&PlaidData>,
+) -> Result<PlaidData, ProviderError> {
+    let mut data = PlaidData::default();
+    let mut legacy_failure = false;
+    let mut first_error = None;
+    for (item, mut staged, result) in results {
+        match result {
+            Ok(mut fresh) => {
+                // Notices belong to this refresh only, never to the reusable item cache.
+                data.warnings.append(&mut fresh.warnings);
+                data.refreshed_account_ids.extend(
+                    account_ids(fresh.accounts.iter().chain(&fresh.investment_accounts))
+                        .into_iter()
+                        .map(|id| format!("plaid:{id}")),
+                );
+                staged.data = Some(fresh.clone());
+                staged.error = None;
+                cache.items.insert(item.item_id.clone(), staged);
+                merge_plaid_data(&mut data, fresh);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                data.diagnostics.push(error.diagnostic());
+                first_error.get_or_insert(error);
+                let cached = cache.items.entry(item.item_id.clone()).or_default();
+                cached.error = Some(message.clone());
+                let institution = item
+                    .institution_name
+                    .as_deref()
+                    .unwrap_or("Plaid connection");
+                data.warnings.push(format!("{institution}: {message}"));
+                match &cached.data {
+                    Some(saved) => merge_plaid_data(&mut data, saved.clone()),
+                    None => legacy_failure = true,
+                }
+            }
+        }
+    }
+    // Older caches have no Item/account mapping. Preserve their aggregate until each
+    // connection has been refreshed once; overlay only identified successful accounts.
+    if legacy_failure {
+        if let Some(previous) = previous {
+            let mut retained = previous.clone();
+            retained.warnings = data.warnings.clone();
+            retained.refreshed_account_ids = data.refreshed_account_ids.clone();
+            merge_plaid_data(&mut retained, data);
+            return Ok(retained);
+        }
+        return Err(
+            first_error.unwrap_or_else(|| ProviderError::invalid_response("Plaid", "/refresh", 1))
+        );
+    }
+    Ok(data)
+}
+
+impl Providers {
     /// Every investment transaction Plaid holds for an Item (up to 24 months), with the
     /// securities they reference. Pages are bounded so a refresh can't run away.
     pub(super) async fn plaid_investment_transactions(

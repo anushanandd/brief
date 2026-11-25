@@ -563,7 +563,7 @@ impl Providers {
             crate::providers::http::count_request("Plaid", attempt > 1);
             let response = self
                 .http
-                .post(format!("https://production.plaid.com{path}"))
+                .post(format!("{}{path}", self.plaid_base))
                 .header("PLAID-CLIENT-ID", &credentials.client_id)
                 .header("PLAID-SECRET", &credentials.secret)
                 .json(&body)

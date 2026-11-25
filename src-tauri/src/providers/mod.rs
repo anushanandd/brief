@@ -606,6 +606,8 @@ pub struct Providers {
     chart_previews: Mutex<BTreeMap<(String, u64), (u64, holding_market::PriceHistory)>>,
     chart_requests: tokio::sync::Semaphore,
     http: reqwest::Client,
+    /// Where Plaid requests go; tests point it at a local listener.
+    plaid_base: String,
     links: Mutex<BTreeMap<String, PendingSession>>,
     vault: Mutex<()>,
     credential_generation: AtomicU64,
@@ -634,6 +636,7 @@ impl Providers {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             http,
+            plaid_base: "https://production.plaid.com".into(),
             market_streams: market_stream::MarketStreams::default(),
             chart_previews: Mutex::new(BTreeMap::new()),
             chart_requests: tokio::sync::Semaphore::new(2),
@@ -842,6 +845,58 @@ impl LinkStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provider's API on 127.0.0.1, answering each connection on its own thread: a request's
+    /// path, without its query, and JSON body get `answer`'s status and body. Returns the base
+    /// URL and every path asked for.
+    pub(super) fn serve_locally(
+        answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
+    ) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let answer = std::sync::Arc::new(answer);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().map_while(Result::ok) {
+                let (seen, answer) = (seen.clone(), answer.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let target = line.split_whitespace().nth(1).unwrap_or_default();
+                    let path = target.split('?').next().unwrap_or_default().to_owned();
+                    let mut length = 0;
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).unwrap();
+                        if header.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = header.split_once(':') {
+                            if name.eq_ignore_ascii_case("content-length") {
+                                length = value.trim().parse().unwrap();
+                            }
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    seen.lock().unwrap().push(path.clone());
+                    let (status, reply) = answer(&path, &body);
+                    let reply = reply.to_string();
+                    let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Reply\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                });
+            }
+        });
+        (base, asked)
+    }
 
     #[tokio::test]
     async fn cancellation_drops_an_outstanding_exchange_future() {
