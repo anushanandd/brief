@@ -10,7 +10,7 @@ import { useFinanceRefreshState } from '../hooks/use-refresh-finance'
 import { accountDisplayName } from '../lib/account-names'
 import { getCalibration, getChangeLog, getSummaryRuns, getSyncRuns } from '../lib/api'
 import { financeSettings } from '../lib/finance-settings'
-import { countOf, formatShare } from '../lib/format'
+import { countOf, formatDay, formatShare } from '../lib/format'
 import { providerCatalog } from '../lib/providers'
 import { useRuntimeLog } from '../lib/runtime-log'
 import type { SummaryRun, SyncRun } from '../lib/schema'
@@ -25,6 +25,8 @@ const logTimeFormatter = new Intl.DateTimeFormat('en-US', {
 
 const formatTime = (value?: string | number | null) => {
   if (!value || !Number.isFinite(new Date(value).getTime())) return 'Unknown'
+  // A date without a time names a day, which `new Date` would read as UTC midnight.
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDay(value)
   return logTimeFormatter.format(new Date(value))
 }
 

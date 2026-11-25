@@ -6,11 +6,12 @@ import empty from '../data/empty.json'
 import { detectorLabel, LogsPage } from './logs'
 
 const market = vi.hoisted(() => ({ state: 'active', saved: false }))
+const finance = vi.hoisted(() => ({ accounts: [] as object[] }))
 vi.mock('../components/workspace-header', () => ({ WorkspaceHeader: () => <h1>Diagnostics</h1> }))
 vi.mock('../hooks/use-refresh-finance', () => ({ useFinanceRefreshState: () => false }))
 vi.mock('../hooks/use-finance', () => ({
   useFinance: () => ({
-    data: { ...empty, revision: 1 },
+    data: { ...empty, revision: 1, accounts: [...empty.accounts, ...finance.accounts] },
     integrationStatus: {
       plaid: true,
       snaptrade: true,
@@ -120,6 +121,23 @@ it('shows what each provider used and how long each stage took', () => {
   expect(html).toContain('Plaid 4.2 s 7 requests 1 retry 312 KB')
   expect(html).toContain('Alpaca 2 requests 1 KB')
   expect(html).toContain('fetch 6.4 s · project 0.8 s · save 0.1 s · snapshot 2.4 MB')
+})
+
+it('shows a balance dated to a day on that day, in any time zone', () => {
+  finance.accounts = [
+    {
+      id: 'house',
+      name: 'House',
+      institution: 'Manual',
+      type: 'property',
+      value: 100_000,
+      balanceAsOf: '2026-09-01',
+    },
+  ]
+  const html = renderLogs()
+  finance.accounts = []
+  expect(html).toContain('Sep 1, 2026')
+  expect(html).not.toContain('Aug 31')
 })
 
 it('makes every Diagnostics list a keyboard region whose rows J and K step through', () => {
