@@ -1,8 +1,9 @@
 //! Plaid: bank, card, and investment connections (Items), their accounts and transactions.
 //!
 //! Balances come from Plaid's `/accounts/get`, as of its last bank sync. `sync::billed_endpoints`
-//! decides every optional product's call, and default options and the background refresh make
-//! none, which a test holds.
+//! decides every call to an optional product, which a paid plan bills monthly per connection and
+//! the Trial plan doesn't; default settings make none, which a test holds. The Trial plan allows
+//! ten Items ever, so a Link that finished is exchanged and saved even if its session closed.
 //!
 //! Transactions are requested with the institution's original descriptor, in Plaid's v2
 //! taxonomy; a cache saved in another format (`PLAID_TRANSACTION_FORMAT`) is rebuilt once from
@@ -49,8 +50,8 @@ impl Providers {
         Ok(connections)
     }
 
-    /// Ends `item_id` at Plaid (`/item/remove`), which stops its billed products. A mutation,
-    /// so it is sent once and never retried.
+    /// Ends `item_id` at Plaid (`/item/remove`), which stops what a paid plan bills for it; the
+    /// Trial plan never frees its slot. A mutation, so it is sent once and never retried.
     pub async fn remove_plaid_item(&self, item_id: &str) -> Result<(), String> {
         let credentials = self.plaid_credentials()?;
         let access_token = self
@@ -630,8 +631,8 @@ fn plaid_link_request(investments: bool, repair_token: Option<String>) -> Value 
         }
     }
     if !investments {
-        // Consent only: Liabilities is not fetched or billed until the user enables card
-        // statement details in Settings.
+        // Consent only: Liabilities is not fetched until the user enables card statement
+        // details in Settings.
         request["additional_consented_products"] = json!(["liabilities"]);
     }
     request

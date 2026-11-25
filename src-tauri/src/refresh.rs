@@ -3,7 +3,8 @@
 //!
 //! A provider that fails keeps its last usable cache and adds a notice. The redacted
 //! diagnostic (counts and times, never names or amounts) is saved separately, so it can never
-//! block a valid commit. Billed Plaid products run only when the user chose them.
+//! block a valid commit. Optional Plaid products run only when the user chose them, and a
+//! refresh that refreshed no account commits nothing, so the next one is still due.
 use std::time::{Duration as StdDuration, Instant};
 
 use chrono::{DateTime, Duration, Utc};

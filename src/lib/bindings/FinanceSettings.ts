@@ -42,7 +42,8 @@ accountClosedDates?: { [key in string]: string },
  */
 manualAccounts?: Array<ManualAccount>, hiddenBenefitIds: Array<string>, 
 /**
- * Request card statement details from Plaid Liabilities, a separately billed product.
+ * Request card statement details from Plaid Liabilities: free on Plaid's Trial plan, a
+ * monthly charge per connection on a paid one.
  */
 plaidLiabilities: boolean, 
 /**
@@ -95,7 +96,8 @@ taxProfile?: TaxProfile,
  */
 retirement?: RetirementProfile, 
 /**
- * Request Plaid Investments Transactions, a separately billed subscription per connection.
+ * Request Plaid Investments Transactions: free on Plaid's Trial plan, a monthly charge per
+ * connection on a paid one.
  */
 plaidInvestmentTransactions: boolean, 
 /**

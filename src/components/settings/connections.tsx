@@ -643,7 +643,10 @@ function KeychainCredentials({
   )
 }
 
-/** Billed Plaid products stay explicit: opt-in subscriptions. */
+/**
+ * Optional Plaid products, off until turned on: free on the Trial plan, billed monthly per
+ * connection on a paid one.
+ */
 function PlaidOptions({ configured }: { configured: boolean }) {
   const finance = useFinance()
   const { updateSettings } = useFinanceEdits()
@@ -655,7 +658,7 @@ function PlaidOptions({ configured }: { configured: boolean }) {
       <SettingsRow
         id="plaid-statement-details"
         title="Card statement details"
-        description="Statement and due dates. Billed per connection; may need Repair."
+        description="Statement and due dates. Billed per connection on a paid Plaid plan; may need Repair."
       >
         <SettingsSwitch
           labelledBy="plaid-statement-details-title"
@@ -676,7 +679,7 @@ function PlaidOptions({ configured }: { configured: boolean }) {
       <SettingsRow
         id="plaid-investment-activity"
         title="Investment activity"
-        description="Trades and dividends for Plaid investments. Billed per connection."
+        description="Trades and dividends for Plaid investments. Billed per connection on a paid Plaid plan."
       >
         <SettingsSwitch
           labelledBy="plaid-investment-activity-title"

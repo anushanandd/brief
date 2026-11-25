@@ -23,7 +23,7 @@ Run checks in proportion to the change. Docs-only changes need none.
 
 - Don't launch the native app from an agent session; it reads and writes real data.
 - Result-changing settings go through `FinanceSettings` (`financeSettings(data)`, `useFinanceEdits`), never renderer storage. Lint keeps `localStorage` to `src/lib/preference.ts`; what a `preference` holds is still on you.
-- Never call billed Plaid endpoints on an ordinary or background refresh.
+- Never call a Plaid product a paid plan bills unless the user turned it on: Liabilities and Investments Transactions go through `billed_endpoints`, and `/statements/refresh` runs only on a check the user asked for.
 - Don't rename or replace a SQLite file while a connection holds it; restore uses SQLite's Backup API.
 - Holdings chart selection must not stop the portfolio market subscriptions.
 - Never regenerate `src/data/fixtures/insights-golden.jsonl`. Edit the records a deliberate rule change affects, and say why.

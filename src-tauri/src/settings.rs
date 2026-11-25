@@ -48,7 +48,8 @@ pub struct FinanceSettings {
     #[serde(rename = "categoryTargets", skip_serializing)]
     #[ts(skip)]
     pub retired_category_targets: Option<IgnoredAny>,
-    /// Request card statement details from Plaid Liabilities, a separately billed product.
+    /// Request card statement details from Plaid Liabilities: free on Plaid's Trial plan, a
+    /// monthly charge per connection on a paid one.
     pub plaid_liabilities: bool,
     /// Keep running after the window closes and refresh saved data once a day.
     pub background_refresh: bool,
@@ -88,7 +89,8 @@ pub struct FinanceSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub retirement: Option<RetirementProfile>,
-    /// Request Plaid Investments Transactions, a separately billed subscription per connection.
+    /// Request Plaid Investments Transactions: free on Plaid's Trial plan, a monthly charge per
+    /// connection on a paid one.
     pub plaid_investment_transactions: bool,
     /// Unused since Recurring Transactions was removed; it goes with R9's storage changes.
     pub plaid_recurring: bool,

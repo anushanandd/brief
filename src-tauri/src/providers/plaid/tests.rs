@@ -5,8 +5,8 @@ use super::sync::{
 use super::*;
 use crate::providers::tests::serve_locally;
 
-/// AGENTS.md: never call billed Plaid endpoints on an ordinary or background refresh. Default
-/// settings turn on no product, and a Recurring choice saved before its removal asks nothing.
+/// AGENTS.md: never call a Plaid product a paid plan bills unless the user turned it on.
+/// Default settings turn on none, and a Recurring choice saved before its removal asks nothing.
 #[test]
 fn an_ordinary_or_background_refresh_calls_no_billed_plaid_endpoint() {
     let settings = crate::settings::FinanceSettings::default();

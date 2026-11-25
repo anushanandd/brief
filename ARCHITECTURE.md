@@ -34,13 +34,13 @@ Live market prices take a separate path. They can overlay the saved snapshot on 
 
 **The change log is the truth.** Every write is one change in an append-only log, committed in the same transaction as the state it produced. The saved tables are a cache of the log, and replaying the log must rebuild them (`storage::change`, `database::changesets`).
 
-**A refresh is all or nothing.** It is staged, bounded by one deadline, validated, and committed in one transaction (`refresh`). A failure leaves the previous state usable. Plaid's sync cursor only advances once every page and the matching balance request have succeeded.
+**A refresh is all or nothing.** It is staged, bounded by one deadline, validated, and committed in one transaction (`refresh`). A failure leaves the previous state usable, and a refresh that refreshed no account, as when offline, commits nothing. Plaid's sync cursor only advances once every page and the matching balance request have succeeded.
 
 **Results are deterministic.** They depend only on the saved data, edits, settings, the local calendar day, and, for trips, the flights and stays in the user's own calendars, so tests pin the day and time zone and pass reservations in. A market day is always a New York trading session (`session`).
 
 **Secrets stay in Keychain.** Credentials and tokens live only in macOS Keychain. Logs, diagnostics, fixtures, and tests never contain them, raw provider messages, or real financial data. Exporting or restoring a backup needs macOS authentication.
 
-**Billed calls are opt-in.** A Plaid product that costs money never runs on an ordinary or background refresh unless it was turned on (`providers::plaid::sync::billed_endpoints`).
+**Billed calls are opt-in.** Plaid's optional products, Liabilities and Investments Transactions, run only once turned on in Settings (`providers::plaid::sync::billed_endpoints`); they are free on Plaid's Trial plan, and a paid plan bills each monthly per connection. Asking a bank for new statements runs only on a check the user asked for (`bank_statements`).
 
 **Rust owns the market data schedule.** Stories, filings, earnings, and model readings are fetched by Rust's jobs (`news_job`, `reading_job`, `close`), never because a page opened, and every SEC and Alpaca request takes a token from its provider's pace (`providers::pace`). A job that saved something new says so (`data-updated`), and pages read the saved data again.
 

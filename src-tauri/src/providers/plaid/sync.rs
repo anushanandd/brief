@@ -1,7 +1,8 @@
 //! One refresh of every Plaid Item. Connections sync concurrently and independently; each
 //! Item's rows merge by account, so a connection that fails keeps the accounts it synced
-//! last time while the others update. Billed products (Liabilities, Investments Transactions)
-//! are requested only when `PlaidSyncOptions` asks for them.
+//! last time while the others update. The optional products, Liabilities and Investments
+//! Transactions, are requested only when `PlaidSyncOptions` asks for them: they are free on
+//! Plaid's Trial plan, and a paid plan bills each monthly per connection.
 
 use super::*;
 
@@ -16,13 +17,13 @@ const MUTATED_DURING_PAGINATION: &str = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGIN
 
 /// Balances as of Plaid's last bank sync, part of Transactions.
 pub(super) const BALANCES: &str = "/accounts/get";
-/// Liabilities, billed per Item.
+/// Liabilities, billed monthly per Item on a paid plan.
 pub(super) const LIABILITIES: &str = "/liabilities/get";
-/// Investments Transactions, a subscription per investment Item.
+/// Investments Transactions, billed monthly per investment Item on a paid plan.
 pub(super) const INVESTMENT_TRANSACTIONS: &str = "/investments/transactions/get";
 
-/// The billed endpoints a refresh with `options` may call; a refresh calls no other. Every
-/// billed request below is gated on this set, so it is the one place that decides.
+/// The endpoints a paid plan bills that a refresh with `options` may call; a refresh calls no
+/// other. Every such request below is gated on this set, so it is the one place that decides.
 pub(super) fn billed_endpoints(options: PlaidSyncOptions) -> BTreeSet<&'static str> {
     [
         (options.liabilities, LIABILITIES),
@@ -304,8 +305,8 @@ impl ItemSync<'_> {
         Ok(data)
     }
 
-    /// Holdings, their securities, and the accounts that hold them. Investment activity is a
-    /// billed product that fails on its own: holdings still commit without it, and the
+    /// Holdings, their securities, and the accounts that hold them. Investment activity is an
+    /// optional product that fails on its own: holdings still commit without it, and the
     /// activity saved last time stays.
     async fn sync_investments(
         &self,
@@ -420,7 +421,7 @@ impl ItemSync<'_> {
         Ok((balances, Utc::now().to_rfc3339()))
     }
 
-    /// Whether this refresh may call the billed `endpoint`.
+    /// Whether this refresh may call `endpoint`, which a paid plan bills.
     fn billed(&self, endpoint: &str) -> bool {
         billed_endpoints(self.options).contains(endpoint)
     }
@@ -449,7 +450,7 @@ impl ItemSync<'_> {
         cash
     }
 
-    /// Liabilities, a billed product: card statement details are optional, so balances and
+    /// Liabilities, an optional product: card statement details are optional, so balances and
     /// transactions still commit when it fails, with the cards' details saved last time.
     async fn sync_liabilities(
         &self,

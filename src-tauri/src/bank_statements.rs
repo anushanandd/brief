@@ -196,7 +196,7 @@ fn parsed(value: &str) -> Option<DateTime<Utc>> {
 mod tests {
     use super::*;
 
-    /// AGENTS.md: never call billed Plaid endpoints on an ordinary or background refresh.
+    /// AGENTS.md: `/statements/refresh` runs only on a check the user asked for.
     #[test]
     fn only_a_check_the_user_asked_for_requests_billed_statements() {
         let now = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
