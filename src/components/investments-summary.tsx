@@ -453,7 +453,6 @@ export function InvestmentsComingUp({
     queryFn: () => getEarningsCalendar(watch),
     enabled: native && earningsConnected && watch.length > 0,
     staleTime: 6 * 60 * 60 * 1000,
-    retry: false,
   })
   const items: ComingItem[] = [
     ...(data.insights?.dividends.upcoming ?? []).flatMap((dividend) => {

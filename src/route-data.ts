@@ -49,7 +49,6 @@ export const holdingNewsQuery = (ticker: string) =>
     queryKey: ['holding-news', 'alpaca', ticker],
     queryFn: () => getMarketNews([ticker]),
     staleTime: Infinity,
-    retry: false,
   })
 
 /** The saved next earnings dates, shared by the position card and the holding's route. */
@@ -58,7 +57,6 @@ export const earningsCalendarQuery = (symbols: string[]) =>
     queryKey: ['earnings-calendar', symbols],
     queryFn: () => getEarningsCalendar(symbols),
     staleTime: 6 * 60 * 60 * 1000,
-    retry: false,
   })
 
 const snapshot = (client: QueryClient) => client.getQueryData<FinanceSnapshot>(financeQueryKey)

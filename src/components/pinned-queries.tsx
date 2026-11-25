@@ -16,7 +16,6 @@ function PinnedCard({ pin, onRemove }: { pin: Pin; onRemove: () => void }) {
     queryKey: ['ledger-query', pin.name, pin.arguments, ...snapshotKey(snapshot)],
     queryFn: () => ledgerQuery(pin.name, pin.arguments),
     enabled: native,
-    retry: false,
   })
   const view = ledgerView({ name: pin.name, arguments: pin.arguments, result: result.data ?? {} })
   return (

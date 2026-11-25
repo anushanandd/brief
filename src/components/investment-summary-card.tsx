@@ -48,7 +48,6 @@ export const investmentSummaryQuery = (
     queryKey: summaryKey(start, ticker, data),
     queryFn: () => getInvestmentSummary(start!, ticker),
     staleTime: SUMMARY_STALE_MS,
-    retry: false,
   })
 
 /**

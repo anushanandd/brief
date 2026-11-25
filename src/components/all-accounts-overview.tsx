@@ -189,7 +189,6 @@ export function ConnectionNotice({ snapshot }: { snapshot: SnapshotIdentity }) {
     queryKey: ['data-health', ...snapshotKey(snapshot)],
     queryFn: getDataHealth,
     staleTime: 60_000,
-    retry: false,
   })
   const issues = (health.data?.issues ?? []).filter(
     ({ category, severity }) => category === 'connection' && severity !== 'info',

@@ -121,7 +121,6 @@ export function ConnectionsSection() {
     queryFn: getSnapTradeConnections,
     enabled: isTauri() && integrationStatus.snaptrade,
     staleTime: 5 * 60_000,
-    retry: false,
   })
   const configuredCount = Object.values(integrationStatus).filter(Boolean).length
   const [editingCredentials, setEditingCredentials] = useState<CredentialProvider | null>(null)

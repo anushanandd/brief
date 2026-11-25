@@ -34,7 +34,6 @@ export function ActivityTotal({
     queryKey: ['activity-totals', ...snapshotKey(data), idsKey],
     queryFn: () => getActivityTotals(ids),
     placeholderData: keepPreviousData,
-    retry: false,
   })
   // An error shows no figure; a placeholder is the last set's, shown until this one's arrives.
   const totals = query.isError ? undefined : query.data

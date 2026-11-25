@@ -209,7 +209,6 @@ function ObjectDetailsDialog({
     queryKey: ['object', id],
     queryFn: () => getObject(id ?? ''),
     enabled: Boolean(id),
-    retry: false,
   })
   const detail = query.data
   const heading = detail

@@ -1,9 +1,8 @@
-import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 
 import { emptySnapshot } from '../data/fixtures/records'
 import { refreshFinanceSnapshot } from '../lib/api'
-import { isFinanceSyncStale, refreshOnce } from './use-refresh-finance'
+import { isFinanceSyncStale, isRefreshing, refreshOnce } from './use-refresh-finance'
 
 vi.mock('../lib/api', () => ({
   isTauri: () => false,
@@ -47,15 +46,25 @@ const result = (name: string): Result => ({
 describe('one refresh at a time', () => {
   it('joins a refresh already running, and starts a new one after it ends', async () => {
     const finish = pendingRefreshes()
-    const client = new QueryClient()
-    const first = refreshOnce(client)
-    const second = refreshOnce(client)
+    const first = refreshOnce()
+    const second = refreshOnce()
+    expect(isRefreshing()).toBe(true)
     settle(finish, 0, result('first'))
     await expect(Promise.all([first, second])).resolves.toEqual([result('first'), result('first')])
+    expect(isRefreshing()).toBe(false)
 
-    const third = refreshOnce(client)
+    const third = refreshOnce()
     settle(finish, 1, result('second'))
     await expect(third).resolves.toEqual(result('second'))
     expect(vi.mocked(refreshFinanceSnapshot)).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports a failed refresh once, without running it again', async () => {
+    vi.mocked(refreshFinanceSnapshot).mockReset()
+    vi.mocked(refreshFinanceSnapshot).mockRejectedValue(new Error('provider unavailable'))
+
+    await expect(refreshOnce()).rejects.toThrow('provider unavailable')
+    expect(vi.mocked(refreshFinanceSnapshot)).toHaveBeenCalledTimes(1)
+    expect(isRefreshing()).toBe(false)
   })
 })

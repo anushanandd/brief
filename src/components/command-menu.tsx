@@ -100,7 +100,6 @@ function useObjectHits(
     enabled: asks,
     // No earlier query's hits stand in while this one runs: Return would act on them.
     staleTime: 30_000,
-    retry: false,
   })
   return asks ? (search.data ?? []) : []
 }

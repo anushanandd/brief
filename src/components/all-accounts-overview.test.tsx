@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { getDataHealth } from '../lib/api'
+import { queryClient } from '../query-client'
 import { ConnectionNotice } from './all-accounts-overview'
 
 vi.mock('@tanstack/react-router', () => ({ Link: () => null, useNavigate: () => vi.fn() }))
@@ -15,7 +16,7 @@ let root: Root
 let client: QueryClient
 
 beforeEach(() => {
-  client = new QueryClient()
+  client = new QueryClient({ defaultOptions: queryClient.getDefaultOptions() })
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
 

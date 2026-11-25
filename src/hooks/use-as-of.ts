@@ -27,7 +27,6 @@ export function useAsOf<T extends FinanceSnapshot | undefined>(data: T): T {
     queryFn: () => getPeriodAsOf(asked!),
     enabled: Boolean(data?.insights && asked),
     staleTime: Infinity,
-    retry: false,
     placeholderData: keepPreviousData,
   })
   // Set while rendering, so a new end day asks without a commit of its own.

@@ -70,7 +70,6 @@ function useLiveMarketState() {
     queryFn: getSavedMarket,
     enabled: Boolean(base.data && base.liveMarketEnabled && isTauri()),
     staleTime: Infinity,
-    retry: false,
     // Keep showing the last frame while the next loads; the check below ignores its values.
     placeholderData: keepPreviousData,
   })

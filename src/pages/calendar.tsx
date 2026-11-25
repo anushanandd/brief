@@ -106,7 +106,6 @@ function CalendarView({ data, alphaVantage }: { data: FinanceSnapshot; alphaVant
     queryFn: () => getEarningsCalendar(watch),
     enabled: native && alphaVantage && watch.length > 0,
     staleTime: 6 * 60 * 60 * 1000,
-    retry: false,
   })
   const status = useQuery({
     queryKey: ['calendar-status'],
