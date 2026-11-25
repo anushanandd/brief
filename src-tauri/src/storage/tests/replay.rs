@@ -340,6 +340,81 @@ fn a_log_this_code_reads_differently_opens_at_its_replay_and_checkpoints_it() {
 }
 
 #[test]
+fn a_database_from_before_schema_30_opens_with_one_upgrade_checkpoint_and_keeps_its_log() {
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    let life = Life::new(7);
+    for day in life.refresh_days().into_iter().take(3) {
+        refresh(&mut storage, life.refresh(day));
+    }
+    let (_, draft) = storage
+        .preview_statement(
+            "checking.csv".into(),
+            CHECKING_STATEMENT.as_bytes().to_vec(),
+        )
+        .unwrap();
+    storage
+        .import_statement(draft, "plaid:checking", None)
+        .unwrap();
+    // The latest checkpoint as the build before saved it, from an older calculation.
+    let mut older = serde_json::to_value(&storage.data).unwrap();
+    older["snapshot"]["calculationVersion"] = 47.into();
+    older["snapshot"]["spending"] = serde_json::json!({ "monthTotal": 0.0, "categories": [] });
+    older["snapshot"]["accounts"][0]["balanceMode"] = "cached".into();
+    older["settings"]["plaidRecurring"] = false.into();
+    older["providerData"]["plaid"]["recurringStreams"] = serde_json::json!([]);
+    older["statements"][0]["contents"] = serde_json::json!(storage.data.statements[0].contents);
+    let recorded = crate::database::sha256(&serde_json::to_vec(&older).unwrap());
+    storage.database.append_stored(
+        "checkpoint",
+        &serde_json::json!({ "reason": "upgrade", "state": older }),
+        &recorded,
+    );
+    let before = storage.log_summary().unwrap();
+    drop(storage);
+    tables(&directory)
+        .execute_batch(
+            r#"INSERT INTO snapshot_scalar(key, value_json)
+                 VALUES ('spending', '{"monthTotal":0,"categories":[]}');
+               CREATE TABLE graph_objects (id TEXT PRIMARY KEY) STRICT;
+               PRAGMA user_version = 29;"#,
+        )
+        .unwrap();
+
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    assert!(!storage.is_recovering());
+    // The open's checkpoint already projected with this calculation.
+    assert!(!storage.upgrade_projection().unwrap());
+    assert_eq!(
+        storage.data.snapshot.calculation_version,
+        Some(crate::financial_engine::CALCULATION_VERSION)
+    );
+    let after = storage.log_summary().unwrap();
+    assert_eq!(after.changesets, before.changesets + 1);
+    assert_eq!(after.checkpoints, before.checkpoints + 1);
+    assert_eq!(after.first_recorded_at, before.first_recorded_at);
+    let latest = storage.database.since_checkpoint().unwrap().remove(0);
+    let Change::Checkpoint(checkpoint) = storage.database.change(&latest).unwrap() else {
+        panic!("the open appends a checkpoint")
+    };
+    assert_eq!(checkpoint.reason, change::Reason::Upgrade);
+    assert_eq!(storage.data.statements.len(), 1);
+    assert_replays(&storage);
+    drop(storage);
+
+    // A second open finds the tables are the log's state and appends nothing.
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    assert!(!storage.upgrade_projection().unwrap());
+    assert_eq!(storage.log_summary().unwrap().changesets, after.changesets);
+    assert_eq!(
+        change::authoritative(&storage.database).unwrap().1,
+        change::Tables::Current
+    );
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn a_log_from_a_build_with_theses_still_opens_and_replays() {
     let directory = directory();
     let mut storage = Storage::new(directory.clone()).unwrap();

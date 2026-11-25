@@ -414,13 +414,28 @@ enum Opening {
 fn load_database(path: &Path) -> Result<(Database, FinanceState), String> {
     let mut database = Database::open(path)?;
     let (data, tables) = change::authoritative(&database)?;
-    let data = validate_state(data)?;
+    let mut data = validate_state(data)?;
     match tables {
         change::Tables::Current => {}
         change::Tables::Rebuild => database.rebuild_tables(&data)?,
-        change::Tables::Checkpoint => database.checkpoint(&data, change::Reason::Upgrade)?,
+        change::Tables::Checkpoint => {
+            // An older calculation is projected again in the same checkpoint, so an update
+            // appends one, not one here and another in `upgrade_projection`.
+            if projection_outdated(&data) {
+                data = change::reproject(&data, data.statements.clone())?;
+            }
+            database.checkpoint(&data, change::Reason::Upgrade)?
+        }
     }
     Ok((database, data))
+}
+
+/// Whether saved provider data was projected by an older calculation.
+fn projection_outdated(data: &FinanceState) -> bool {
+    data.snapshot
+        .calculation_version
+        .is_none_or(|version| version < crate::financial_engine::CALCULATION_VERSION)
+        && (data.provider_data.plaid.is_some() || data.provider_data.snaptrade.is_some())
 }
 
 /// A retained copy's state as its change log holds it, read from a scratch copy in `directory`
@@ -808,16 +823,7 @@ impl Storage {
     }
 
     pub fn upgrade_projection(&mut self) -> Result<bool, String> {
-        if self.recovery.is_some()
-            || self.pending.is_some()
-            || self
-                .data
-                .snapshot
-                .calculation_version
-                .is_some_and(|version| version >= crate::financial_engine::CALCULATION_VERSION)
-            || (self.data.provider_data.plaid.is_none()
-                && self.data.provider_data.snaptrade.is_none())
-        {
+        if self.recovery.is_some() || self.pending.is_some() || !projection_outdated(&self.data) {
             return Ok(false);
         }
         // Replay starts from here: earlier changes would project differently under this code.

@@ -537,6 +537,15 @@ impl Database {
         )
     }
 
+    /// Appends a change as an earlier build stored it: its body as it wrote it, and the hash it
+    /// recorded.
+    #[cfg(test)]
+    pub(crate) fn append_stored(&mut self, kind: &str, body: &Value, state: &str) {
+        let transaction = self.connection.transaction().unwrap();
+        changesets::append(&transaction, kind, body, state).unwrap();
+        transaction.commit().unwrap();
+    }
+
     /// A changeset's body as stored, before this build's types read it.
     #[cfg(test)]
     pub(crate) fn stored_body(&self, changeset: &Changeset) -> Result<Value, String> {
