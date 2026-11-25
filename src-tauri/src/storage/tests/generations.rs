@@ -172,10 +172,13 @@ fn a_newer_database_is_left_unchanged_and_recovery_offers_the_newest_copy_this_b
     assert!(storage.recovery.is_none());
     assert_eq!(load_database(&path).unwrap().1.revision, 1);
     // The newer original is kept beside it.
-    assert!(fs::read_dir(&directory).unwrap().flatten().any(|entry| {
-        entry.file_name().to_string_lossy().contains("retained-")
-            && fs::read(entry.path()).unwrap() == newer
-    }));
+    assert!(fs::read_dir(directory.join(copies::DIRECTORY))
+        .unwrap()
+        .flatten()
+        .any(|entry| {
+            entry.file_name().to_string_lossy().contains("retained-")
+                && fs::read(entry.path()).unwrap() == newer
+        }));
     drop(storage);
     fs::remove_dir_all(directory).unwrap();
 }
@@ -199,4 +202,80 @@ fn erasure_removes_every_copy_and_the_failure_log() {
     assert!(!directory.join(crate::panic_log::FILE).exists());
     drop(storage);
     fs::remove_dir_all(directory).unwrap();
+}
+
+/// What a crash can leave beside the finance database: a copy's journal, and scratch files
+/// under the current name and the older ones.
+const LEFTOVERS: [&str; 6] = [
+    "finance-state.backup.sqlite3-journal",
+    "finance-state.scratch-0000",
+    "finance-state.scratch-0000-journal",
+    "finance-state.0000.candidate",
+    "finance-state.0000.import",
+    "finance-state.0000.tmp",
+];
+
+#[test]
+fn erasure_removes_a_copys_journal_and_scratch_files() {
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    for name in LEFTOVERS {
+        fs::write(directory.join(name), b"copy").unwrap();
+    }
+    storage.erase().unwrap();
+    for name in LEFTOVERS {
+        assert!(!directory.join(name).exists(), "{name}");
+    }
+    assert!(storage.path.exists());
+    assert!(directory.join("finance-state.lock").exists());
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn launch_sweeps_scratch_files() {
+    let directory = directory();
+    fs::create_dir_all(directory.join(copies::DIRECTORY)).unwrap();
+    for name in LEFTOVERS.iter().skip(1) {
+        fs::write(directory.join(name), b"copy").unwrap();
+    }
+    let in_backups = directory
+        .join(copies::DIRECTORY)
+        .join("finance-state.scratch-0001");
+    fs::write(&in_backups, b"copy").unwrap();
+    let stranger = directory.join("notes.txt");
+    fs::write(&stranger, b"not Brief's").unwrap();
+
+    let storage = Storage::new(directory.clone()).unwrap();
+    for name in LEFTOVERS.iter().skip(1) {
+        assert!(!directory.join(name).exists(), "{name}");
+    }
+    assert!(!in_backups.exists());
+    assert!(stranger.exists());
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn four_restores_keep_the_newest_three_retained_copies() {
+    let root = directory();
+    let directory = root.join("store");
+    let backup = root.join("portable.sqlite3");
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    storage.export_backup(&backup, None, None).unwrap();
+    for _ in 0..4 {
+        storage.import_backup(&backup, None, None).unwrap();
+    }
+    let names = |folder: &Path| {
+        fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("retained-"))
+            .count()
+    };
+    assert_eq!(names(&directory.join(copies::DIRECTORY)), 3);
+    assert_eq!(names(&directory), 0, "retained copies live in backups/");
+    drop(storage);
+    fs::remove_dir_all(root).unwrap();
 }

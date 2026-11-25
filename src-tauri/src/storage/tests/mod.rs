@@ -184,13 +184,15 @@ fn corrupted_primary_opens_read_only_backup_and_restores_without_discarding_orig
     let restored = storage.recover(true).unwrap();
     assert!(restored.get("recovery").is_none());
     assert_eq!(load_database(&storage.path).unwrap().1.revision, 1);
-    assert!(fs::read_dir(&directory)
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(
-            |entry| entry.file_name().to_string_lossy().contains("retained-")
-                && fs::read(entry.path()).unwrap() == b"synthetic corrupt state"
-        ));
+    assert!(
+        fs::read_dir(directory.join(crate::storage::generations::DIRECTORY))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(
+                |entry| entry.file_name().to_string_lossy().contains("retained-")
+                    && fs::read(entry.path()).unwrap() == b"synthetic corrupt state"
+            )
+    );
     drop(storage);
     assert!(Storage::new(directory.clone()).unwrap().recovery.is_none());
     fs::remove_dir_all(directory).unwrap();
@@ -209,7 +211,7 @@ fn recovery_without_a_valid_backup_requires_an_explicit_fresh_start() {
     assert!(storage.recover(false).is_ok());
     assert_eq!(storage.data.revision, 0);
     assert_eq!(
-        fs::read_dir(&directory)
+        fs::read_dir(directory.join(crate::storage::generations::DIRECTORY))
             .unwrap()
             .filter_map(Result::ok)
             .filter(|entry| entry.file_name().to_string_lossy().contains("retained-"))
@@ -374,10 +376,12 @@ fn explicit_erasure_replaces_finance_state_and_removes_retained_copies() {
     storage.database.backup(&storage.backup_path()).unwrap();
     let retained = storage.path.with_extension("retained-test.sqlite3");
     fs::write(&retained, b"retained financial data").unwrap();
-    // A copy an old migration left behind, with its WAL file.
+    // A copy an old migration left behind, with its journal.
     let leftover = storage.path.with_extension("before-migration.sqlite3");
     fs::write(&leftover, b"leftover financial data").unwrap();
-    let leftover_wal = storage.path.with_extension("before-migration.sqlite3-wal");
+    let leftover_wal = storage
+        .path
+        .with_extension("before-migration.sqlite3-journal");
     fs::write(&leftover_wal, b"leftover journal").unwrap();
     let revision = storage.data.revision;
 
@@ -977,7 +981,12 @@ fn portable_backup_round_trips_edits_and_invalid_restore_preserves_state() {
     drop(storage);
     let reopened = Storage::new(directory).unwrap();
     assert_eq!(reopened.data.settings, named("Travel"));
-    assert!(fs::read_dir(root.join("store")).unwrap().any(|entry| entry
+    assert!(fs::read_dir(
+        root.join("store")
+            .join(crate::storage::generations::DIRECTORY)
+    )
+    .unwrap()
+    .any(|entry| entry
         .unwrap()
         .file_name()
         .to_string_lossy()

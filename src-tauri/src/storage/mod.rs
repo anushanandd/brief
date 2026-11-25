@@ -385,8 +385,8 @@ fn protect_directory(directory: &Path) -> Result<(), String> {
             .map_err(|error| format!("Could not protect local financial data: {error}"))?;
     }
     for name in [
-        "finance-state.sqlite3",
-        "finance-state.backup.sqlite3",
+        generations::LIVE,
+        generations::ROLLING,
         "market-prices.sqlite3",
         "news.sqlite3",
         "startup-market.sqlite3",
@@ -423,9 +423,7 @@ fn load_database(path: &Path) -> Result<(Database, FinanceState), String> {
 /// Brief can still open.
 fn read_backup(path: &Path, directory: &Path) -> Result<FinanceState, String> {
     Database::validate_backup(path)?;
-    let scratch = backup::Scratch::new(
-        directory.join(format!("finance-state.{}.candidate", uuid::Uuid::new_v4())),
-    );
+    let scratch = generations::scratch(directory);
     Database::copy_backup(path, scratch.path())?;
     let database = Database::open(scratch.path())?;
     let (data, _) = change::authoritative(&database)?;
@@ -827,7 +825,7 @@ impl Storage {
     pub fn new(directory: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         protect_directory(&directory)?;
-        let lock_path = directory.join("finance-state.lock");
+        let lock_path = directory.join(generations::LOCK);
         let process_lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -839,8 +837,9 @@ impl Storage {
         process_lock.try_lock().map_err(|error| {
             format!("Cannot lock financial data; another Brief instance may be open: {error}")
         })?;
-        let path = directory.join("finance-state.sqlite3");
-        let backup_path = directory.join("finance-state.backup.sqlite3");
+        generations::sweep(&directory);
+        let path = directory.join(generations::LIVE);
+        let backup_path = directory.join(generations::ROLLING);
         let existing = path.exists();
         let legacy_present = LEGACY_FINANCE_FILES
             .iter()

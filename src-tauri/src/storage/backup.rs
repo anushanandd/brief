@@ -45,7 +45,13 @@ impl Drop for Scratch {
 
 impl Storage {
     pub(super) fn backup_path(&self) -> PathBuf {
-        self.path.with_file_name("finance-state.backup.sqlite3")
+        self.path.with_file_name(super::generations::ROLLING)
+    }
+
+    fn data_directory(&self) -> Result<&Path, String> {
+        self.path
+            .parent()
+            .ok_or_else(|| "Local data directory unavailable".into())
     }
 
     /// Backs the database up before a durable write: the rolling copy every time, and the
@@ -57,11 +63,7 @@ impl Storage {
             return Ok(());
         }
         self.database.backup(&self.backup_path())?;
-        let directory = self
-            .path
-            .parent()
-            .ok_or("Local data directory unavailable")?;
-        super::generations::keep_daily(&self.database, directory, (self.today)())
+        super::generations::keep_daily(&self.database, self.data_directory()?, (self.today)())
     }
 
     pub fn recover(&mut self, restore: bool) -> Result<Value, String> {
@@ -77,16 +79,14 @@ impl Storage {
         // Retain the original bytes before replacing anything, including a newer-version file.
         for path in [&self.path, &self.backup_path()] {
             if path.exists() {
-                let retained =
-                    path.with_extension(format!("retained-{}.sqlite3", uuid::Uuid::new_v4()));
-                fs::copy(path, retained)
-                    .map_err(|_| "Could not retain the original file; no recovery was applied")?;
+                super::generations::retain(self.data_directory()?, |retained| {
+                    fs::copy(path, retained).map(drop).map_err(|_| {
+                        "Could not retain the original file; no recovery was applied".into()
+                    })
+                })?;
             }
         }
-        let temporary = Scratch::new(
-            self.path
-                .with_extension(format!("{}.tmp", uuid::Uuid::new_v4())),
-        );
+        let temporary = super::generations::scratch(self.data_directory()?);
         let mut database = Database::open(temporary.path())?;
         database.checkpoint(
             &next,
@@ -111,34 +111,11 @@ impl Storage {
     /// it. Keychain credentials stay: removing them is a separate action.
     pub fn erase(&mut self) -> Result<Value, String> {
         self.ensure_writable()?;
-        let directory = self
-            .path
-            .parent()
-            .ok_or("Local data directory unavailable")?;
+        let directory = self.data_directory()?;
         // Documents' originals go too; this Mac's document key stays in Keychain, so backups
         // saved earlier still open.
-        let mut removable = vec![self.backup_path(), self.documents_path()?];
+        let mut removable = vec![self.documents_path()?];
         removable.extend(LEGACY_FINANCE_FILES.map(|name| directory.join(name)));
-        // Every other copy of the finance database goes too, whatever made it: retained copies,
-        // backups, and copies an earlier version or a migration left behind, with their WAL
-        // files. Only the open database and its own WAL files stay.
-        let live = self
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if let Ok(entries) = fs::read_dir(directory) {
-            removable.extend(entries.flatten().filter_map(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                let copy = name.starts_with("finance-state.")
-                    && !name.starts_with(&live)
-                    && [".sqlite3", ".sqlite3-wal", ".sqlite3-shm"]
-                        .iter()
-                        .any(|suffix| name.ends_with(suffix));
-                copy.then(|| entry.path())
-            }));
-        }
         // A panic's message may quote what it was handling.
         removable.push(directory.join(crate::panic_log::FILE));
         for path in removable {
@@ -146,7 +123,7 @@ impl Storage {
                 fs::remove_file(path).map_err(|_| "Could not remove retained financial data")?;
             }
         }
-        // The dated and pre-migration copies, and those a release kept.
+        // Every copy of the finance database, wherever it was kept.
         super::generations::erase(directory)?;
         let opened = self.opened_directory()?;
         if opened.exists() {
@@ -299,15 +276,15 @@ impl Storage {
         // The backup's log comes with it; replay starts from the state as restored.
         database.checkpoint(&next, Reason::Restore)?;
         Database::validate_backup(temporary.path())?;
-        let retained = self
-            .path
-            .with_extension(format!("retained-{}.sqlite3", uuid::Uuid::new_v4()));
-        if self.recovery.is_some() && self.path.exists() {
-            fs::copy(&self.path, &retained)
-                .map_err(|_| "Could not retain the unreadable finance database")?;
-        } else {
-            self.database.backup(&retained)?;
-        }
+        super::generations::retain(self.data_directory()?, |retained| {
+            if self.recovery.is_some() && self.path.exists() {
+                fs::copy(&self.path, retained)
+                    .map(drop)
+                    .map_err(|_| "Could not retain the unreadable finance database".into())
+            } else {
+                self.database.backup(retained)
+            }
+        })?;
         self.back_up()?;
         if self.recovery.is_some() {
             drop(database);
@@ -336,10 +313,7 @@ impl Storage {
         if metadata.len() > 512 * 1024 * 1024 {
             return Err("Backup exceeds 512 MB".into());
         }
-        let temporary = Scratch::new(
-            self.path
-                .with_extension(format!("{}.import", uuid::Uuid::new_v4())),
-        );
+        let temporary = super::generations::scratch(self.data_directory()?);
         Database::copy_backup(source, temporary.path())?;
         Database::validate_backup(temporary.path())?;
         let database = Database::open(temporary.path())?;
