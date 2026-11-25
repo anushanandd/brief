@@ -22,12 +22,12 @@ export const linkProviderNames: Record<LinkProvider, string> = {
 
 const wait = (duration: number) => new Promise((resolve) => window.setTimeout(resolve, duration))
 const pollInterval = 2_000
-const pollAttempts = 150
 
 /**
  * A provider link finished in the browser: begin it, poll until the provider reports it
- * connected, then refresh. One link runs at a time; cancelling, unmounting, or starting another
- * leaves an earlier attempt's late answers unread.
+ * connected, then refresh. Rust owns the session's lifetime, so polling ends only when Rust says
+ * connected or fails, as it does once the session expires. One link runs at a time; cancelling,
+ * unmounting, or starting another leaves an earlier attempt's late answers unread.
  */
 export function useProviderLink({
   refresh,
@@ -90,7 +90,7 @@ export function useProviderLink({
       }
       session.current = started
       toast.info('Finish connecting in your browser')
-      for (let poll = 0; poll < pollAttempts; poll += 1) {
+      for (;;) {
         await wait(pollInterval)
         if (stale()) return
         const result = await pollProviderLink(started, browserCompleted.current)
@@ -103,7 +103,6 @@ export function useProviderLink({
           return
         }
       }
-      throw new Error('The connection window expired. Try again when you are ready.')
     } catch (error) {
       if (!stale()) toast.error(errorMessage(error))
     } finally {
