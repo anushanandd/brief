@@ -265,6 +265,10 @@ fn confirmed_account_links_are_one_to_one() {
         ]);
     });
     storage
+        .database
+        .checkpoint(&storage.data, change::Reason::Start)
+        .unwrap();
+    storage
         .save_account_link("plaid:one".into(), Some("snaptrade:same".into()))
         .unwrap();
     assert!(storage
@@ -434,6 +438,10 @@ fn consecutive_small_edits_share_one_retained_copy_until_the_revision_changes() 
     );
     // A new revision always retains a fresh copy before the next edit.
     storage.data.revision += 1;
+    storage
+        .database
+        .checkpoint(&storage.data, change::Reason::Start)
+        .unwrap();
     edit(&mut storage, "third");
     assert_eq!(backup_annotations(&storage).len(), 2);
     fs::remove_dir_all(directory).unwrap();

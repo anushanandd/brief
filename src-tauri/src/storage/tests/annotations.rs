@@ -16,6 +16,10 @@ fn tags_splits_and_refund_links_are_validated_persisted_and_cleared() {
     };
     snapshot["transactions"] = vec![transaction("buy", -100.0), transaction("refund", 40.0)].into();
     storage.data.snapshot = crate::finance_contract::decode(snapshot).unwrap();
+    storage
+        .database
+        .checkpoint(&storage.data, change::Reason::Start)
+        .unwrap();
     let split = |category: &str, amount: f64| Split {
         category: category.into(),
         amount,

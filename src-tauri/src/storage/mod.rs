@@ -746,7 +746,21 @@ impl Storage {
         let next = change::apply(&self.data, &change)?;
         self.database.commit(&next, &change)?;
         self.data = next;
+        #[cfg(test)]
+        self.assert_tables_match_log();
         Ok(())
+    }
+
+    /// Every test that writes through `Storage` fails if the saved tables read back to a state
+    /// other than the one the log recorded.
+    #[cfg(test)]
+    fn assert_tables_match_log(&self) {
+        let saved = self.database.load().unwrap().unwrap();
+        assert_eq!(
+            Some(change::state_hash(&saved).unwrap()),
+            self.database.logged_state().unwrap(),
+            "the saved tables read back to another state than the log recorded"
+        );
     }
 
     pub fn upgrade_projection(&mut self) -> Result<bool, String> {
@@ -1052,6 +1066,8 @@ impl Storage {
         let (id, started_at) = (pending.id.clone(), pending.started_at.clone());
         self.data = next;
         self.pending = None;
+        #[cfg(test)]
+        self.assert_tables_match_log();
         let snapshot = self.snapshot();
         details.snapshot_bytes = snapshot
             .as_ref()
