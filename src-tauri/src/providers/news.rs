@@ -146,7 +146,10 @@ impl Providers {
         let stocks = super::portfolio::modeled(&held, None);
         let skipped = PortfolioNews::default();
         if stocks.is_empty() {
-            return Ok(skipped);
+            return Ok(PortfolioNews {
+                refreshed: true,
+                ..skipped
+            });
         }
         let credentials = self
             .read_secret::<AlpacaCredentials>(ALPACA_CREDENTIALS_KEY)?

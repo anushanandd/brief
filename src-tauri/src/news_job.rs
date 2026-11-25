@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, Timelike, Utc};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::providers::news::PortfolioNews;
 use crate::session::{self, Session};
 use crate::AppState;
 
@@ -70,6 +71,13 @@ impl Clock {
         self.step = step;
         (refresh, stepped)
     }
+
+    /// A refresh that ran at `now`; one skipped because another ran moments ago doesn't count.
+    fn ran(&mut self, now: DateTime<Utc>, news: &PortfolioNews) {
+        if news.refreshed {
+            self.refreshed = Some(now);
+        }
+    }
 }
 
 static CLOCK: Mutex<Clock> = Mutex::new(Clock {
@@ -103,7 +111,7 @@ async fn tick(app: &AppHandle, now: DateTime<Utc>) {
         let view = state.storage().and_then(|storage| storage.read_view());
         if let Ok(view) = view {
             if let Ok(news) = state.providers.refresh_portfolio_news(&view.snapshot).await {
-                clock().refreshed = Some(now);
+                clock().ran(now, &news);
                 if !news.changed.is_empty() {
                     announce(app, "news", news.changed);
                     crate::reading_job::nudge(app);
@@ -154,6 +162,23 @@ mod tests {
         assert!(moving(at("2026-11-13T21:20:00Z")));
         assert!(!moving(at("2026-11-13T21:40:00Z")));
         assert!(!moving(at("2026-11-14T16:00:00Z")));
+    }
+
+    #[tokio::test]
+    async fn a_throttled_skip_is_not_a_refresh() {
+        let now = at("2026-11-13T15:00:00Z");
+        let mut clock = Clock::default();
+        clock.ran(now, &PortfolioNews::default());
+        assert!(clock.due(now + Duration::minutes(1)).0);
+        // A portfolio with nothing to read has nothing to wait for.
+        let mut snapshot: crate::finance_contract::Snapshot =
+            serde_json::from_str(include_str!("../../src/data/fixtures/native-finance.json"))
+                .unwrap();
+        snapshot.holdings.clear();
+        let providers = crate::providers::Providers::new().unwrap();
+        let news = providers.refresh_portfolio_news(&snapshot).await.unwrap();
+        clock.ran(now, &news);
+        assert!(!clock.due(now + Duration::minutes(1)).0);
     }
 
     #[test]
