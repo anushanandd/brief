@@ -603,7 +603,7 @@ struct HistoryDue {
 /// What the provider syncs updated, and the accounts whose balances they refreshed.
 struct ProviderResults {
     plaid_updated: bool,
-    /// Plaid updated without notices.
+    /// Plaid updated every account's balance.
     plaid_complete: bool,
     snaptrade_updated: bool,
     refreshed_account_ids: Vec<String>,
@@ -639,11 +639,16 @@ fn record_provider_results(
     } else {
         Vec::new()
     };
+    // A notice about one product says nothing about balances; an account a failed connection
+    // kept from its cache does.
     let plaid_complete = plaid_updated
-        && provider_data
-            .plaid
-            .as_ref()
-            .is_none_or(|data| data.warnings.is_empty());
+        && provider_data.plaid.as_ref().is_none_or(|data| {
+            data.accounts
+                .iter()
+                .chain(&data.investment_accounts)
+                .filter_map(|account| account.get("account_id").and_then(Value::as_str))
+                .all(|id| data.refreshed_account_ids.contains(&format!("plaid:{id}")))
+        });
     if let Some(data) = &provider_data.plaid {
         warnings.extend(data.warnings.clone());
         if !data.warnings.is_empty() {
@@ -803,6 +808,37 @@ mod tests {
         // Only a complete history moves its timestamp.
         assert!(data.snaptrade_history_refreshed_at.is_some());
         assert!(data.snaptrade_activity_backfilled_at.is_none());
+    }
+
+    #[test]
+    fn a_notice_does_not_make_fresh_balances_provisional() {
+        let now = "2026-09-04T16:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let plaid = |refreshed: &[&str]| PlaidData {
+            accounts: vec![
+                serde_json::json!({ "account_id": "checking" }),
+                serde_json::json!({ "account_id": "card" }),
+            ],
+            refreshed_account_ids: refreshed.iter().map(|id| format!("plaid:{id}")).collect(),
+            warnings: vec!["Example Bank: statement dates estimated".into()],
+            ..PlaidData::default()
+        };
+        let complete = |data: PlaidData| {
+            record_provider_results(
+                &mut providers::ProviderDataCache::default(),
+                Ok(data),
+                Ok(providers::SnapTradeData::default()),
+                HistoryDue {
+                    snaptrade_history: false,
+                    snaptrade_activity: false,
+                },
+                now,
+                &mut Vec::new(),
+            )
+            .plaid_complete
+        };
+        assert!(complete(plaid(&["checking", "card"])));
+        // A connection that failed keeps its saved account, whose balance is not fresh.
+        assert!(!complete(plaid(&["checking"])));
     }
 
     #[test]
