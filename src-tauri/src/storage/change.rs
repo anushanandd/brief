@@ -180,6 +180,12 @@ pub(crate) fn apply(state: &FinanceState, change: &Change) -> Result<FinanceStat
             reproject(&next, statements)
         }
         Change::Annotations { set, removed } => {
+            if !set
+                .iter()
+                .all(|(id, annotation)| super::valid_annotation(id, annotation))
+            {
+                return Err("Invalid transaction annotation".into());
+            }
             let mut next = state.clone();
             for id in removed {
                 next.annotations.remove(id);

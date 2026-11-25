@@ -211,15 +211,22 @@ pub(crate) fn empty_state() -> Result<FinanceState, String> {
     })
 }
 
+/// What opening a database requires of each saved annotation, so no write can save one it refuses.
+fn valid_annotation(id: &str, annotation: &Annotation) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && !annotation
+            .category
+            .as_ref()
+            .is_some_and(|category| category.trim().is_empty() || category.len() > 100)
+}
+
 fn validate_state(data: FinanceState) -> Result<FinanceState, String> {
-    if data.annotations.iter().any(|(id, annotation)| {
-        id.is_empty()
-            || id.len() > 200
-            || annotation
-                .category
-                .as_ref()
-                .is_some_and(|category| category.trim().is_empty() || category.len() > 100)
-    }) {
+    if !data
+        .annotations
+        .iter()
+        .all(|(id, annotation)| valid_annotation(id, annotation))
+    {
         return Err("Invalid saved annotations".into());
     }
     if data.schema_version != 1 {
