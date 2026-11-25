@@ -1,17 +1,27 @@
 //! How long refresh, derive (with and without card rules), recurring keys, an all-time spending
-//! detail, a past day, and reports take on five synthetic years. Ignored, so
+//! detail, a past day, reports, and a small edit's commit and a checkpoint over 480 saved
+//! statements take on five synthetic years. Ignored, so
 //! `cargo test` stays fast; run `cargo test --release derived_paths_at_scale -- --ignored
 //! --nocapture` to print the timings and hold them to their budgets.
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use crate::{
+    database::Database,
     insights::{
         as_of,
         benefits::{self, Catalog},
         calendar::NamedZone,
         reports,
     },
-    storage::change::{finish_refresh, project_refresh},
+    statements::StatementFile,
+    storage::{
+        change::{self, finish_refresh, project_refresh, Change, Reason},
+        Annotation,
+    },
     synthetic::Life,
 };
 
@@ -156,5 +166,62 @@ fn derived_paths_at_scale() {
         "card catalog, 10 products",
         median(|| assert_eq!(Catalog::from_settings(&settings).products().len(), 10)),
         50,
+    );
+
+    // A small edit over a state that also holds about 480 statement exports of 20 KB each.
+    let mut state = state;
+    state.statements = (0..480)
+        .map(|file| {
+            let mut contents = String::from("Date,Description,Amount\n");
+            let mut row = 0;
+            while contents.len() < 20_000 {
+                contents.push_str(&format!("2026-01-01,Store {file} {row},-10.00\n"));
+                row += 1;
+            }
+            let contents = contents.into_bytes();
+            StatementFile {
+                id: crate::statements::content_id(&contents),
+                account_id: "plaid:checking".into(),
+                file_name: format!("statement-{file}.csv"),
+                imported_at: "2026-01-02T00:00:00Z".into(),
+                contents,
+                confirmed_rows: Default::default(),
+                amounts: None,
+            }
+        })
+        .collect();
+    let id = state.snapshot.transactions[0].id.clone();
+    let note = Change::Annotations {
+        set: BTreeMap::from([(
+            id,
+            Annotation {
+                note: Some("x".into()),
+                ..Default::default()
+            },
+        )]),
+        removed: vec![],
+    };
+    let mut database = Database::open(Path::new(":memory:")).unwrap();
+    database.checkpoint(&state, Reason::Start).unwrap();
+    report(
+        "edit: apply",
+        median(|| drop(change::apply(&state, &note).unwrap())),
+        50,
+    );
+    let next = change::apply(&state, &note).unwrap();
+    report(
+        "edit: state_hash",
+        median(|| drop(change::state_hash(&next).unwrap())),
+        50,
+    );
+    report(
+        "edit: commit",
+        median(|| database.commit(&next, &note).unwrap()),
+        100,
+    );
+    report(
+        "checkpoint",
+        median(|| database.checkpoint(&next, Reason::Periodic).unwrap()),
+        500,
     );
 }
