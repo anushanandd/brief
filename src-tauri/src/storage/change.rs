@@ -465,8 +465,13 @@ pub(crate) fn finish_refresh(
 /// clock and calendar day the snapshot was committed with.
 pub(crate) fn reproject(
     state: &FinanceState,
-    statements: Vec<StatementFile>,
+    mut statements: Vec<StatementFile>,
 ) -> Result<FinanceState, String> {
+    // The order `load_statements` reads them in, which the state hash covers.
+    statements.sort_by(|left, right| {
+        (left.imported_at.as_str(), left.id.as_str())
+            .cmp(&(right.imported_at.as_str(), right.id.as_str()))
+    });
     let previous = &state.snapshot;
     let updated_at = DateTime::parse_from_rfc3339(&previous.updated_at).ok();
     let now = updated_at

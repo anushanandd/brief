@@ -91,6 +91,37 @@ fn imported_statements_fill_history_persist_and_can_be_removed() {
 }
 
 #[test]
+fn statements_imported_with_a_clock_set_back_reopen_without_replay() {
+    let directory = directory();
+    let mut storage = storage_with_plaid_cash(&directory);
+    let import = |storage: &mut Storage, contents: &str| {
+        let (_, draft) = storage
+            .preview_statement("checking.csv".into(), contents.as_bytes().to_vec())
+            .unwrap();
+        storage.import_statement(draft, "plaid:cash").unwrap();
+    };
+    import(&mut storage, CHECKING_STATEMENT);
+    // The first import is stamped ahead of the clock the second one reads.
+    let mut statements = storage.data.statements.clone();
+    statements[0].imported_at = "2099-01-01T00:00:00+00:00".into();
+    storage
+        .record(change::Change::Statements(statements))
+        .unwrap();
+    import(
+        &mut storage,
+        "Date,Description,Amount\n07/20/2026,PAYROLL EXAMPLE,250.00\n",
+    );
+    drop(storage);
+    let database = Database::open(&directory.join("finance-state.sqlite3")).unwrap();
+    assert_eq!(
+        change::authoritative(&database).unwrap().1,
+        change::Tables::Current
+    );
+    drop(database);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn statements_that_fail_their_total_or_hold_trades_for_a_cash_account_are_refused() {
     let directory = directory();
     let mut storage = storage_with_plaid_cash(&directory);
