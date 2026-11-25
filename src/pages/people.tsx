@@ -1075,7 +1075,12 @@ function PersonDetails({ person, onRemoved }: { person: Person; onRemoved: () =>
     }
   }
   const update = (patch: Partial<Person>) =>
-    save((settings) => withPerson(settings, { ...person, ...patch }))
+    save((settings) =>
+      withPerson(settings, {
+        ...(settings.people.find(({ id }) => id === person.id) ?? person),
+        ...patch,
+      }),
+    )
   return (
     <section
       className="transaction-edits people-details"

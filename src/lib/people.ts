@@ -185,6 +185,23 @@ export function withTripCompanions(
   }
 }
 
+/**
+ * Settings with one more person on a trip, added to whoever the settings already name for it
+ * (everyone saved for a trip sharing a transaction, as Rust reads them), not to a list shown
+ * before the last save landed.
+ */
+export function withTripCompanion(
+  settings: Settings,
+  trip: Pick<Trip, 'transactionIds'>,
+  person: string,
+): Settings {
+  const ids = new Set(trip.transactionIds)
+  const saved = settings.tripCompanions
+    .filter((entry) => entry.transactionIds.some((id) => ids.has(id)))
+    .flatMap((entry) => entry.people)
+  return withTripCompanions(settings, trip, [...new Set([...saved, person])])
+}
+
 /** Settings without a person, and without them on any trip. Their tags simply stop showing. */
 export function withoutPerson(settings: Settings, id: string): Settings {
   return {

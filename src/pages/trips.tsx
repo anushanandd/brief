@@ -36,7 +36,7 @@ import {
 import { addDays, snapshotToday } from '../lib/dates'
 import { errorMessage } from '../lib/errors'
 import { countOf, formatCalendarDate, formatCurrency, formatShortDay } from '../lib/format'
-import { peopleById, withTripCompanions } from '../lib/people'
+import { peopleById, withTripCompanion, withTripCompanions } from '../lib/people'
 import { countryFlag, countryName } from '../lib/places'
 import type { FinanceSnapshot, Trip } from '../lib/schema'
 import { formatListDate } from '../lib/spending'
@@ -625,7 +625,7 @@ function TripCalendar({ data, trip }: { data: FinanceSnapshot; trip: Trip }) {
               icon={Plus}
               onClick={() =>
                 void updateSettings((settings) =>
-                  withTripCompanions(settings, trip, [...chosen, person.id]),
+                  withTripCompanion(settings, trip, person.id),
                 ).catch((error) =>
                   toast.error('Could not save who went', { description: errorMessage(error) }),
                 )

@@ -8,6 +8,7 @@ import {
   personColor,
   timeAgo,
   withIdentity,
+  withTripCompanion,
   withTripCompanions,
   withoutPerson,
 } from './people'
@@ -93,6 +94,17 @@ it('counts tagged transactions in each of the last twelve months', () => {
 it('takes initials from the first and last names', () => {
   expect(initials('example person a')).toBe('EA')
   expect(initials('Kaya')).toBe('K')
+})
+
+it('two quick "went" clicks keep both people', () => {
+  const trip = { transactionIds: ['t1', 't2'] }
+  // Each save reads the settings the one before it committed, as saveSettingsInTurn runs them.
+  const first = withTripCompanion(settingsOf({ people: [] }), trip, 'person:a')
+  const second = withTripCompanion(first, trip, 'person:b')
+  expect(second.tripCompanions).toEqual([
+    { transactionIds: ['t1', 't2'], people: ['person:a', 'person:b'] },
+  ])
+  expect(withTripCompanion(second, trip, 'person:a').tripCompanions).toEqual(second.tripCompanions)
 })
 
 it('replaces a trip’s companions wherever it shares a transaction, and removes people whole', () => {
