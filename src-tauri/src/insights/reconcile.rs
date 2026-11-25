@@ -485,17 +485,25 @@ impl Shares {
             now,
             trades: changes,
         };
-        (shares.at(start) >= -1e-6).then_some(shares)
+        // A sale of shares not held that day leaves what was held unknown, on any day.
+        let below_zero = std::iter::once(start)
+            .chain(shares.trades.iter().map(|(day, _)| *day))
+            .any(|day| shares.held(day) < -1e-6);
+        (!below_zero).then_some(shares)
     }
 
-    pub fn at(&self, day: NaiveDate) -> f64 {
+    fn held(&self, day: NaiveDate) -> f64 {
         let later: f64 = self
             .trades
             .iter()
             .filter(|(date, _)| *date > day)
             .map(|(_, units)| units)
             .sum();
-        (self.now - later).max(0.0)
+        self.now - later
+    }
+
+    pub fn at(&self, day: NaiveDate) -> f64 {
+        self.held(day).max(0.0)
     }
 
     fn traded(&self) -> bool {

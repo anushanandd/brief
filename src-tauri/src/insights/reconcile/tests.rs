@@ -354,3 +354,20 @@ fn a_holding_whose_trades_dont_explain_its_shares_is_unpriced_not_guessed() {
     assert_eq!(report.contributions.len(), 1);
     assert_eq!(report.contributions[0].key, CASH);
 }
+
+#[test]
+fn a_sale_of_shares_not_held_then_leaves_the_history_unknown() {
+    // Nothing held now; five sold on the 2nd that no trade bought until the 3rd.
+    let trades = vec![
+        trade("SELL", "2026-09-02", "AAA", 5.0, 500.0, None),
+        trade("BUY", "2026-09-03", "AAA", 5.0, -500.0, None),
+    ];
+    assert!(Shares::rebuild("AAA", 0.0, &trades, day("2026-09-01")).is_none());
+    // Bought first, then sold, it explains holding none at either end.
+    let trades = vec![
+        trade("BUY", "2026-09-02", "AAA", 5.0, -500.0, None),
+        trade("SELL", "2026-09-03", "AAA", 5.0, 500.0, None),
+    ];
+    let shares = Shares::rebuild("AAA", 0.0, &trades, day("2026-09-01")).unwrap();
+    assert_eq!(shares.at(day("2026-09-02")), 5.0);
+}
