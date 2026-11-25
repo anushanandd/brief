@@ -21,7 +21,8 @@ pub fn compare_returns(you: f64, benchmark: f64) -> &'static str {
 
 /// A figure to two decimal places (dollars to whole cents), rounded as `minor_units` rounds.
 pub fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
+    // Adding zero turns the -0.0 a tiny negative residue rounds to into 0.0.
+    (value * 100.0).round() / 100.0 + 0.0
 }
 
 /// Decimal dollars to whole cents, halves away from zero like `minor_units`.
@@ -77,6 +78,15 @@ mod tests {
         assert_eq!(minor_units(0.125), 13);
         assert_eq!(minor_units(-1.5), -150);
         assert_eq!(from_minor(-150), -1.5);
+    }
+
+    #[test]
+    fn rounding_a_tiny_negative_residue_never_gives_negative_zero() {
+        assert!(round2(-0.004).is_sign_positive());
+        assert_eq!(round2(-0.006), -0.01);
+        let residue = rust_decimal::Decimal::new(-4, 3);
+        assert!(!cents(residue).is_sign_negative());
+        assert_eq!(cents(residue).to_string(), "0.00");
     }
 
     #[test]
