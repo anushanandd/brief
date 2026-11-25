@@ -116,13 +116,20 @@ fn chain_disclosures(ordered: &[&Event], links: &mut Links) {
         let codes = filing_codes(event);
         if event.kind.ends_with("/A") {
             let base = event.kind.trim_end_matches("/A");
-            if let Some(original) = ordered.iter().rev().find(|other| {
-                other.family == Family::Disclosure
-                    && other.symbol == event.symbol
-                    && other.kind == base
-                    && other.session <= event.session
-                    && (event.session - other.session).num_days() <= 90
-            }) {
+            let originals = || {
+                ordered.iter().rev().filter(|other| {
+                    other.family == Family::Disclosure
+                        && other.symbol == event.symbol
+                        && other.kind == base
+                        && other.session <= event.session
+                        && (event.session - other.session).num_days() <= 90
+                })
+            };
+            // The newest original sharing an item with the amendment, else the newest.
+            let original = originals()
+                .find(|other| filing_codes(other).iter().any(|code| codes.contains(code)))
+                .or_else(|| originals().next());
+            if let Some(original) = original {
                 links.revised.insert(original.id.clone());
                 links
                     .superseded_by

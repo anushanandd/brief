@@ -303,6 +303,29 @@ fn precedence_chains_and_clusters_link_a_fact_reported_twice() {
 }
 
 #[test]
+fn an_amendment_revises_the_filing_sharing_its_item() {
+    let mut world = world();
+    world.evidence[0].filings.push(filing(
+        "8-K",
+        &["5.02"],
+        "2026-10-08T15:00:00+00:00",
+        "0000004",
+    ));
+    let mut events = Vec::new();
+    for date in ["2026-10-05", "2026-10-08", "2026-10-13"] {
+        events.extend(session_events(day(date), None, &world.sources()));
+    }
+    assert!(events.iter().any(|event| event.id == "filing:0000004"));
+    let links = link(&events);
+    assert!(links.revised.contains("filing:0000001"));
+    assert!(!links.revised.contains("filing:0000004"));
+    assert_eq!(
+        links.superseded_by.get("filing:0000002"),
+        Some(&"filing:0000001".to_string())
+    );
+}
+
+#[test]
 fn events_rank_by_visible_components_never_a_score() {
     let world = world();
     let events = session_events(day("2026-10-05"), Some(&record(3.0)), &world.sources());
