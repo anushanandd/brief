@@ -49,30 +49,31 @@ impl Storage {
         self.record(super::change::Change::Documents(documents))
     }
 
-    /// Saves new documents and their sealed originals. A document already saved is left as it
-    /// is.
+    /// Saves new documents and their sealed originals, the originals in one transaction. A
+    /// document already saved is left as it is.
     pub fn add_documents(
         &mut self,
         added: Vec<(Document, Vec<u8>)>,
         key: &DocumentKey,
-    ) -> Result<Value, String> {
+    ) -> Result<(), String> {
         self.ensure_writable()?;
-        let files = self.document_files()?;
         let mut next = self.data.documents.clone();
+        let mut originals = Vec::new();
         for (document, sealed) in added {
             if next.iter().any(|known| known.id == document.id) {
                 continue;
             }
-            files.put(&document.id, &key.fingerprint(), &sealed)?;
+            originals.push((document.id.clone(), sealed));
             next.push(document);
         }
+        self.document_files()?
+            .put_all(&key.fingerprint(), &originals)?;
         next.sort_by(|left, right| {
             left.imported_at
                 .cmp(&right.imported_at)
                 .then(left.id.cmp(&right.id))
         });
-        self.commit_documents(next)?;
-        self.snapshot()
+        self.commit_documents(next)
     }
 
     pub fn update_document(&mut self, id: &str, change: DocumentChange) -> Result<Value, String> {

@@ -44,6 +44,25 @@ impl DocumentFiles {
             .map_err(error)
     }
 
+    /// Saves `files`, each `(id, sealed)` and sealed by the key `key_fingerprint` names, in one
+    /// transaction: all or none.
+    pub fn put_all(
+        &self,
+        key_fingerprint: &str,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<(), String> {
+        let transaction = self.connection.unchecked_transaction().map_err(error)?;
+        for (id, sealed) in files {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO document_files(id, key_fingerprint, sealed) VALUES (?1, ?2, ?3)",
+                    params![id, key_fingerprint, sealed],
+                )
+                .map_err(error)?;
+        }
+        transaction.commit().map_err(error)
+    }
+
     /// The sealed bytes and the fingerprint of the key that sealed them.
     pub fn get(&self, id: &str) -> Result<Option<(Vec<u8>, String)>, String> {
         self.connection
