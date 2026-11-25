@@ -317,6 +317,48 @@ async fn closes_for_many_symbols_take_a_few_requests() {
     assert!(histories["TEST11"].is_empty());
 }
 
+#[tokio::test]
+async fn one_bad_symbol_costs_only_its_own_closes() {
+    // As Alpaca documents: one invalid symbol rejects the whole request with a 400.
+    let (base, asked) = crate::providers::tests::serve_queries(|_, query, _| {
+        let symbols = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("symbols="))
+            .unwrap_or_default()
+            .replace("%2C", ",");
+        if symbols.split(',').any(|symbol| symbol == "BAD") {
+            return (400, json!({ "message": "invalid symbol: BAD" }));
+        }
+        let bars: serde_json::Map<String, Value> = symbols
+            .split(',')
+            .map(|symbol| {
+                (
+                    symbol.to_owned(),
+                    json!([{ "t": "2026-09-01T04:00:00Z", "c": 100.0 }]),
+                )
+            })
+            .collect();
+        (200, json!({ "bars": bars, "next_page_token": null }))
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.alpaca_base = base;
+    let mut symbols: Vec<String> = (0..4).map(|index| format!("TEST{index:02}")).collect();
+    symbols.push("BAD".into());
+    let credentials = AlpacaCredentials {
+        key_id: "test".into(),
+        secret_key: "test".into(),
+    };
+    let histories = providers
+        .sync_security_history_from_alpaca(&credentials, &symbols, "split")
+        .await
+        .unwrap();
+    // The rejected group is asked again one symbol at a time.
+    assert_eq!(asked.lock().unwrap().len(), 1 + symbols.len());
+    assert_eq!(histories.len(), 4);
+    assert!(!histories.contains_key("BAD"));
+    assert_eq!(histories["TEST03"].len(), 1);
+}
+
 #[test]
 fn history_covers_every_symbol_a_brokerage_held_or_traded() {
     let plaid = PlaidData {

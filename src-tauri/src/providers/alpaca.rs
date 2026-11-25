@@ -433,48 +433,70 @@ impl Providers {
             .to_string();
         let mut histories = BTreeMap::new();
         let mut failure = None;
+        let group = |symbols| self.history_group(credentials, symbols, &since, adjustment);
         for chunk in symbols.chunks(HISTORY_SYMBOLS_PER_REQUEST) {
-            let joined = chunk.join(",");
-            let parameters = [
-                ("symbols", joined.as_str()),
-                ("timeframe", "1Day"),
-                ("start", since.as_str()),
-                ("limit", "10000"),
-                ("feed", "iex"),
-                ("adjustment", adjustment),
-            ];
-            let mut read: BTreeMap<String, Vec<Value>> = chunk
-                .iter()
-                .map(|symbol| (symbol.clone(), Vec::new()))
-                .collect();
-            let pages = self
-                .alpaca_pages(
-                    credentials,
-                    "/v2/stocks/bars",
-                    &parameters,
-                    HISTORY_PAGES,
-                    |payload| {
-                        for (symbol, bars) in payload["bars"].as_object().into_iter().flatten() {
-                            if let Some(history) = read.get_mut(symbol) {
-                                history.extend(parse_alpaca_history(bars));
-                            }
+            match group(chunk).await {
+                Ok(read) => histories.extend(read),
+                // One invalid symbol rejects the whole request, so the group is asked again a
+                // symbol at a time; only a rejected group pays for that.
+                Err((_, status)) if chunk.len() > 1 && rejected_for_its_contents(status) => {
+                    for symbol in chunk {
+                        match group(std::slice::from_ref(symbol)).await {
+                            Ok(read) => histories.extend(read),
+                            Err((error, _)) => failure = failure.or(Some(error)),
                         }
-                        Ok(())
-                    },
-                )
-                .await;
-            match pages {
-                Ok(true) => histories.extend(read),
-                Ok(false) => {
-                    failure =
-                        failure.or(Some("Alpaca's daily closes ran past the page limit".into()))
+                    }
                 }
-                Err(error) => failure = failure.or(Some(error)),
+                Err((error, _)) => failure = failure.or(Some(error)),
             }
         }
         match failure {
             Some(error) if histories.is_empty() => Err(error),
             _ => Ok(histories),
+        }
+    }
+
+    /// Two years of daily closes for one request's symbols, or why there aren't.
+    async fn history_group(
+        &self,
+        credentials: &AlpacaCredentials,
+        symbols: &[String],
+        since: &str,
+        adjustment: &str,
+    ) -> Result<BTreeMap<String, Vec<Value>>, Failure> {
+        let joined = symbols.join(",");
+        let parameters = [
+            ("symbols", joined.as_str()),
+            ("timeframe", "1Day"),
+            ("start", since),
+            ("limit", "10000"),
+            ("feed", "iex"),
+            ("adjustment", adjustment),
+        ];
+        let mut read: BTreeMap<String, Vec<Value>> = symbols
+            .iter()
+            .map(|symbol| (symbol.clone(), Vec::new()))
+            .collect();
+        let complete = self
+            .alpaca_paged(
+                credentials,
+                "/v2/stocks/bars",
+                &parameters,
+                HISTORY_PAGES,
+                |payload| {
+                    for (symbol, bars) in payload["bars"].as_object().into_iter().flatten() {
+                        if let Some(history) = read.get_mut(symbol) {
+                            history.extend(parse_alpaca_history(bars));
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
+        if complete {
+            Ok(read)
+        } else {
+            Err(("Alpaca's daily closes ran past the page limit".into(), None))
         }
     }
 
@@ -543,8 +565,22 @@ impl Providers {
         path: &str,
         parameters: &[(&str, &str)],
         max_pages: usize,
-        mut page: impl FnMut(&Value) -> Result<(), String>,
+        page: impl FnMut(&Value) -> Result<(), String>,
     ) -> Result<bool, String> {
+        self.alpaca_paged(credentials, path, parameters, max_pages, page)
+            .await
+            .map_err(|(error, _)| error)
+    }
+
+    /// `alpaca_pages`, keeping the status Alpaca rejected a page with.
+    async fn alpaca_paged(
+        &self,
+        credentials: &AlpacaCredentials,
+        path: &str,
+        parameters: &[(&str, &str)],
+        max_pages: usize,
+        mut page: impl FnMut(&Value) -> Result<(), String>,
+    ) -> Result<bool, Failure> {
         let mut token: Option<String> = None;
         let mut seen = BTreeSet::new();
         for _ in 0..max_pages {
@@ -552,8 +588,8 @@ impl Providers {
             if let Some(token) = token.as_deref() {
                 query.push(("page_token", token));
             }
-            let payload = self.alpaca_request(credentials, path, &query).await?;
-            page(&payload)?;
+            let payload = self.alpaca_get(credentials, path, &query).await?;
+            page(&payload).map_err(|error| (error, None))?;
             match payload
                 .get("next_page_token")
                 .and_then(Value::as_str)
@@ -573,6 +609,18 @@ impl Providers {
         path: &str,
         parameters: &[(&str, &str)],
     ) -> Result<Value, String> {
+        self.alpaca_get(credentials, path, parameters)
+            .await
+            .map_err(|(error, _)| error)
+    }
+
+    /// `alpaca_request`, keeping the status Alpaca rejected it with.
+    async fn alpaca_get(
+        &self,
+        credentials: &AlpacaCredentials,
+        path: &str,
+        parameters: &[(&str, &str)],
+    ) -> Result<Value, Failure> {
         let request = self
             .http
             .get(format!("{}{path}", self.alpaca_base))
@@ -585,10 +633,24 @@ impl Providers {
                 .await
                 .map_err(|(_, attempts)| {
                     http::observe(&http::ProviderError::network("Alpaca", path, attempts));
-                    "Could not reach Alpaca".to_string()
+                    ("Could not reach Alpaca".to_string(), None)
                 })?;
-        provider_response("Alpaca", path, response).await
+        http::ProviderError::from_response("Alpaca", path, response, 1)
+            .await
+            .map_err(|error| {
+                http::observe(&error);
+                (error.to_string(), error.status())
+            })
     }
+}
+
+/// A failed Alpaca request: what to say, and the status Alpaca answered with, if it answered.
+type Failure = (String, Option<u16>);
+
+/// Whether Alpaca turned a request down for something in it, such as an invalid symbol, rather
+/// than for the keys, the plan, the rate, or itself.
+fn rejected_for_its_contents(status: Option<u16>) -> bool {
+    status.is_some_and(|status| (400..500).contains(&status) && !matches!(status, 401 | 403 | 429))
 }
 
 pub fn normalize_stock_symbols(symbols: Vec<String>) -> Vec<String> {

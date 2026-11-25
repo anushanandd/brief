@@ -192,6 +192,11 @@ impl ProviderError {
         }
     }
 
+    /// The status the provider answered with, when it answered.
+    pub fn status(&self) -> Option<u16> {
+        self.http_status
+    }
+
     pub async fn from_response(
         provider: &str,
         endpoint: &str,

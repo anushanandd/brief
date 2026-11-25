@@ -859,6 +859,14 @@ mod tests {
     pub(super) fn serve_locally(
         answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
     ) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        serve_queries(move |path, _, body| answer(path, body))
+    }
+
+    /// `serve_locally`, with the request's query (still percent-encoded) handed to `answer`
+    /// between its path and body.
+    pub(super) fn serve_queries(
+        answer: impl Fn(&str, &str, &Value) -> (u16, Value) + Send + Sync + 'static,
+    ) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -874,7 +882,8 @@ mod tests {
                     let mut line = String::new();
                     reader.read_line(&mut line).unwrap();
                     let target = line.split_whitespace().nth(1).unwrap_or_default();
-                    let path = target.split('?').next().unwrap_or_default().to_owned();
+                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                    let (path, query) = (path.to_owned(), query.to_owned());
                     let mut length = 0;
                     loop {
                         let mut header = String::new();
@@ -892,7 +901,7 @@ mod tests {
                     reader.read_exact(&mut body).unwrap();
                     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
                     seen.lock().unwrap().push(path.clone());
-                    let (status, reply) = answer(&path, &body);
+                    let (status, reply) = answer(&path, &query, &body);
                     let reply = reply.to_string();
                     let _ = write!(
                     stream,
