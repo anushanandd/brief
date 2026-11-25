@@ -43,7 +43,7 @@ const COLLECTIONS: [&str; 11] = [
     "brokeragePerformance",
     "possibleDuplicateAccounts",
 ];
-pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 27;
+pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 28;
 const DATABASE_APPLICATION_ID: u32 = 0x4252_4946; // BRIF
 
 pub struct Database {
@@ -225,13 +225,14 @@ fn write_documents(
     transaction
         .execute("DELETE FROM documents", [])
         .map_err(db_error)?;
-    for document in documents {
+    for (ordinal, document) in documents.iter().enumerate() {
         transaction
-            .prepare_cached("INSERT INTO documents(id, value_json) VALUES (?1, ?2)")
+            .prepare_cached("INSERT INTO documents(id, value_json, ordinal) VALUES (?1, ?2, ?3)")
             .map_err(db_error)?
             .execute(params![
                 document.id,
-                serde_json::to_string(document).map_err(json_error)?
+                serde_json::to_string(document).map_err(json_error)?,
+                ordinal
             ])
             .map_err(db_error)?;
     }
@@ -848,10 +849,8 @@ impl Database {
     fn load_documents(&self) -> Result<Vec<crate::documents::Document>, String> {
         let mut statement = self
             .connection
-            // The order `add_documents` keeps them in, which the state hash covers.
-            .prepare(
-                "SELECT value_json FROM documents ORDER BY json_extract(value_json, '$.importedAt'), id",
-            )
+            // The order the state held them in, which the state hash covers.
+            .prepare("SELECT value_json FROM documents ORDER BY ordinal, id")
             .map_err(db_error)?;
         let rows = statement
             .query_map([], |row| row.get::<_, String>(0))

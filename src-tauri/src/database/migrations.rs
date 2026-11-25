@@ -17,7 +17,8 @@ use super::*;
 
 const DOCUMENTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY CHECK (length(id) = 64),
-    value_json TEXT NOT NULL CHECK (json_valid(value_json))
+    value_json TEXT NOT NULL CHECK (json_valid(value_json)),
+    ordinal INTEGER NOT NULL DEFAULT 0 CHECK (ordinal >= 0)
 ) STRICT;";
 const THESES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS theses (
     ticker TEXT PRIMARY KEY CHECK (length(ticker) BETWEEN 1 AND 12),
@@ -351,6 +352,22 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
     connection
         .execute_batch("DROP TABLE IF EXISTS workspace;")
         .map_err(db_error)?;
+    // Version 28 keeps each document's place in the state, which no field of it gives: a log
+    // begun by an older build holds them in id order, a newer one in import order. Rows saved
+    // before it load in id order.
+    if version < 28 {
+        let has_ordinal = connection
+            .prepare("SELECT 1 FROM pragma_table_info('documents') WHERE name = 'ordinal'")
+            .and_then(|mut statement| statement.exists([]))
+            .map_err(db_error)?;
+        if !has_ordinal {
+            connection
+                .execute_batch(
+                    "ALTER TABLE documents ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0 CHECK (ordinal >= 0);",
+                )
+                .map_err(db_error)?;
+        }
+    }
     Ok(())
 }
 

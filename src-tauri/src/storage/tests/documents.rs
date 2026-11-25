@@ -131,6 +131,25 @@ fn two_documents_imported_on_different_days_reopen_without_replay() {
 }
 
 #[test]
+fn documents_a_checkpoint_holds_out_of_import_order_reopen_without_replay() {
+    let root = directory();
+    let mut storage = Storage::new(root.clone()).unwrap();
+    let (mut earlier, later) = (document(b"synthetic one"), document(b"synthetic two"));
+    earlier.imported_at = "2026-10-14T12:00:00Z".into();
+    // A log begun by an older build holds documents in its order, here newest first.
+    storage.data.documents = vec![later, earlier];
+    storage
+        .database
+        .checkpoint(&storage.data, change::Reason::Start)
+        .unwrap();
+    let path = storage.database_path().to_owned();
+    drop(storage);
+    let (_, tables) = change::authoritative(&Database::open(&path).unwrap()).unwrap();
+    assert_eq!(tables, change::Tables::Current);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reading_a_statement_in_history_again_replaces_only_its_descriptions() {
     let directory = directory();
     let mut storage = super::statements::storage_with_plaid_cash(&directory);
