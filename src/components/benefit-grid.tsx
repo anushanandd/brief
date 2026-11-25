@@ -286,7 +286,7 @@ const reviewQuestion = (item: BenefitReview, benefitName: string) => {
  * A possible match and the decision it needs, in the inspector's flag style. Each decision saves
  * a transaction annotation and can be undone from its confirmation.
  */
-function ReviewFlag({
+export function ReviewFlag({
   item,
   data,
   transactions,
@@ -297,7 +297,7 @@ function ReviewFlag({
   transactions: Map<string, Transaction>
   onOpen: (id: string) => void
 }) {
-  const { annotate } = useFinanceEdits()
+  const { annotate, restore } = useFinanceEdits()
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
   const options = data.insights?.benefitOptions ?? []
@@ -314,21 +314,17 @@ function ReviewFlag({
     setPending(true)
     setFailed(false)
     annotate({ [target]: change })
-      .then(() =>
+      .then((previous) =>
         toast.success(done, {
           action: {
             label: 'Undo',
-            onClick: () =>
-              void annotate({ [target]: { clearBenefit: true } }).catch(() =>
-                toast.error('Couldn’t undo that'),
-              ),
+            onClick: () => void restore(previous).catch(() => toast.error('Couldn’t undo that')),
           },
         }),
       )
-      .catch(() => {
-        setPending(false)
-        setFailed(true)
-      })
+      .catch(() => setFailed(true))
+      // The item can stay in review after a save, so its buttons come back either way.
+      .finally(() => setPending(false))
   }
   const evidence = (value: Transaction, lead = '') => (
     <button type="button" className="benefit-flag-transaction" onClick={() => onOpen(value.id)}>

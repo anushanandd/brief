@@ -5,6 +5,7 @@ import {
   restoreTransactionAnnotations,
   saveTransactionAnnotations,
   type TransactionAnnotationChanges,
+  type TransactionAnnotations,
 } from '../lib/annotations'
 import { completeSettings, saveFinanceSettings, type Settings } from '../lib/finance-settings'
 import type { FinanceSettings, FinanceSnapshot } from '../lib/schema'
@@ -61,8 +62,8 @@ export function saveSettingsInTurn(
 }
 
 /**
- * Durable edits go through narrow native commands. Each returns the annotation-aware snapshot,
- * which replaces the cached view so every mounted page updates. Transaction edits are
+ * Durable edits go through narrow native commands. Each one's annotation-aware snapshot
+ * replaces the cached view so every mounted page updates. Transaction edits are
  * remembered for undo until the session ends.
  */
 export function useFinanceEdits() {
@@ -78,27 +79,33 @@ export function useFinanceEdits() {
     (change: (current: Settings) => FinanceSettings) => saveSettingsInTurn(client, change),
     [client],
   )
+  /** Saves transaction edits and returns the annotations they replaced, which `restore` puts back. */
   const annotate = useCallback(
     async (changes: TransactionAnnotationChanges) => {
       const saved = await saveTransactionAnnotations(changes)
       rememberEdit({ label: describeEdit(changes), previous: saved.previous })
-      return commit(saved.snapshot)
+      commit(saved.snapshot)
+      return saved.previous
     },
+    [commit],
+  )
+  const restore = useCallback(
+    async (previous: TransactionAnnotations) =>
+      commit((await restoreTransactionAnnotations(previous)).snapshot),
     [commit],
   )
   const undo = useCallback(async () => {
     const last = takeLastEdit()
     if (!last) return undefined
     try {
-      const restored = await restoreTransactionAnnotations(last.previous)
-      return { label: last.label, snapshot: commit(restored.snapshot) }
+      return { label: last.label, snapshot: await restore(last.previous) }
     } catch (error) {
       // The edit stays undoable; the failure is reported by the caller.
       rememberEdit(last)
       throw error
     }
-  }, [commit])
-  return { updateSettings, annotate, undo }
+  }, [restore])
+  return { updateSettings, annotate, restore, undo }
 }
 
 /** Undo and what ⌘Z would undo, or nothing; only this re-renders when the undo stack changes. */
