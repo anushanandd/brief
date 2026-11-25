@@ -392,8 +392,9 @@ function FilterRow({
 }
 
 const bound = (value: string) => {
-  const amount = Number(value.replace(/[$,\s]/g, ''))
-  return value.trim() && Number.isFinite(amount) && amount >= 0 ? amount : undefined
+  const digits = value.replace(/[$,\s]/g, '')
+  const amount = Number(digits)
+  return digits && Number.isFinite(amount) && amount >= 0 ? amount : undefined
 }
 
 /** Typed bounds apply as they're typed; a blank or invalid side is unbounded. */
