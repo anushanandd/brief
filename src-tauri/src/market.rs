@@ -252,8 +252,9 @@ fn live_quotes(
     live
 }
 
-/// `market` with its quotes as the portfolio may use them (`live_quotes`).
-fn live_market(
+/// `market` with its quotes as the portfolio may use them (`live_quotes`); the summary reads its
+/// quotes through this too.
+pub(crate) fn live_market(
     market: &providers::MarketSnapshots,
     snapshot: &Snapshot,
     actions: &[providers::CorporateAction],

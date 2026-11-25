@@ -392,6 +392,8 @@ async fn prepare_summary(
         &sectors,
         &ledger.held,
         ticker.as_deref(),
+        snapshot,
+        &kept.corporate_actions,
     )
     .await;
     trace.stage(
@@ -523,6 +525,8 @@ async fn quotes(
     sectors: &Sectors,
     held: &[HeldSecurity],
     ticker: Option<&str>,
+    snapshot: &Snapshot,
+    actions: &[CorporateAction],
 ) -> Quotes {
     let held: Vec<HeldSecurity> = held
         .iter()
@@ -544,9 +548,19 @@ async fn quotes(
     let snapshots = providers
         .market_snapshots(normalize_stock_symbols(quoted))
         .await
-        .map(|snapshots| snapshots.snapshots)
+        .map(|market| usable_quotes(&market, snapshot, actions))
         .unwrap_or_default();
     Quotes { snapshots, held }
+}
+
+/// The quotes the summary may read, by the portfolio's own rule for a split the saved shares
+/// don't show yet (`market::live_market`).
+fn usable_quotes(
+    market: &MarketSnapshots,
+    snapshot: &Snapshot,
+    actions: &[CorporateAction],
+) -> BTreeMap<String, MarketSnapshot> {
+    crate::market::live_market(market, snapshot, actions).snapshots
 }
 
 /// Daily closes for every symbol measured, from a year before the period's first session

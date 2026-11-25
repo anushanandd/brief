@@ -104,6 +104,60 @@ fn typed(snapshot: &Value) -> Snapshot {
 }
 
 #[test]
+fn the_summary_never_reads_a_split_as_a_loss() {
+    // Ten shares became a hundred on October 7; the quote is already split.
+    let split = [CorporateAction::Split {
+        symbol: "TEST".into(),
+        ex_date: day("2026-10-07"),
+        old_rate: 1.0,
+        new_rate: 10.0,
+    }];
+    let market = MarketSnapshots {
+        snapshots: BTreeMap::from([(
+            "TEST".to_string(),
+            MarketSnapshot {
+                symbol: "TEST".into(),
+                price: 101.0,
+                previous_close: 1_000.0,
+                previous_close_as_of: Some("2026-10-06T20:00:00Z".into()),
+                daily_change_pct: -89.9,
+                weekly_change_pct: None,
+                weekly_reference_price: None,
+                weekly_reference_date: None,
+                as_of: "2026-10-07T18:00:00Z".into(),
+            },
+        )]),
+        session: "Regular market".into(),
+        feed: "iex".into(),
+        delay_minutes: 0,
+        as_of: Some("2026-10-07T18:00:00Z".into()),
+        next_transition_at: None,
+        poll_interval_ms: None,
+        history_feed: "iex".into(),
+        history_delay_minutes: 0,
+    };
+    let holding = |shares: f64, price: f64| {
+        typed(&json!({
+            "updatedAt": "2026-10-07T00:00:00Z", "netWorth": 0.0, "accounts": [],
+            "netWorthHistory": [], "spending": { "monthTotal": 0, "categories": [] },
+            "brokeragePerformance": [], "transactions": [], "trades": [],
+            "holdings": [{
+                "ticker": "TEST", "name": "Test", "accountId": "brokerage", "shares": shares,
+                "price": price, "value": shares * price, "costBasis": null,
+                "dailyChangePct": null, "totalChangePct": null, "color": "#000000",
+            }],
+        }))
+    };
+    // Saved before the broker reports the new shares: no move rather than a 90% fall.
+    let stale = usable_quotes(&market, &holding(10.0, 1_000.0), &split);
+    assert!(holding_today("TEST", None, &stale).is_none());
+    // Once it does, the day is measured from the close restated in new shares.
+    let refreshed = usable_quotes(&market, &holding(100.0, 100.0), &split);
+    let today = holding_today("TEST", None, &refreshed).unwrap();
+    assert!((today.change_pct.unwrap() - 1.0).abs() < 1e-9);
+}
+
+#[test]
 fn shares_rebuild_from_the_accounts_whose_shares_are_counted() {
     let holding = |account: &str, shares: Option<f64>| {
         json!({
