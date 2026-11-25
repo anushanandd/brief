@@ -46,8 +46,8 @@ pub struct Totals {
 }
 
 /// Each day's and each month's spending and income, by the date each transaction carries.
-/// Credits are neither; income, interest, and dividends are income; what native policy counts
-/// as spending is spent, a payment to a person included. Every day and month from the first
+/// Credits are neither; income, interest, and dividends coming in are income; an outflow
+/// native policy counts as spending is spent, interest paid and a payment to a person included. Every day and month from the first
 /// transaction through `today` has an entry, zero when quiet; one before it has none, since
 /// what happened then is unknown.
 pub fn calendar_totals(snapshot: &Snapshot, today: NaiveDate) -> (Vec<Totals>, Vec<Totals>) {
@@ -71,7 +71,7 @@ pub fn calendar_totals(snapshot: &Snapshot, today: NaiveDate) -> (Vec<Totals>, V
         );
         if income && amount > 0 {
             days.entry(date).or_default().1 += amount;
-        } else if !income && classification.spending && amount < 0 {
+        } else if classification.spending && amount < 0 {
             days.entry(date).or_default().0 -= amount;
         }
     }
@@ -363,6 +363,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["2026-09"]
         );
+    }
+
+    #[test]
+    fn interest_you_pay_is_spent_on_the_calendar() {
+        let snapshot: Snapshot = serde_json::from_value({
+            let mut value: serde_json::Value =
+                serde_json::from_str(include_str!("../../../src/data/empty.json")).unwrap();
+            value["updatedAt"] = json!("2026-09-16T12:00:00Z");
+            let txn = |id: &str, amount: f64, kind: &str, spending: bool| {
+                json!({
+                    "id": id, "merchant": id, "category": "Fees", "date": "2026-09-02",
+                    "amount": amount, "account": "Card", "accountId": "card", "pending": false,
+                    "description": null,
+                    "classification": {
+                        "mark": "interest", "kind": kind, "spending": spending, "zelle": false,
+                    },
+                })
+            };
+            value["transactions"] = json!([
+                txn("charge", -30.0, "fee", true),
+                txn("earned", 2.0, "interest", false),
+            ]);
+            value
+        })
+        .unwrap();
+        let (days, months) = calendar_totals(&snapshot, day("2026-09-16"));
+        assert_eq!((days[0].spent, days[0].income), (30.0, 2.0));
+        assert_eq!((months[0].spent, months[0].income), (30.0, 2.0));
     }
 
     fn day(value: &str) -> NaiveDate {

@@ -3,7 +3,7 @@
 //!
 //! Over eleven weeks the person is paid twice a month, pays rent, shops and eats on a card,
 //! pays the card and saves from checking, takes a trip, subscribes to a service, and buys a
-//! fund every month; once each, they pay a friend, are charged a late fee, and get a refund. Card charges arrive pending and post days later, a restaurant's with a
+//! fund every month; once each, they pay a friend, are charged a late fee and interest, and get a refund. Card charges arrive pending and post days later, a restaurant's with a
 //! tip and a new id, and one hold is dropped without posting, as Plaid reports them. Every
 //! name and amount is invented and the same seed gives the same life, so tests can replay it
 //! exactly. The replay test (Gate A) runs it through the real refresh and edit paths.
@@ -88,7 +88,7 @@ impl Purchase {
             "payment_channel": if self.online { "online" } else { "in store" },
             "personal_finance_category": {
                 "primary": self.category.0,
-                "detailed": self.category.1,
+                "detailed": (!self.category.1.is_empty()).then_some(self.category.1),
                 "confidence_level": "HIGH"
             },
         });
@@ -311,6 +311,14 @@ impl Life {
                         "GENERAL_MERCHANDISE",
                         "GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE",
                     ),
+                )),
+                // Plaid sent no detailed code, so the name policy reads it: interest, a fee.
+                70 => add(base(
+                    id("interest"),
+                    "card",
+                    30.0,
+                    "Purchase Interest Charge",
+                    ("BANK_FEES", ""),
                 )),
                 _ => {}
             }
