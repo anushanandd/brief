@@ -180,15 +180,27 @@ describe('native explanation cancellation', () => {
       text: 'Checked.',
       outcome: 'answered',
       evidence: [
-        { name: 'cashFlow', arguments: {}, result: { spending: -812.4 } },
-        { name: 'document', arguments: null, result: 'summary text' },
+        {
+          name: 'cashFlow',
+          arguments: {},
+          result: { spending: -812.4 },
+          units: { spending: 'money' },
+        },
+        { name: 'document', arguments: null, result: 'summary text', units: {} },
       ],
       unverified: [],
     })
     await expect(
       generateFoundationExplanation('What did I spend?', undefined),
     ).resolves.toMatchObject({
-      evidence: [{ name: 'cashFlow', arguments: {}, result: { spending: -812.4 } }],
+      evidence: [
+        {
+          name: 'cashFlow',
+          arguments: {},
+          result: { spending: -812.4 },
+          units: { spending: 'money' },
+        },
+      ],
     })
   })
   it('never starts a job already cancelled while queued', async () => {

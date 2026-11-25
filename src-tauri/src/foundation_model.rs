@@ -523,11 +523,7 @@ fn planned(question: &str, context: String, tools: &mut ToolHost) -> (String, St
         if let Ok(result) = tools.query(name, arguments) {
             if let Some((result, text)) = fit_result(result, MAX_TOOL_RESULT) {
                 if let Ok(mut evidence) = tools.evidence.lock() {
-                    evidence.push(ToolCall {
-                        name: (*name).to_owned(),
-                        arguments: arguments.clone(),
-                        result,
-                    });
+                    evidence.push(ToolCall::new(name, arguments.clone(), result));
                 }
                 return (
                     String::new(),
@@ -547,25 +543,31 @@ fn planned(question: &str, context: String, tools: &mut ToolHost) -> (String, St
 }
 
 /// One ledger query the model ran and the figures it returned: the evidence for an answer.
+/// `units` says what each of the result's fields is; the model never reads it.
 #[derive(Clone, Debug, serde::Serialize, PartialEq, ts_rs::TS)]
 pub struct ToolCall {
     pub name: String,
     pub arguments: serde_json::Value,
     pub result: serde_json::Value,
+    pub units: std::collections::BTreeMap<String, crate::insights::assistant_tools::Unit>,
 }
 
-mod figures;
+impl ToolCall {
+    pub fn new(name: &str, arguments: serde_json::Value, result: serde_json::Value) -> Self {
+        Self {
+            name: name.to_owned(),
+            units: crate::insights::assistant_tools::units(&result),
+            arguments,
+            result,
+        }
+    }
+}
+
+pub(crate) mod figures;
 
 /// The figures `text` states that `source` doesn't print.
 pub fn figures_not_in(text: &str, source: &str) -> Vec<String> {
-    figures::unverified(
-        text,
-        &[ToolCall {
-            name: "document".into(),
-            arguments: serde_json::Value::Null,
-            result: serde_json::Value::String(source.into()),
-        }],
-    )
+    figures::unverified_in_text(text, source)
 }
 
 /// Whether the queries returned what the question needed. Not having the figures is an answer,
@@ -747,11 +749,7 @@ impl ToolHost {
         eprintln!("  tool {name} {arguments} -> {} chars", text.len());
         // Only figures the model actually received count as evidence.
         if let Ok(mut evidence) = self.evidence.lock() {
-            evidence.push(ToolCall {
-                name: name.to_owned(),
-                arguments,
-                result,
-            });
+            evidence.push(ToolCall::new(name, arguments, result));
         }
         text
     }
@@ -839,11 +837,11 @@ mod tool_tests {
 
     #[test]
     fn replies_carry_their_outcome_and_unverified_figures() {
-        let evidence = vec![ToolCall {
-            name: "cashFlow".into(),
-            arguments: serde_json::json!({}),
-            result: serde_json::json!({ "spending": -812.4 }),
-        }];
+        let evidence = vec![ToolCall::new(
+            "cashFlow",
+            serde_json::json!({}),
+            serde_json::json!({ "spending": -812.4 }),
+        )];
         let answer = Answer::checked(
             r#"{"outcome":"answered","text":" You spent $812.40, not $900. "}"#,
             evidence.clone(),

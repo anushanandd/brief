@@ -16,6 +16,14 @@ it('shows single figures and a short table exactly as native code returned them'
         transactions: index,
       })),
     },
+    units: {
+      start: 'date',
+      end: 'date',
+      totalSpending: 'money',
+      category: 'text',
+      spending: 'money',
+      transactions: 'count',
+    },
   })
   expect(view.title).toBe('Spending by category')
   expect(view.scope).toBe('2026-09-01 to 2026-09-30')
@@ -41,6 +49,7 @@ it('names the subject, masks only amounts, and handles results without a list', 
       netAmount: -480,
       months: [],
     },
+    units: { merchant: 'text', from: 'date', transactions: 'count', netAmount: 'money' },
   })
   expect(merchant.scope).toBe('corner cafe · 2025-10-01')
   expect(merchant.facts).toEqual([
@@ -54,16 +63,114 @@ it('names the subject, masks only amounts, and handles results without a list', 
     name: 'topHoldings',
     arguments: {},
     result: {
-      holdings: [{ ticker: 'VTI', value: null, totalChangePercent: 12.345, account: 'A' }],
+      holdings: [
+        {
+          accounts: ['A'],
+          name: 'Example Fund',
+          ticker: 'VTI',
+          totalChangePercent: 12.345,
+          value: null,
+        },
+      ],
+    },
+    units: {
+      accounts: 'text',
+      name: 'text',
+      ticker: 'text',
+      totalChangePercent: 'percent',
+      value: 'money',
     },
   })
   expect(holdings.table?.rows[0]).toEqual([
     { text: 'VTI', sensitive: false },
+    { text: 'Example Fund', sensitive: false },
     { text: '—', sensitive: false },
     { text: '12.35%', sensitive: false },
-    { text: 'A', sensitive: false },
   ])
-  expect(ledgerView({ name: 'somethingNew', arguments: {}, result: {} }).title).toBe(
+  expect(ledgerView({ name: 'somethingNew', arguments: {}, result: {}, units: {} }).title).toBe(
     'Something new',
   )
+})
+
+it('formats and masks each figure by the unit native code gave it', () => {
+  const trips = ledgerView({
+    name: 'trips',
+    arguments: {},
+    result: {
+      trips: [
+        {
+          destination: 'Austin, TX',
+          start: '2026-03-01',
+          end: '2026-03-04',
+          total: -900,
+          gettingThere: -400,
+          staying: -300,
+          onTheGround: -200,
+          perDay: -225,
+          transactions: 6,
+        },
+      ],
+    },
+    units: {
+      destination: 'text',
+      start: 'date',
+      end: 'date',
+      total: 'money',
+      gettingThere: 'money',
+      staying: 'money',
+      onTheGround: 'money',
+      perDay: 'money',
+      transactions: 'count',
+    },
+  })
+  expect(trips.table?.columns).toEqual(['Destination', 'Start', 'Total', 'Per day'])
+  expect(trips.table?.rows[0]?.[3]).toEqual({ text: '−$225.00', sensitive: true })
+
+  const cards = ledgerView({
+    name: 'creditCards',
+    arguments: {},
+    result: { balance: 1200, cards: [], cardsWithoutLimit: 2, limit: 6000, utilizationPercent: 20 },
+    units: {
+      balance: 'money',
+      limit: 'money',
+      cardsWithoutLimit: 'count',
+      utilizationPercent: 'percent',
+    },
+  })
+  expect(cards.facts).toEqual([
+    { label: 'Balance', text: '$1,200.00', sensitive: true },
+    { label: 'Cards without limit', text: '2', sensitive: false },
+    { label: 'Limit', text: '$6,000.00', sensitive: true },
+    { label: 'Utilization percent', text: '20.00%', sensitive: false },
+  ])
+
+  const search = ledgerView({
+    name: 'searchTransactions',
+    arguments: { text: 'cafe' },
+    result: {
+      matches: 1,
+      searchedFrom: '2025-08-30',
+      transactions: [
+        {
+          account: 'Everyday',
+          amount: -10,
+          category: 'Dining',
+          date: '2026-08-12',
+          merchant: 'Cafe',
+        },
+      ],
+    },
+    units: {
+      matches: 'count',
+      searchedFrom: 'date',
+      account: 'text',
+      amount: 'money',
+      category: 'text',
+      date: 'date',
+      merchant: 'text',
+    },
+  })
+  expect(search.scope).toBe('cafe · 2025-08-30')
+  expect(search.facts).toEqual([{ label: 'Matches', text: '1', sensitive: false }])
+  expect(search.table?.columns).toEqual(['Date', 'Merchant', 'Amount', 'Account'])
 })

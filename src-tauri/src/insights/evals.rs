@@ -109,7 +109,66 @@ fn every_eval_question_has_a_tool_answer_with_its_figures() {
             "{} names what its answer says",
             eval.id
         );
+        // What the answer must say passes the figure check against this query.
+        let call = crate::foundation_model::ToolCall::new(tool, eval.arguments.clone(), result);
+        for forms in &eval.says {
+            assert!(
+                crate::foundation_model::figures::unverified(
+                    &forms[0],
+                    std::slice::from_ref(&call)
+                )
+                .is_empty(),
+                "{}: {} is unverified",
+                eval.id,
+                forms[0]
+            );
+        }
     }
+}
+
+/// Every key a tool returns says what its figure is, so a new key fails here until it has a
+/// unit; booleans carry no figure.
+#[test]
+fn every_tool_figure_has_a_unit() {
+    use crate::insights::assistant_tools::{argument_unit, unit};
+    fn walk(key: &str, value: &Value, missing: &mut std::collections::BTreeSet<String>) {
+        match value {
+            Value::Object(fields) => fields
+                .iter()
+                .for_each(|(key, field)| walk(key, field, missing)),
+            Value::Array(rows) => rows.iter().for_each(|row| walk(key, row, missing)),
+            Value::Bool(_) => {}
+            _ if unit(key).is_none() => {
+                missing.insert(key.to_owned());
+            }
+            _ => {}
+        }
+    }
+    let view = view();
+    let ledger = Ledger::new(&view, career::today());
+    let mut missing = std::collections::BTreeSet::new();
+    let calls = crate::insights::assistant_tools::TOOLS
+        .iter()
+        .map(|(name, _)| (name.to_string(), serde_json::json!({})))
+        .chain(
+            evals()
+                .into_iter()
+                .filter_map(|eval| Some((eval.tool?, eval.arguments))),
+        );
+    for (name, arguments) in calls {
+        let result = ledger.call(&name, &arguments);
+        if result.get("error").is_none() {
+            walk("", &result, &mut missing);
+        }
+        for key in arguments
+            .as_object()
+            .into_iter()
+            .flat_map(|fields| fields.keys())
+        {
+            assert!(argument_unit(key).is_some(), "{name} argument {key}");
+        }
+    }
+    assert!(missing.is_empty(), "keys without a unit: {missing:?}");
 }
 
 /// Whether an answer contains one of the forms, ignoring case, dollar signs, and commas in

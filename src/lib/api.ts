@@ -711,9 +711,9 @@ export type FoundationAnswer = Omit<AssistantAnswer, 'evidence'> & { evidence: L
 export async function ledgerQuery(
   name: string,
   args: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
+): Promise<LedgerCall> {
   if (!isTauri()) throw new Error('Saved queries need the Brief desktop app')
-  return invoke<Record<string, unknown>>('ledger_query', { name, arguments: args })
+  return ledgerCallSchema.parse(await invoke('ledger_query', { name, arguments: args }))
 }
 
 let explanationQueue: Promise<unknown> = Promise.resolve()

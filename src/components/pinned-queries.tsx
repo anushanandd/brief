@@ -17,7 +17,9 @@ function PinnedCard({ pin, onRemove }: { pin: Pin; onRemove: () => void }) {
     queryFn: () => ledgerQuery(pin.name, pin.arguments),
     enabled: native,
   })
-  const view = ledgerView({ name: pin.name, arguments: pin.arguments, result: result.data ?? {} })
+  const view = ledgerView(
+    result.data ?? { name: pin.name, arguments: pin.arguments, result: {}, units: {} },
+  )
   return (
     <Card className="pinned-card">
       <SectionHeading
@@ -47,7 +49,7 @@ function PinnedCard({ pin, onRemove }: { pin: Pin; onRemove: () => void }) {
           {result.error instanceof Error ? result.error.message : 'This query is unavailable.'}
         </p>
       ) : (
-        <LedgerResult call={{ name: pin.name, arguments: pin.arguments, result: result.data }} />
+        <LedgerResult call={result.data} />
       )}
     </Card>
   )

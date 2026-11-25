@@ -5,7 +5,9 @@
 //! (`native/FoundationModelBridge.swift`), and in `assistant-evals.jsonl`, whose tests run every
 //! tool call against the synthetic career (`synthetic/career.rs`) and check the bridge defines
 //! it. `assistant_answers_the_eval_set` (ignored) asks the on-device model the set and appends
-//! its pass rate to the private `notes/assistant-eval-history.jsonl`.
+//! its pass rate to the private `notes/assistant-eval-history.jsonl`. Every key a tool returns
+//! has a `Unit` (`unit`), which the answer check and the interface read, and a test fails on a
+//! key without one.
 use std::collections::BTreeMap;
 
 use chrono::{Datelike, Duration, NaiveDate};
@@ -159,6 +161,104 @@ pub const TOOLS: [(&str, &[&str]); 13] = [
         &["dividend", "dividends", "dividend income"],
     ),
 ];
+
+/// What a figure in a tool's result is, so an answer's figures are checked like for like and
+/// the interface formats and masks each by what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename = "FigureUnit")]
+pub enum Unit {
+    Money,
+    Count,
+    Percent,
+    Number,
+    Date,
+    Year,
+    Text,
+}
+
+/// The unit of a result's field, by its key, which means the same in every tool.
+pub fn unit(key: &str) -> Option<Unit> {
+    Some(match key {
+        "amount"
+        | "annualIncome"
+        | "balance"
+        | "cash"
+        | "dividends"
+        | "estimatedAmount"
+        | "estimatedTaxHigh"
+        | "estimatedTaxLow"
+        | "gettingThere"
+        | "income"
+        | "interest"
+        | "interestCharged"
+        | "limit"
+        | "longTermGains"
+        | "loss"
+        | "monthlySpending"
+        | "monthlyTotal"
+        | "netAmount"
+        | "netCashFlow"
+        | "onTheGround"
+        | "perDay"
+        | "previousAmount"
+        | "projected"
+        | "qualifiedDividends"
+        | "shortTermGains"
+        | "spent"
+        | "spending"
+        | "spendingAfterReimbursements"
+        | "staying"
+        | "total"
+        | "totalSpending"
+        | "typical"
+        | "value"
+        | "washSaleDisallowed" => Unit::Money,
+        "cardsWithoutLimit" | "daysElapsed" | "daysInMonth" | "matches" | "omittedRows"
+        | "shown" | "transactions" => Unit::Count,
+        "totalChangePercent" | "utilizationPercent" => Unit::Percent,
+        "runwayMonths" => Unit::Number,
+        "avoidBuyingThrough" | "date" | "end" | "exDate" | "from" | "month" | "monthStart"
+        | "nextDate" | "payableDate" | "priceChangedOn" | "savedAt" | "searchedFrom" | "start"
+        | "statementCloses" | "throughDate" => Unit::Date,
+        "year" => Unit::Year,
+        "account" | "accounts" | "card" | "category" | "currency" | "destination" | "frequency"
+        | "ignoredCategory" | "institution" | "merchant" | "name" | "state" | "ticker"
+        | "title" | "type" | "uncountedTickers" => Unit::Text,
+        _ => return None,
+    })
+}
+
+/// The unit of a tool's argument, where `limit` is a number of rows.
+pub fn argument_unit(key: &str) -> Option<Unit> {
+    Some(match key {
+        "start" | "end" => Unit::Date,
+        "limit" | "days" => Unit::Count,
+        "text" | "category" | "merchant" => Unit::Text,
+        _ => return None,
+    })
+}
+
+/// The unit of every keyed field in a result.
+pub fn units(result: &Value) -> BTreeMap<String, Unit> {
+    fn walk(value: &Value, units: &mut BTreeMap<String, Unit>) {
+        match value {
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    if let Some(unit) = unit(key) {
+                        units.insert(key.clone(), unit);
+                    }
+                    walk(field, units);
+                }
+            }
+            Value::Array(rows) => rows.iter().for_each(|row| walk(row, units)),
+            _ => {}
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(result, &mut found);
+    found
+}
 
 fn to_json(value: &impl serde::Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
