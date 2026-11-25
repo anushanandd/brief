@@ -76,10 +76,6 @@ beforeAll(() => {
   HTMLDialogElement.prototype.close = close
 })
 
-// Every test here mounts the whole app; in a full parallel run that outlasts the default five
-// seconds.
-vi.setConfig({ testTimeout: 30_000 })
-
 // A test that fails before its own unmount would leave its app alive, drawing into the next
 // test's page; what is still mounted is taken down here.
 const mounted = new Set<() => Promise<void>>()

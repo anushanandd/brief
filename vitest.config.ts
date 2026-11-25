@@ -9,5 +9,7 @@ export default defineConfig({
     exclude: [...configDefaults.exclude, '.claude/**'],
     // Node's own experimental localStorage only warns; tests use jsdom's or a stub.
     execArgv: ['--no-experimental-webstorage'],
+    // Full-app tests take a few seconds alone and several times that on a loaded machine.
+    testTimeout: 30_000,
   },
 })
