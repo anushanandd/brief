@@ -525,7 +525,7 @@ pub fn plan_sync(
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::ffi::{c_char, c_void};
 
     use tokio::sync::oneshot;
 
@@ -579,39 +579,24 @@ mod macos {
         Ok(access())
     }
 
-    fn owned(output: *mut c_char) -> Option<String> {
-        if output.is_null() {
-            return None;
-        }
-        // SAFETY: a non-null result is a NUL-terminated `strdup` string the bridge handed over,
-        // read before it is freed.
-        let text = unsafe { CStr::from_ptr(output) }
-            .to_string_lossy()
-            .into_owned();
-        // SAFETY: freed once, by the bridge's own `free`, and never read again.
-        unsafe { brief_calendar_free(output) };
-        Some(text)
-    }
-
     /// Calls a bridge function with JSON and returns its owned JSON.
     pub fn call(
         input: &str,
         function: unsafe extern "C" fn(*const c_char) -> *mut c_char,
     ) -> Option<String> {
-        let input = CString::new(input).ok()?;
-        // SAFETY: `function` is one of the bridge's JSON functions, which only read the
-        // NUL-terminated `input` during the call; `input` outlives it.
-        owned(unsafe { function(input.as_ptr()) })
+        // SAFETY: `function` is one of the bridge's JSON functions, which only read their input
+        // during the call and return null or a `strdup` string `brief_calendar_free` frees.
+        unsafe { crate::bridge::bridge_json(input, |input| function(input), brief_calendar_free) }
     }
 
     pub fn sources() -> Option<String> {
-        // SAFETY: takes nothing; `owned` takes the string it returns.
-        owned(unsafe { brief_calendar_sources() })
+        // SAFETY: takes nothing and returns null or a `strdup` string `brief_calendar_free` frees.
+        unsafe { crate::bridge::bridge_json("", |_| brief_calendar_sources(), brief_calendar_free) }
     }
 
     pub fn list() -> Option<String> {
-        // SAFETY: takes nothing; `owned` takes the string it returns.
-        owned(unsafe { brief_calendar_list() })
+        // SAFETY: as for `sources`.
+        unsafe { crate::bridge::bridge_json("", |_| brief_calendar_list(), brief_calendar_free) }
     }
 
     pub fn ensure(request: &str) -> Option<String> {

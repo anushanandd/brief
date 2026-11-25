@@ -66,7 +66,7 @@ impl Reading {
 /// image, which keeps columns apart; images are always recognized.
 #[cfg(target_os = "macos")]
 pub fn read_file(path: &std::path::Path, recognize: bool) -> Result<Reading, String> {
-    use std::ffi::{c_char, CStr, CString};
+    use std::ffi::c_char;
 
     // The Swift bridge (native/DocumentBridge.swift): the result is null or a NUL-terminated
     // `strdup` string, owned by the caller until `brief_document_free`.
@@ -74,18 +74,19 @@ pub fn read_file(path: &std::path::Path, recognize: bool) -> Result<Reading, Str
         fn brief_document_read(path: *const c_char, recognize: i32) -> *mut c_char;
         fn brief_document_free(value: *mut c_char);
     }
-    let path = CString::new(path.to_string_lossy().as_bytes()).map_err(|_| "Invalid file path")?;
-    // SAFETY: the bridge only reads the NUL-terminated `path` during the call; it outlives it.
-    let output = unsafe { brief_document_read(path.as_ptr(), i32::from(recognize)) };
-    if output.is_null() {
-        return Err("Brief can't read this file".into());
+    if path.to_string_lossy().contains('\0') {
+        return Err("Invalid file path".into());
     }
-    // SAFETY: a non-null result is a NUL-terminated `strdup` string, read before it is freed.
-    let text = unsafe { CStr::from_ptr(output) }
-        .to_string_lossy()
-        .into_owned();
-    // SAFETY: freed once, by the bridge's own `free`, and never read again.
-    unsafe { brief_document_free(output) };
+    // SAFETY: the bridge only reads `path` during the call and returns null or a `strdup`
+    // string that `brief_document_free` frees.
+    let text = unsafe {
+        crate::bridge::bridge_json(
+            &path.to_string_lossy(),
+            |path| brief_document_read(path, i32::from(recognize)),
+            brief_document_free,
+        )
+    }
+    .ok_or("Brief can't read this file")?;
     serde_json::from_str(&text).map_err(|_| "Brief can't read this file".into())
 }
 

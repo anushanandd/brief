@@ -4,6 +4,8 @@ mod app_update;
 mod authentication;
 mod background;
 mod bank_statements;
+#[cfg(target_os = "macos")]
+mod bridge;
 mod card_drafts;
 mod close;
 mod commands;
