@@ -330,6 +330,7 @@ pub fn run() {
             finance::get_statement_imports,
             finance::remove_statement_import,
             finance::confirm_statement_row,
+            finance::answer_statement_import,
             document_commands::import_documents,
             document_commands::update_document,
             document_commands::delete_documents,

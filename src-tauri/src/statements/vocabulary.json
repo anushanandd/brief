@@ -99,5 +99,15 @@
     "sell": ["sold", "sell", "sale"]
   },
   "accountLabels": ["account activity for", "account name", "account"],
-  "totalLabels": ["total", "totals"]
+  "totalLabels": ["total", "totals"],
+  "cardPayments": [
+    "payment thank you",
+    "thank you for your payment",
+    "autopay payment",
+    "automatic payment",
+    "payment received",
+    "mobile payment",
+    "online payment thank you",
+    "internet payment thank you"
+  ]
 }

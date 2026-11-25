@@ -104,7 +104,9 @@ fn a_synthetic_life_replays_to_the_saved_state() {
                         CHECKING_STATEMENT.as_bytes().to_vec(),
                     )
                     .unwrap();
-                storage.import_statement(draft, "plaid:checking").unwrap();
+                storage
+                    .import_statement(draft, "plaid:checking", None)
+                    .unwrap();
             }
             8 => {
                 let id = storage.data.annotations.keys().next().unwrap().clone();
@@ -431,7 +433,9 @@ fn a_statement_imported_during_a_refresh_replays_to_the_saved_state() {
             CHECKING_STATEMENT.as_bytes().to_vec(),
         )
         .unwrap();
-    storage.import_statement(draft, "plaid:checking").unwrap();
+    storage
+        .import_statement(draft, "plaid:checking", None)
+        .unwrap();
     // Refused or committed, what the log replays to is what was saved.
     let _ = storage.commit(&id, snapshot);
     assert_replays(&storage);

@@ -24,6 +24,7 @@ import {
   type HealthReport,
   type InvestmentSummary,
   type SectorExposure,
+  type StatementAmounts,
   type StatementPreview,
   type StatementSummary,
   type StatementSync,
@@ -351,12 +352,27 @@ export async function previewStatementImport(path: string): Promise<StatementPre
   return invoke<StatementPreview>('preview_statement_import', { path })
 }
 
+/** `amounts` answers which way the file's amounts run, when its preview asked. */
 export async function importStatement(
   draftId: string,
   accountId: string,
+  amounts?: StatementAmounts,
 ): Promise<FinanceSnapshot> {
   if (!isTauri()) throw new Error('Desktop app only')
-  return invoke<FinanceSnapshot>('import_statement', { draftId, accountId })
+  return invoke<FinanceSnapshot>('import_statement', {
+    draftId,
+    accountId,
+    amounts: amounts ?? null,
+  })
+}
+
+/** Saves which way a saved statement's amounts run, so it can join history. */
+export async function answerStatementImport(
+  id: string,
+  amounts: StatementAmounts,
+): Promise<FinanceSnapshot> {
+  if (!isTauri()) throw new Error('Desktop app only')
+  return invoke<FinanceSnapshot>('answer_statement_import', { id, amounts })
 }
 
 export async function getStatementImports(): Promise<StatementSummary[]> {

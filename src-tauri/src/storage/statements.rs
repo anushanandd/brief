@@ -1,12 +1,16 @@
 //! Previewing, importing, and removing statement files. An import changes saved data only
 //! through a full offline projection, committed in one transaction like a refresh.
+use std::collections::BTreeMap;
+
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::Storage;
 use crate::finance_contract::Account;
-use crate::statements::{self, Check, Counts, Parsed, ProviderActivity, StatementFile, Status};
+use crate::statements::{
+    self, Amounts, Check, Counts, Parsed, ProviderActivity, StatementFile, Status,
+};
 
 /// A chosen file waiting for the user to pick its account. Only Rust holds the bytes.
 #[derive(Clone)]
@@ -20,9 +24,16 @@ pub struct StatementDraft {
 #[serde(rename_all = "camelCase")]
 pub struct AccountFit {
     pub account_id: String,
+    /// What it adds, or once the user says which way its amounts run, would add.
     pub counts: Counts,
     /// The provider's earliest reported activity, before which this statement fills history.
     pub provider_start: Option<String>,
+    /// Which way its amounts run in this account; none when only the user can say, and the
+    /// import waits for the answer.
+    pub amounts: Option<Amounts>,
+    /// Its posted rows' money in and out, signed as `amounts` says.
+    pub money_in: Option<f64>,
+    pub money_out: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
@@ -36,8 +47,6 @@ pub struct StatementPreview {
     pub last_date: String,
     pub rows: usize,
     pub trades: usize,
-    pub money_in: f64,
-    pub money_out: f64,
     pub check: Check,
     pub dates_assumed: bool,
     pub suggested_account_id: Option<String>,
@@ -60,6 +69,9 @@ pub struct StatementSummary {
     pub rows: usize,
     pub counts: Counts,
     pub check: Option<Check>,
+    /// Which way its amounts run; none for a card statement only the user can settle, which
+    /// stays out of history until answered.
+    pub amounts: Option<Amounts>,
 }
 
 /// The rows the user confirmed in an account's saved statements.
@@ -203,7 +215,7 @@ impl Storage {
             .iter()
             .filter(|file| file.account_id == account_id)
             .filter_map(|file| {
-                let mut parsed = statements::parse(&file.contents).ok()?;
+                let mut parsed = file.parse().ok()?;
                 parsed.keep_until_imported(&file.imported_at);
                 Some((file, parsed))
             })
@@ -213,6 +225,74 @@ impl Storage {
                 .cmp(&(right.0.imported_at.as_str(), right.0.id.as_str()))
         });
         saved
+    }
+
+    /// What statement `id` would add to `account` beside its other saved statements, and which
+    /// way its amounts run there.
+    fn fit(
+        &self,
+        account: &Account,
+        id: &str,
+        parsed: &Parsed,
+        activity: &BTreeMap<String, Vec<ProviderActivity>>,
+    ) -> Option<AccountFit> {
+        let account_id = account.id.as_str();
+        let saved = self.saved_for(account_id);
+        let confirmed = confirmed_rows(&saved);
+        let plan = |draft: &Parsed| {
+            let mut all = saved
+                .iter()
+                .filter(|(file, _)| file.id != id)
+                .map(|(_, parsed)| parsed)
+                .collect::<Vec<_>>();
+            all.push(draft);
+            let plan = statements::plan(
+                account_id,
+                &all,
+                activity
+                    .get(account_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                crate::financial_engine::reconciles(account).then_some(&confirmed),
+                crate::financial_engine::card(account),
+            );
+            Some((
+                *plan.counts.last()?,
+                *plan.amounts.last()?,
+                plan.provider_start,
+            ))
+        };
+        let (counts, amounts, provider_start) = plan(parsed)?;
+        // Unsettled, it counts what answering would add; which way doesn't change the count.
+        let counts = match amounts {
+            Some(_) => counts,
+            None => {
+                plan(&Parsed {
+                    answer: Some(Amounts::AsPrinted),
+                    ..parsed.clone()
+                })?
+                .0
+            }
+        };
+        let posted = amounts.map(|amounts| {
+            let sign = parsed.sign(amounts);
+            parsed
+                .rows
+                .iter()
+                .filter(|row| !row.pending)
+                .map(move |row| row.amount * sign)
+        });
+        Some(AccountFit {
+            account_id: account_id.to_owned(),
+            counts,
+            provider_start: provider_start.map(|date| date.to_string()),
+            amounts,
+            money_in: posted
+                .clone()
+                .map(|rows| amount(rows.filter(Decimal::is_sign_positive).sum())),
+            money_out: posted
+                .map(|rows| amount(-rows.filter(Decimal::is_sign_negative).sum::<Decimal>())),
+        })
     }
 
     pub fn preview_statement(
@@ -228,33 +308,8 @@ impl Storage {
         let eligible = self.eligible_accounts(&parsed);
         let accounts = eligible
             .iter()
-            .filter_map(|account| {
-                let account_id = account.id.as_str();
-                let saved = self.saved_for(account_id);
-                let mut rows = saved
-                    .iter()
-                    .filter(|(file, _)| file.id != id)
-                    .map(|(_, parsed)| parsed.rows.as_slice())
-                    .collect::<Vec<_>>();
-                rows.push(&parsed.rows);
-                let confirmed = confirmed_rows(&saved);
-                let plan = statements::plan(
-                    account_id,
-                    &rows,
-                    activity
-                        .get(account_id)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default(),
-                    crate::financial_engine::reconciles(account).then_some(&confirmed),
-                );
-                Some(AccountFit {
-                    account_id: account_id.to_owned(),
-                    counts: *plan.counts.last()?,
-                    provider_start: plan.provider_start.map(|date| date.to_string()),
-                })
-            })
+            .filter_map(|account| self.fit(account, &id, &parsed, &activity))
             .collect();
-        let posted = parsed.rows.iter().filter(|row| !row.pending);
         let preview = StatementPreview {
             draft_id: id.clone(),
             file_name: file_name.clone(),
@@ -279,19 +334,6 @@ impl Storage {
                 .iter()
                 .filter(|row| row.activity.is_trade())
                 .count(),
-            money_in: amount(
-                posted
-                    .clone()
-                    .map(|row| row.amount)
-                    .filter(Decimal::is_sign_positive)
-                    .sum(),
-            ),
-            money_out: amount(
-                -posted
-                    .map(|row| row.amount)
-                    .filter(Decimal::is_sign_negative)
-                    .sum::<Decimal>(),
-            ),
             check: parsed.check.clone(),
             dates_assumed: parsed.dates_assumed,
             suggested_account_id: self.suggested_account(&parsed, &eligible),
@@ -313,13 +355,18 @@ impl Storage {
         ))
     }
 
+    /// Imports a previewed statement. `amounts` is the user's answer to which way its amounts
+    /// run, which a statement only the user can settle waits for.
     pub fn import_statement(
         &mut self,
         draft: StatementDraft,
         account_id: &str,
+        amounts: Option<Amounts>,
     ) -> Result<Value, String> {
         self.ensure_writable()?;
-        let parsed = statements::parse(&draft.contents)?;
+        let mut parsed = statements::parse(&draft.contents)?;
+        let imported_at = chrono::Utc::now().to_rfc3339();
+        parsed.keep_until_imported(&imported_at);
         if parsed.check.status == Status::Failed {
             return Err(
                 "This statement's total doesn't match its rows, so it wasn't imported".into(),
@@ -331,24 +378,29 @@ impl Storage {
         if self.data.statements.len() >= statements::MAX_FILES {
             return Err("Remove an older statement before importing another".into());
         }
-        if !self
-            .eligible_accounts(&parsed)
-            .iter()
-            .any(|account| account.id == account_id)
-        {
+        let eligible = self.eligible_accounts(&parsed);
+        let Some(account) = eligible.iter().find(|account| account.id == account_id) else {
             return Err(if parsed.has_trades() {
                 "Statements with trades belong to an investment account".into()
             } else {
                 "Choose an account for this statement".into()
             });
+        };
+        if amounts.is_none()
+            && self
+                .fit(account, &draft.id, &parsed, &self.provider_activity())
+                .is_some_and(|fit| fit.amounts.is_none())
+        {
+            return Err("Say which way this statement's amounts run, then import it".into());
         }
         let file = StatementFile {
             id: draft.id,
             account_id: account_id.to_owned(),
             file_name: draft.file_name,
-            imported_at: chrono::Utc::now().to_rfc3339(),
+            imported_at,
             contents: draft.contents,
             confirmed_rows: Default::default(),
+            amounts,
         };
         file.validate()?;
         let mut next = self.data.statements.clone();
@@ -397,6 +449,7 @@ impl Storage {
                 imported_at: chrono::Utc::now().to_rfc3339(),
                 contents: draft.contents,
                 confirmed_rows: Default::default(),
+                amounts: None,
             };
             file.validate()?;
             next.push(file);
@@ -520,6 +573,22 @@ impl Storage {
         self.snapshot()
     }
 
+    /// Saves which way a saved statement's amounts run, which outranks every other evidence.
+    /// Its row ids don't depend on it, so edits and confirmed rows stay.
+    pub fn answer_statement(&mut self, id: &str, amounts: Amounts) -> Result<Value, String> {
+        self.ensure_writable()?;
+        let mut next = self.data.statements.clone();
+        let file = next
+            .iter_mut()
+            .find(|file| file.id == id)
+            .ok_or("That statement was removed")?;
+        if file.amounts != Some(amounts) {
+            file.amounts = Some(amounts);
+            self.reproject_cached(next)?;
+        }
+        self.snapshot()
+    }
+
     /// Saved statements with what each currently adds, newest import first.
     pub fn statement_summaries(&self) -> Vec<StatementSummary> {
         let activity = self.provider_activity();
@@ -532,24 +601,29 @@ impl Storage {
             .collect::<std::collections::BTreeSet<_>>();
         for account_id in accounts {
             let saved = self.saved_for(account_id);
-            let rows = saved
-                .iter()
-                .map(|(_, parsed)| parsed.rows.as_slice())
-                .collect::<Vec<_>>();
+            let parsed = saved.iter().map(|(_, parsed)| parsed).collect::<Vec<_>>();
             let confirmed = confirmed_rows(&saved);
-            let reconciled = self.data.snapshot.accounts.iter().any(|account| {
-                account.id == account_id && crate::financial_engine::reconciles(account)
-            });
+            let account = self
+                .data
+                .snapshot
+                .accounts
+                .iter()
+                .find(|account| account.id == account_id);
             let plan = statements::plan(
                 account_id,
-                &rows,
+                &parsed,
                 activity
                     .get(account_id)
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
-                reconciled.then_some(&confirmed),
+                account
+                    .is_some_and(crate::financial_engine::reconciles)
+                    .then_some(&confirmed),
+                account.is_some_and(crate::financial_engine::card),
             );
-            for ((file, parsed), counts) in saved.iter().zip(plan.counts) {
+            for (((file, parsed), counts), amounts) in
+                saved.iter().zip(plan.counts).zip(plan.amounts)
+            {
                 summaries.push(StatementSummary {
                     id: file.id.clone(),
                     file_name: file.file_name.clone(),
@@ -570,6 +644,7 @@ impl Storage {
                     rows: parsed.rows.len(),
                     counts,
                     check: Some(parsed.check.clone()),
+                    amounts,
                 });
             }
         }
@@ -586,6 +661,7 @@ impl Storage {
                     rows: 0,
                     counts: Counts::default(),
                     check: None,
+                    amounts: None,
                 });
             }
         }

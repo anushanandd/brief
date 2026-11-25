@@ -16,6 +16,11 @@ pub(crate) fn reconciles(account: &Account) -> bool {
     account.id.starts_with("plaid:") && matches!(account.r#type.as_str(), "cash" | "credit")
 }
 
+/// A Plaid card, whose statement's direction is settled or asked, never assumed.
+pub(crate) fn card(account: &Account) -> bool {
+    reconciles(account) && account.r#type == "credit"
+}
+
 pub(super) struct Imported {
     pub(super) plaid_transactions: Vec<PlaidTransaction>,
     /// Each statement's first and last posted day, per Plaid cash or card account, which its
@@ -347,7 +352,7 @@ pub(super) fn project_imported(
     let activity = activity_from(plaid_transactions, plaid_investments, snap_activities);
     let mut by_account = BTreeMap::<&str, Vec<(&StatementFile, statements::Parsed)>>::new();
     for file in files {
-        match statements::parse(&file.contents) {
+        match file.parse() {
             Ok(mut parsed) => {
                 if parsed.keep_until_imported(&file.imported_at) {
                     warnings.push("Statement rows dated after their import are left out".into());
@@ -392,10 +397,7 @@ pub(super) fn project_imported(
             (left.0.imported_at.as_str(), left.0.id.as_str())
                 .cmp(&(right.0.imported_at.as_str(), right.0.id.as_str()))
         });
-        let rows = saved
-            .iter()
-            .map(|(_, parsed)| parsed.rows.as_slice())
-            .collect::<Vec<_>>();
+        let parsed = saved.iter().map(|(_, parsed)| parsed).collect::<Vec<_>>();
         for memo in saved.iter().flat_map(|(_, parsed)| &parsed.memos) {
             let year = ContributionYear {
                 account_id: account_id.to_owned(),
@@ -413,13 +415,19 @@ pub(super) fn project_imported(
             .collect();
         let plan = statements::plan(
             account_id,
-            &rows,
+            &parsed,
             activity
                 .get(account_id)
                 .map(Vec::as_slice)
                 .unwrap_or_default(),
             plaid_cash.map(|_| &confirmed),
+            card(account),
         );
+        if plan.amounts.contains(&None) {
+            warnings.push(format!(
+                "A statement for {name} is left out until you say which way its amounts run"
+            ));
+        }
         if let Some(checked) = plan.reconciliation {
             imported.reconciliation.push(StatementReconciliation {
                 account_id: account_id.to_owned(),
@@ -452,9 +460,13 @@ pub(super) fn project_imported(
         if let Some(raw) = plaid_cash {
             imported.statement_spans.insert(
                 raw.to_owned(),
-                rows.iter()
-                    .filter_map(|rows| {
-                        let days = rows
+                parsed
+                    .iter()
+                    .zip(&plan.amounts)
+                    .filter(|(_, amounts)| amounts.is_some())
+                    .filter_map(|(parsed, _)| {
+                        let days = parsed
+                            .rows
                             .iter()
                             .filter(|row| !row.pending)
                             .map(|row| row.posted_on);

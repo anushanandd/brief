@@ -581,6 +581,7 @@ fn statement_file(account_id: &str, csv: &str) -> crate::statements::StatementFi
         imported_at: "2026-09-09T11:00:00Z".into(),
         contents: csv.as_bytes().to_vec(),
         confirmed_rows: Default::default(),
+        amounts: None,
     }
 }
 

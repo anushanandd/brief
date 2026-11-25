@@ -5,6 +5,11 @@
 //! A saved file's bytes are authoritative. Rows are parsed again on every projection, so a
 //! parser fix applies to earlier imports, and which rows count depends on the provider
 //! history at that time.
+//!
+//! Which way a statement's amounts run is the user's answer, else what its own figures, the
+//! provider's rows, its account's other statements, or a card's payment rows settle
+//! (`plan::directions`). A card statement nothing settles waits for the user's answer and
+//! stays out of history until then.
 use std::{collections::BTreeSet, sync::LazyLock};
 
 use chrono::NaiveDate;
@@ -42,9 +47,45 @@ pub struct StatementFile {
     /// until the provider reports them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub confirmed_rows: BTreeSet<String>,
+    /// Which way the user said its printed amounts run, which outranks every other evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amounts: Option<Amounts>,
+}
+
+/// Which way a statement's printed amounts run: as printed, positive moving money in, or
+/// reversed, as a card issuer's export that lists charges as positive.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum Amounts {
+    AsPrinted,
+    Reversed,
+}
+
+impl Amounts {
+    /// How it is saved in the database.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AsPrinted => "asPrinted",
+            Self::Reversed => "reversed",
+        }
+    }
+
+    pub fn from_saved(value: &str) -> Option<Self> {
+        [Self::AsPrinted, Self::Reversed]
+            .into_iter()
+            .find(|amounts| amounts.as_str() == value)
+    }
 }
 
 impl StatementFile {
+    /// Its rows, with the user's answer on which way its amounts run.
+    pub fn parse(&self) -> Result<Parsed, String> {
+        let mut parsed = parse(&self.contents)?;
+        parsed.answer = self.amounts;
+        Ok(parsed)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let hex = self.id.len() == 64 && self.id.bytes().all(|byte| byte.is_ascii_hexdigit());
         if !hex
@@ -145,11 +186,25 @@ pub struct Parsed {
     /// The file never showed a day above 12, so dates were read month first.
     pub dates_assumed: bool,
     pub memos: Vec<ContributionMemo>,
+    /// Which way the printed amounts run, when the statement's own figures settle it: separate
+    /// debit and credit columns, a total, or running balances. `rows` already follow it.
+    pub figures: Option<Amounts>,
+    /// The user's answer, from the saved file.
+    pub answer: Option<Amounts>,
 }
 
 impl Parsed {
     pub fn has_trades(&self) -> bool {
         self.rows.iter().any(|row| row.activity.is_trade())
+    }
+
+    /// What `rows` are multiplied by so their amounts run as `amounts` says.
+    pub fn sign(&self, amounts: Amounts) -> Decimal {
+        if amounts == self.figures.unwrap_or(Amounts::AsPrinted) {
+            Decimal::ONE
+        } else {
+            Decimal::NEGATIVE_ONE
+        }
     }
 
     /// Leaves out rows dated after the day the file was imported (`imported_at`, RFC 3339), a
@@ -173,6 +228,8 @@ struct Vocabulary {
     activities: std::collections::BTreeMap<Activity, Vec<String>>,
     account_labels: Vec<String>,
     total_labels: Vec<String>,
+    /// Words a card's payment row carries; a payment always moves money into a card.
+    card_payments: Vec<String>,
 }
 
 static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
@@ -221,11 +278,18 @@ pub fn parse(contents: &[u8]) -> Result<Parsed, String> {
             row.amount = -row.amount;
         }
     }
+    let figures = if check.flip_signs {
+        Some(Amounts::Reversed)
+    } else {
+        (check.settled || table.split).then_some(Amounts::AsPrinted)
+    };
     Ok(Parsed {
         rows,
         hint: table.hint,
         check: check.check,
         dates_assumed: table.dates_assumed,
         memos: table.memos,
+        figures,
+        answer: None,
     })
 }

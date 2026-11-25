@@ -43,7 +43,7 @@ const COLLECTIONS: [&str; 11] = [
     "brokeragePerformance",
     "possibleDuplicateAccounts",
 ];
-pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 28;
+pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 29;
 const DATABASE_APPLICATION_ID: u32 = 0x4252_4946; // BRIF
 
 pub struct Database {
@@ -872,7 +872,7 @@ impl Database {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT id, account_id, file_name, imported_at, contents, confirmed_json FROM statement_files ORDER BY imported_at, id",
+                "SELECT id, account_id, file_name, imported_at, contents, confirmed_json, amounts FROM statement_files ORDER BY imported_at, id",
             )
             .map_err(db_error)?;
         let rows = statement
@@ -885,15 +885,24 @@ impl Database {
                         imported_at: row.get(3)?,
                         contents: row.get(4)?,
                         confirmed_rows: Default::default(),
+                        amounts: None,
                     },
                     row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             })
             .map_err(db_error)?;
         let mut files = Vec::new();
         for row in rows {
-            let (mut file, confirmed) = row.map_err(db_error)?;
+            let (mut file, confirmed, amounts) = row.map_err(db_error)?;
             file.confirmed_rows = serde_json::from_str(&confirmed).map_err(json_error)?;
+            file.amounts = match amounts {
+                Some(saved) => Some(
+                    crate::statements::Amounts::from_saved(&saved)
+                        .ok_or("A saved statement's direction can't be read")?,
+                ),
+                None => None,
+            };
             files.push(file);
         }
         Ok(files)
@@ -1057,7 +1066,7 @@ fn write_state(transaction: &Transaction<'_>, state: &FinanceState) -> Result<()
     for file in &state.statements {
         transaction
             .prepare_cached(
-                "INSERT INTO statement_files(id, account_id, file_name, imported_at, contents, confirmed_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO statement_files(id, account_id, file_name, imported_at, contents, confirmed_json, amounts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )
             .map_err(db_error)?
             .execute(params![
@@ -1066,7 +1075,8 @@ fn write_state(transaction: &Transaction<'_>, state: &FinanceState) -> Result<()
                 file.file_name,
                 file.imported_at,
                 file.contents,
-                serde_json::to_string(&file.confirmed_rows).map_err(json_error)?
+                serde_json::to_string(&file.confirmed_rows).map_err(json_error)?,
+                file.amounts.map(crate::statements::Amounts::as_str)
             ])
             .map_err(db_error)?;
     }

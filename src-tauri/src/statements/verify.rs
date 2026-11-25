@@ -35,6 +35,8 @@ pub struct Check {
 pub(super) struct Outcome {
     pub check: Check,
     pub flip_signs: bool,
+    /// The total or the balances follow the amounts one way and not the other.
+    pub settled: bool,
 }
 
 /// How many balances follow from the previous balance plus the row's amount, reading dates
@@ -98,6 +100,8 @@ pub(super) fn check(rows: &[StatementRow], total: Option<Decimal>) -> Outcome {
         || (flipped_total != Some(false)
             && total_matches != Some(true)
             && flipped_explained > balance_explained);
+    let settled = (total_matches == Some(true)) != (flipped_total == Some(true))
+        || balance_explained != flipped_explained;
     let (total_matches, balance_explained) = if flip_signs {
         (flipped_total, flipped_explained)
     } else {
@@ -125,5 +129,6 @@ pub(super) fn check(rows: &[StatementRow], total: Option<Decimal>) -> Outcome {
             balance_explained,
         },
         flip_signs,
+        settled,
     }
 }

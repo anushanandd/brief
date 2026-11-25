@@ -1,7 +1,27 @@
 import { formatDay } from './format'
-import type { FinanceSnapshot, StatementCheck, StatementPreview } from './schema'
+import type {
+  FinanceSnapshot,
+  StatementAmounts,
+  StatementCheck,
+  StatementPreview,
+  StatementSummary,
+} from './schema'
 
 type Counts = StatementPreview['accounts'][number]['counts']
+
+/** The answers to which way a card statement's amounts run, which Rust asks when nothing in
+ * the file or Plaid settles it. */
+export const statementDirections: Array<{ value: StatementAmounts; label: string }> = [
+  { value: 'reversed', label: 'Charges are positive' },
+  { value: 'asPrinted', label: 'Charges are negative' },
+]
+
+/** A saved statement's line: what it adds, or why it adds nothing yet. */
+export function savedStatementLabel(statement: StatementSummary) {
+  if (!statement.check) return 'Can no longer be read'
+  if (!statement.amounts) return 'Left out until you say which way its amounts run'
+  return statementCountsLabel(statement.counts, statement.accountId)
+}
 
 /** The provider whose history a statement fills in front of, from the account id. */
 export function statementProvider(accountId: string) {

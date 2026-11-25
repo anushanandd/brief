@@ -984,6 +984,14 @@ mod tests {
             "a launch saves a checkpoint for a new calculation: {}",
             yes(storage.upgrade_projection().unwrap())
         );
+        println!(
+            "saved statements a launch leaves out until their direction is answered: {}",
+            storage
+                .statement_summaries()
+                .iter()
+                .filter(|summary| summary.check.is_some() && summary.amounts.is_none())
+                .count()
+        );
         let after = storage.database.log_summary().unwrap();
         println!(
             "changesets a launch appends: {}",

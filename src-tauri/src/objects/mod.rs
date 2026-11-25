@@ -512,6 +512,7 @@ pub fn graph(state: &FinanceState, view: &View) -> Graph {
                 "importedAt": statement.imported_at,
                 "bytes": statement.contents.len(),
                 "confirmedRows": statement.confirmed_rows,
+                "amounts": statement.amounts,
             }),
         });
         builder.link(

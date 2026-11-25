@@ -59,7 +59,7 @@ const COLORS: [&str; 6] = [
 const SPENDING_COLORS: [&str; 6] = [
     "#477d75", "#4f78a8", "#b58a3f", "#7d6da5", "#a45f79", "#79924b",
 ];
-pub(crate) use imported::{provider_activity, reconciles};
+pub(crate) use imported::{card, provider_activity, reconciles};
 pub(crate) const CALCULATION_VERSION: u32 = 46;
 /// Daily history is bounded; anything that starts further back starts here.
 const MAX_HISTORY_DAYS: i64 = 366 * 15;

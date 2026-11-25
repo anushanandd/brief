@@ -44,6 +44,8 @@ pub(super) struct Table {
     pub hint: AccountHint,
     pub total: Option<Decimal>,
     pub dates_assumed: bool,
+    /// Money in and out sit in separate columns, which settles which way amounts run.
+    pub split: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -604,5 +606,6 @@ pub(super) fn read(grid: &[Vec<String>]) -> Result<Table, String> {
         hint: hint(&grid[..header]),
         total: total(grid, header, mapping.amount)?,
         dates_assumed,
+        split: mapping.amount.is_none(),
     })
 }

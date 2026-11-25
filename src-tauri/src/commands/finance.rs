@@ -272,6 +272,7 @@ pub(crate) async fn preview_statement_import(
 pub(crate) async fn import_statement(
     draft_id: String,
     account_id: String,
+    amounts: Option<statements::Amounts>,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     // Waits for a running refresh, whose commit would otherwise replace this import.
@@ -281,9 +282,22 @@ pub(crate) async fn import_statement(
         .clone()
         .filter(|draft| draft.id == draft_id)
         .ok_or("Choose the statement again")?;
-    let snapshot = state.storage()?.import_statement(draft, &account_id)?;
+    let snapshot = state
+        .storage()?
+        .import_statement(draft, &account_id, amounts)?;
     *state.statement_draft()? = None;
     Ok(snapshot)
+}
+
+/// Saves which way a saved statement's amounts run.
+#[tauri::command]
+pub(crate) async fn answer_statement_import(
+    id: String,
+    amounts: statements::Amounts,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let _refresh = state.refresh.lock().await;
+    state.storage()?.answer_statement(&id, amounts)
 }
 
 #[tauri::command(async)]

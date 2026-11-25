@@ -122,7 +122,8 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
                    file_name TEXT NOT NULL CHECK (length(file_name) BETWEEN 1 AND 255),
                    imported_at TEXT NOT NULL,
                    contents BLOB NOT NULL CHECK (length(contents) BETWEEN 1 AND 5242880),
-                   confirmed_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(confirmed_json))
+                   confirmed_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(confirmed_json)),
+                   amounts TEXT CHECK (amounts IS NULL OR amounts IN ('asPrinted', 'reversed'))
                  ) STRICT;
                  CREATE TABLE IF NOT EXISTS market_sessions (
                    session TEXT PRIMARY KEY CHECK (length(session) = 10),
@@ -367,6 +368,20 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
                 )
                 .map_err(db_error)?;
         }
+    }
+    // Version 29 keeps the user's answer to which way a statement's amounts run; files saved
+    // before it have none.
+    let has_amounts = connection
+        .prepare("SELECT 1 FROM pragma_table_info('statement_files') WHERE name = 'amounts'")
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(db_error)?;
+    if !has_amounts {
+        connection
+            .execute(
+                "ALTER TABLE statement_files ADD COLUMN amounts TEXT CHECK (amounts IS NULL OR amounts IN ('asPrinted', 'reversed'))",
+                [],
+            )
+            .map_err(db_error)?;
     }
     Ok(())
 }

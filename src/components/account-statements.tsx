@@ -15,11 +15,20 @@ import {
 } from '../lib/api'
 import { errorMessage } from '../lib/errors'
 import { formatCalendarDate, formatShortDay } from '../lib/format'
-import type { BankStatement, FinanceSnapshot, StatementPreview } from '../lib/schema'
-import { statementCountsLabel, statementDateRange } from '../lib/statement-import'
+import type {
+  BankStatement,
+  FinanceSnapshot,
+  StatementAmounts,
+  StatementPreview,
+} from '../lib/schema'
+import {
+  savedStatementLabel,
+  statementCountsLabel,
+  statementDateRange,
+} from '../lib/statement-import'
 import { Upload, X } from './icons'
 import { SettingsLink } from './settings-dialog'
-import { statementImportsQueryKey } from './statement-imports'
+import { StatementDirectionSelect, statementImportsQueryKey } from './statement-imports'
 import { Button } from './ui'
 
 /** `August 2026`. */
@@ -51,6 +60,7 @@ export function AccountStatements({ accountId }: { accountId: string }) {
   })
   const detailsRef = useRef<HTMLDetailsElement>(null)
   const [preview, setPreview] = useState<StatementPreview>()
+  const [amounts, setAmounts] = useState<StatementAmounts | ''>('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string>()
   const saved = useMemo(
@@ -71,18 +81,26 @@ export function AccountStatements({ accountId }: { accountId: string }) {
         directory: false,
         filters: [{ name: 'Statement', extensions: ['csv', 'xlsx', 'txt'] }],
       })
-      if (path) setPreview(await previewStatementImport(path))
+      if (path) {
+        setPreview(await previewStatementImport(path))
+        setAmounts('')
+      }
     } catch (cause) {
       setError(errorMessage(cause))
     }
   }
   const fit = preview?.accounts.find((candidate) => candidate.accountId === accountId)
+  const asking = fit?.amounts === null
   const confirm = async () => {
     if (!preview) return
     setPending(true)
     setError(undefined)
     try {
-      const snapshot: FinanceSnapshot = await importStatement(preview.draftId, accountId)
+      const snapshot: FinanceSnapshot = await importStatement(
+        preview.draftId,
+        accountId,
+        (asking && amounts) || undefined,
+      )
       setFinanceSnapshot(queryClient, snapshot)
       await queryClient.invalidateQueries({ queryKey: statementImportsQueryKey })
       await queryClient.invalidateQueries({ queryKey: ['data-health'] })
@@ -150,9 +168,7 @@ export function AccountStatements({ accountId }: { accountId: string }) {
             <small>
               {[
                 statementDateRange(statement.firstDate, statement.lastDate),
-                statement.check
-                  ? statementCountsLabel(statement.counts, statement.accountId)
-                  : 'Can no longer be read',
+                savedStatementLabel(statement),
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -188,6 +204,13 @@ export function AccountStatements({ accountId }: { accountId: string }) {
                   : 'This statement can’t go into this account'}
             </small>
           </p>
+          {asking ? (
+            <StatementDirectionSelect
+              value={amounts}
+              disabled={pending}
+              onValueChange={setAmounts}
+            />
+          ) : null}
           <Button icon={X} size="compact" disabled={pending} onClick={() => setPreview(undefined)}>
             Cancel
           </Button>
@@ -195,7 +218,7 @@ export function AccountStatements({ accountId }: { accountId: string }) {
             icon={Upload}
             size="compact"
             variant="positive"
-            disabled={pending || !fit || preview.check.status === 'failed'}
+            disabled={pending || !fit || preview.check.status === 'failed' || (asking && !amounts)}
             aria-busy={pending || undefined}
             data-command="account.statements.import"
             onClick={() => void confirm()}

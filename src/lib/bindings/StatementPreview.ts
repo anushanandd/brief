@@ -2,7 +2,7 @@
 import type { AccountFit } from "./AccountFit";
 import type { StatementVerification } from "./StatementVerification";
 
-export type StatementPreview = { draftId: string, fileName: string, label: string | null, firstDate: string, lastDate: string, rows: number, trades: number, moneyIn: number, moneyOut: number, check: StatementVerification, datesAssumed: boolean, suggestedAccountId: string | null, 
+export type StatementPreview = { draftId: string, fileName: string, label: string | null, firstDate: string, lastDate: string, rows: number, trades: number, check: StatementVerification, datesAssumed: boolean, suggestedAccountId: string | null, 
 /**
  * Set when this exact file is already imported.
  */

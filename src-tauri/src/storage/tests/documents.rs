@@ -163,7 +163,7 @@ fn reading_a_statement_in_history_again_replaces_only_its_descriptions() {
     let (_, draft) = storage
         .preview_statement("statement.pdf".into(), polluted.clone().into_bytes())
         .unwrap();
-    storage.import_statement(draft, "plaid:cash").unwrap();
+    storage.import_statement(draft, "plaid:cash", None).unwrap();
     let old_file = storage.data.statements[0].id.clone();
     let mut saved = Document {
         kind: Kind::Statement,

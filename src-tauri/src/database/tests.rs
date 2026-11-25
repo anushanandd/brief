@@ -10,6 +10,9 @@ pub(crate) fn database_at(path: &Path, version: u32, state: &FinanceState) {
     drop(database);
     let connection = Connection::open(path).unwrap();
     let run = |sql: &str| connection.execute_batch(sql).unwrap();
+    if version < 29 {
+        run("ALTER TABLE statement_files DROP COLUMN amounts;");
+    }
     if (19..28).contains(&version) {
         run("ALTER TABLE documents DROP COLUMN ordinal;");
     }
@@ -81,7 +84,7 @@ pub(crate) fn user_version(path: &Path) -> u32 {
 
 #[test]
 fn intermediate_versions_migrate_to_the_current_schema_and_a_second_open_writes_nothing() {
-    for version in [4, 10, 15, 20, 21, 23, 25, 26, 27] {
+    for version in [4, 10, 15, 20, 21, 23, 25, 26, 27, 28] {
         let path =
             std::env::temp_dir().join(format!("brief-v{version}-{}.sqlite3", uuid::Uuid::new_v4()));
         let mut state = crate::storage::empty_state().unwrap();
