@@ -927,16 +927,13 @@ fn day_brief(
             .map(|security| (security.ticker.clone(), security.name.clone()))
             .collect::<Vec<_>>(),
     );
-    // Stories from the previous session's close until the next session opens.
-    let session_day = Session { date: day };
     let picked = headlines::pick(
         stories,
         &names,
         &movers,
         today.market.as_ref().map(|market| market.change_pct),
         causes,
-        session_day.previous().close(),
-        session_day.next().open(),
+        Session { date: day },
     );
     let changed = changed(events, &picked.movers);
     Brief {

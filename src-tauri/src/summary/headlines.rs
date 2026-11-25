@@ -152,15 +152,23 @@ fn summary_quote(story: &MarketNewsArticle) -> Option<(String, String)> {
 ///
 /// Then, when the market moved at least `MARKET_MOVE_PCT`, the newest market wrap that agrees.
 /// `names` are (name, ticker) pairs; `causes` are saved readings by story link.
+///
+/// Stories count from the previous session's close until the next session opens, so a wrap or
+/// an explainer written that evening still tells the session; a company headline must be out
+/// by the session's close, since a later one may be about an after-hours move.
 pub(super) fn pick(
     stories: &[MarketNewsArticle],
     names: &[(String, String)],
     movers: &[(String, f64)],
     market_pct: Option<f64>,
     causes: &BTreeMap<String, reading::Cause>,
-    since: DateTime<Utc>,
-    until: DateTime<Utc>,
+    session: Session,
 ) -> Picked {
+    let (since, close, until) = (
+        session.previous().close(),
+        session.close(),
+        session.next().open(),
+    );
     let published = |story: &MarketNewsArticle| {
         DateTime::parse_from_rfc3339(&story.created_at)
             .ok()
@@ -230,7 +238,7 @@ pub(super) fn pick(
         }
         let candidates: Vec<(u8, &MarketNewsArticle, Vec<String>)> = pool
             .iter()
-            .filter(|(story, _)| !used(&picked, story))
+            .filter(|(story, at)| *at <= close && !used(&picked, story))
             .filter_map(|(story, _)| {
                 let named = feeds::named_tickers(&story.headline, names);
                 if !named.contains(ticker) {
@@ -294,8 +302,9 @@ mod tests {
         }
     }
 
-    fn at(value: &str) -> DateTime<Utc> {
-        value.parse().unwrap()
+    /// The session on `date`, whose stories run from the close before to the next open.
+    fn session(date: &str) -> Session {
+        Session::on(date.parse().unwrap()).unwrap()
     }
 
     #[test]
@@ -341,8 +350,7 @@ mod tests {
             &[("TEST".into(), -2.1), ("PEER".into(), -3.4)],
             Some(-0.7),
             &BTreeMap::new(),
-            at("2026-10-07T20:00:00Z"),
-            at("2026-10-09T13:30:00Z"),
+            session("2026-10-08"),
         );
         // The explainer has no cause read from its text, so the editor's headline stands.
         let titles: Vec<&str> = picked
@@ -392,8 +400,7 @@ mod tests {
             &[("TEST".into(), 8.2)],
             Some(0.2),
             &causes,
-            at("2026-10-08T20:00:00Z"),
-            at("2026-10-12T13:30:00Z"),
+            session("2026-10-09"),
         );
         assert_eq!(picked.movers.len(), 1);
         assert_eq!(picked.movers[0].url, explainer.url);
@@ -411,8 +418,7 @@ mod tests {
             &[("TEST".into(), 8.2)],
             None,
             &BTreeMap::new(),
-            at("2026-10-08T20:00:00Z"),
-            at("2026-10-12T13:30:00Z"),
+            session("2026-10-09"),
         );
         assert_eq!(picked.movers[0].quoted_by.as_deref(), Some("summary"));
         // A cause that says the stock fell never stands for a rise.
@@ -436,10 +442,39 @@ mod tests {
             &[("TEST".into(), 8.2)],
             None,
             &falling,
-            at("2026-10-08T20:00:00Z"),
-            at("2026-10-12T13:30:00Z"),
+            session("2026-10-09"),
         );
         assert!(picked.movers.is_empty());
+    }
+
+    #[test]
+    fn a_company_headline_after_the_close_is_not_the_sessions_reason() {
+        let names = vec![("Testco".to_owned(), "TEST".to_owned())];
+        // 4:30 p.m. New York time, after Thursday's close.
+        let late = "2026-10-08T20:30:00Z";
+        let after_hours = story("Testco sinks after hours on a guidance cut", late, "CNBC");
+        let picked = pick(
+            &[after_hours],
+            &names,
+            &[("TEST".into(), -2.1)],
+            None,
+            &BTreeMap::new(),
+            session("2026-10-08"),
+        );
+        assert!(picked.movers.is_empty());
+        // An explainer about the session's move may be written after it.
+        let mut explainer = story("Why Is Testco Stock Falling Today?", late, "Benzinga");
+        explainer.symbols = vec!["TEST".into()];
+        explainer.summary = "Testco shares fall Thursday after a rival's revenue report.".into();
+        let picked = pick(
+            &[explainer],
+            &names,
+            &[("TEST".into(), -2.1)],
+            None,
+            &BTreeMap::new(),
+            session("2026-10-08"),
+        );
+        assert_eq!(picked.movers.len(), 1);
     }
 
     #[test]
@@ -463,8 +498,7 @@ mod tests {
             &[("TEST".into(), -1.5)],
             Some(-0.1),
             &BTreeMap::new(),
-            at("2026-10-07T20:00:00Z"),
-            at("2026-10-09T13:30:00Z"),
+            session("2026-10-08"),
         );
         assert_eq!(picked, Picked::default());
         // A plain company headline, about Testco alone, stands for its move either way.
@@ -479,8 +513,7 @@ mod tests {
             &[("TEST".into(), -1.5)],
             None,
             &BTreeMap::new(),
-            at("2026-10-07T20:00:00Z"),
-            at("2026-10-09T13:30:00Z"),
+            session("2026-10-08"),
         );
         assert_eq!(picked.movers.len(), 1);
     }
