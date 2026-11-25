@@ -147,11 +147,13 @@ export const formatSignedCompactCurrency = (value: number | null | undefined) =>
 export const formatCompactCurrency = (value: number) =>
   amountsMasked ? HIDDEN_AMOUNT : typographicMinus(compactCurrencyFormatter.format(value))
 
-/** One amount when the bounds agree, otherwise the bounded span. */
-export const formatCurrencyRange = ({ low, high }: { low: number; high: number }) =>
-  low === high || amountsMasked
-    ? formatCurrency(low)
-    : `${formatCurrency(low)}–${formatCurrency(high)}`
+/** One amount when the bounds agree, otherwise the bounded span; a dash for none. */
+export const formatCurrencyRange = (range: { low: number; high: number } | undefined) =>
+  !range
+    ? formatCurrency(null)
+    : range.low === range.high || amountsMasked
+      ? formatCurrency(range.low)
+      : `${formatCurrency(range.low)}–${formatCurrency(range.high)}`
 
 // A change carries its sign; no change carries none. Changes and returns keep two decimals.
 export const formatPercent = (value: number | null | undefined) =>

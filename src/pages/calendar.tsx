@@ -277,16 +277,14 @@ function CalendarView({ data, alphaVantage }: { data: FinanceSnapshot; alphaVant
   )
 
   const dayActivities = spentByDay.get(day) ?? []
-  // Each day's and month's spending and income, as Rust summed them.
-  const nothing = { spent: 0, income: 0, net: 0 }
+  // Each day's and month's spending and income, as Rust summed them; one it didn't is unknown.
   const totalsOn = (date: string) =>
-    data.insights?.activityDays.find(({ period }) => period === date) ?? nothing
+    data.insights?.activityDays.find(({ period }) => period === date)
   const totals = totalsOn(day)
   const dayScheduled = entries(day).filter(({ type }) => type !== 'activity')
-  const monthTotals =
-    data.insights?.activityMonths.find(({ period }) => period === month) ?? nothing
+  const monthTotals = data.insights?.activityMonths.find(({ period }) => period === month)
   // Each day's spending against the busiest day shown, for the cells' tint.
-  const spentOn = (date: string) => totalsOn(date).spent
+  const spentOn = (date: string) => totalsOn(date)?.spent ?? 0
   const busiest = Math.max(0, ...days.map(spentOn))
   const tripOn = (date: string) =>
     agenda.find(
@@ -351,14 +349,14 @@ function CalendarView({ data, alphaVantage }: { data: FinanceSnapshot; alphaVant
           />
           <p className="calendar-month-summary">
             <span className="sensitive-value">
-              <strong className={monthTotals.spent ? undefined : 'muted'}>
-                {formatCurrency(monthTotals.spent)}
+              <strong className={monthTotals?.spent ? undefined : 'muted'}>
+                {formatCurrency(monthTotals?.spent)}
               </strong>{' '}
               spent
             </span>
             <span className="sensitive-value">
-              <strong className={monthTotals.income ? undefined : 'muted'}>
-                {formatCurrency(monthTotals.income)}
+              <strong className={monthTotals?.income ? undefined : 'muted'}>
+                {formatCurrency(monthTotals?.income)}
               </strong>{' '}
               in
             </span>
@@ -412,13 +410,13 @@ function CalendarView({ data, alphaVantage }: { data: FinanceSnapshot; alphaVant
             <div className="calendar-day-metrics">
               <Metric
                 label="Spent"
-                tone={totals.spent ? undefined : 'muted'}
-                value={<span className="sensitive-value">{formatCurrency(totals.spent)}</span>}
+                tone={totals?.spent ? undefined : 'muted'}
+                value={<span className="sensitive-value">{formatCurrency(totals?.spent)}</span>}
               />
               <Metric
                 label="In"
-                tone={totals.income ? undefined : 'muted'}
-                value={<span className="sensitive-value">{formatCurrency(totals.income)}</span>}
+                tone={totals?.income ? undefined : 'muted'}
+                value={<span className="sensitive-value">{formatCurrency(totals?.income)}</span>}
               />
             </div>
             {dayScheduled.length ? (

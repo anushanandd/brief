@@ -118,9 +118,12 @@ function GridCell({
           <strong>
             {period.label} · {periodStateText[period.state]}
           </strong>
-          <span className="sensitive-value">
-            {formatCurrency(period.credited)} of {formatCurrency(period.cap)}
-          </span>
+          {/* Before history, what was credited isn't known, as the cell and inspector say. */}
+          {period.state === 'before-history' ? null : (
+            <span className="sensitive-value">
+              {formatCurrency(period.credited)} of {formatCurrency(period.cap)}
+            </span>
+          )}
         </div>
         {evidence.length || period.planned?.length ? (
           <div className="treemap-tooltip-composition">
@@ -233,15 +236,15 @@ function GridRow({
         ),
       )}
       <td className="benefit-grid-figure sensitive-value">
-        {benefit.external ? null : formatCurrency(totals.captured)}
+        {benefit.external ? null : formatCurrency(totals?.captured)}
       </td>
       <td
-        className={`benefit-grid-figure sensitive-value${totals.missed.high > 0 ? ' negative' : ''}`}
+        className={`benefit-grid-figure sensitive-value${totals && totals.missed.high > 0 ? ' negative' : ''}`}
       >
-        {benefit.external ? null : formatCurrencyRange(totals.missed)}
+        {benefit.external ? null : formatCurrencyRange(totals?.missed)}
       </td>
       <td className="benefit-grid-figure sensitive-value">
-        {benefit.external || !totals.planned ? null : formatCurrency(totals.planned)}
+        {benefit.external || !totals?.planned ? null : formatCurrency(totals.planned)}
       </td>
     </tr>
   )
@@ -651,20 +654,20 @@ function BenefitDetail({
         <div className="benefit-metrics benefit-detail-metrics">
           <Metric
             label="Captured"
-            value={<span className="sensitive-value">{formatCurrency(totals.captured)}</span>}
+            value={<span className="sensitive-value">{formatCurrency(totals?.captured)}</span>}
           />
           <Metric
             label="Missed"
-            tone={totals.missed.high > 0 ? 'negative' : undefined}
-            value={<span className="sensitive-value">{formatCurrencyRange(totals.missed)}</span>}
+            tone={totals && totals.missed.high > 0 ? 'negative' : undefined}
+            value={<span className="sensitive-value">{formatCurrencyRange(totals?.missed)}</span>}
           />
-          {totals.left.high > 0 ? (
+          {totals && totals.left.high > 0 ? (
             <Metric
               label="Left now"
               value={<span className="sensitive-value">{formatCurrencyRange(totals.left)}</span>}
             />
           ) : null}
-          {totals.planned > 0 ? (
+          {totals && totals.planned > 0 ? (
             <Metric
               label="Estimated"
               value={<span className="sensitive-value">{formatCurrency(totals.planned)}</span>}
@@ -951,7 +954,7 @@ export function BenefitGrid({
     ) : null
 
   // Your share and theirs add up to the year's captured credits.
-  const forOthers = totals.forOthers
+  const forOthers = totals?.forOthers ?? 0
 
   return (
     <>
@@ -964,7 +967,7 @@ export function BenefitGrid({
               label={`For you in ${year}`}
               value={
                 <span className="sensitive-value">
-                  {formatCurrency(totals.captured - forOthers)}
+                  {formatCurrency(totals ? totals.captured - forOthers : null)}
                 </span>
               }
             />
@@ -976,10 +979,10 @@ export function BenefitGrid({
             ) : null}
             <Metric
               label="Missed"
-              tone={totals.missed.high > 0 ? 'negative' : undefined}
-              value={<span className="sensitive-value">{formatCurrencyRange(totals.missed)}</span>}
+              tone={totals && totals.missed.high > 0 ? 'negative' : undefined}
+              value={<span className="sensitive-value">{formatCurrencyRange(totals?.missed)}</span>}
             />
-            {totals.planned > 0 ? (
+            {totals && totals.planned > 0 ? (
               <Metric
                 label="Estimated"
                 value={<span className="sensitive-value">{formatCurrency(totals.planned)}</span>}

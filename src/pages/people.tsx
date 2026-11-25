@@ -930,7 +930,7 @@ function PersonView({
             </Button>
           </div>
           <div className="people-hero-stats">
-            <Metric label="Transactions" value={String(summary?.transactionCount ?? 0)} />
+            <Metric label="Transactions" value={summary ? String(summary.transactionCount) : '—'} />
             <Metric label="Trips" value={String(trips.length)} />
             {/* Without Rust's summary for this person, sent and received are unknown, not $0. */}
             <Metric

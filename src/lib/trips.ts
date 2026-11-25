@@ -18,16 +18,17 @@ export function tripYears(trips: Trip[], today: string) {
 export const tripDayCount = (trip: Pick<Trip, 'start' | 'end'>) =>
   Math.round((parseDay(trip.end) - parseDay(trip.start)) / dayMs) + 1
 
-/** A year's trips at a glance, as Rust summed them; nothing for a year without trips. */
+/** A year's trips at a glance, as Rust summed them; none for a year it didn't. */
 export function tripYearTotals(trips: Pick<Trips, 'trips' | 'years'> | undefined, year: number) {
   const totals = trips?.years.find((entry) => entry.year === year)
+  if (!totals) return undefined
   return {
-    count: totals?.count ?? 0,
-    days: totals?.days ?? 0,
-    spent: totals?.spent ?? 0,
-    abroad: totals?.abroad ?? 0,
-    flown: totals?.flown ?? 0,
-    longest: trips?.trips.find(({ id }) => id === totals?.longest),
+    count: totals.count,
+    days: totals.days,
+    spent: totals.spent,
+    abroad: totals.abroad,
+    flown: totals.flown,
+    longest: trips?.trips.find(({ id }) => id === totals.longest),
   }
 }
 

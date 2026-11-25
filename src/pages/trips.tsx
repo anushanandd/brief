@@ -105,6 +105,9 @@ export function TripsView({ data, activities }: { data: FinanceSnapshot; activit
 
 type Activities = Map<string, ActivityItem>
 
+/** A count from a year Rust didn't sum reads as unknown, not as none. */
+const stat = (value: number | undefined) => (value == null ? '—' : String(value))
+
 /** One calendar year: what it cost, the days away, a row per trip, and the places. */
 function YearView({ data, trips }: { data: FinanceSnapshot; trips: Trip[] }) {
   const search = useSearch({ from: '/insights' })
@@ -120,7 +123,7 @@ function YearView({ data, trips }: { data: FinanceSnapshot; trips: Trip[] }) {
   const totals = tripYearTotals(data.insights?.trips, year)
   const lastYear = tripYearTotals(data.insights?.trips, year - 1)
   const colors = useMemo(() => tripColors(shown), [shown])
-  const longest = totals.longest ? tripDayCount(totals.longest) : 1
+  const longest = totals?.longest ? tripDayCount(totals.longest) : 1
   const now = trips.find(({ ongoing }) => ongoing)
   const setYear = useCallback(
     (next: number) => void navigate({ search: next === currentYear ? {} : { year: next } }),
@@ -179,7 +182,7 @@ function YearView({ data, trips }: { data: FinanceSnapshot; trips: Trip[] }) {
     ),
   )
 
-  const comparison = lastYear.count
+  const comparison = lastYear?.count
     ? `${year - 1}: ${countOf(lastYear.count, 'trip')}, ${countOf(lastYear.days, 'day')}, ${formatCurrency(lastYear.spent)}`
     : null
 
@@ -190,14 +193,14 @@ function YearView({ data, trips }: { data: FinanceSnapshot; trips: Trip[] }) {
         <div className="trips-year-top">
           <header className="trips-year-summary">
             <h2 className="balance-label">{`Spent away in ${year}`}</h2>
-            <AnimatedCurrency className="hero-number sensitive-value" value={totals.spent} />
+            <AnimatedCurrency className="hero-number sensitive-value" value={totals?.spent} />
             {comparison ? <p className="trips-year-line sensitive-value">{comparison}</p> : null}
           </header>
           <div className="trips-year-stats">
-            <Metric label="Trips" value={String(totals.count)} />
-            <Metric label="Days away" value={String(totals.days)} />
-            <Metric label="Abroad" value={String(totals.abroad)} />
-            <Metric label="Flown" value={String(totals.flown)} />
+            <Metric label="Trips" value={stat(totals?.count)} />
+            <Metric label="Days away" value={stat(totals?.days)} />
+            <Metric label="Abroad" value={stat(totals?.abroad)} />
+            <Metric label="Flown" value={stat(totals?.flown)} />
           </div>
           <ChartRangeSelect
             label="Trips year"

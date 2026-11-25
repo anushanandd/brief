@@ -58,7 +58,7 @@ describe('trip days', () => {
 })
 
 describe('trip year', () => {
-  it("reads Rust's year totals and its longest trip, nothing for a year without trips", () => {
+  it("reads Rust's year totals and its longest trip, and none for a year Rust didn't sum", () => {
     const longest = trip('a', '2026-03-01', '2026-03-04')
     const trips = {
       trips: [trip('b', '2026-05-01', '2026-05-02'), longest],
@@ -72,8 +72,8 @@ describe('trip year', () => {
       flown: 1,
       longest,
     })
-    expect(tripYearTotals(trips, 2025)).toMatchObject({ count: 0, spent: 0, longest: undefined })
-    expect(tripYearTotals(undefined, 2026).count).toBe(0)
+    expect(tripYearTotals(trips, 2025)).toBeUndefined()
+    expect(tripYearTotals(undefined, 2026)).toBeUndefined()
   })
 
   it('colors trips in date order so neighbours differ', () => {

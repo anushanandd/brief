@@ -32,9 +32,10 @@ export function SectionStrip() {
   const missing = !insights
   const estimate = taxYear(insights?.taxes, year)?.estimate
   const wages = insights?.documents.years.find((entry) => entry.year === year)?.income?.wages
+  const trips = tripYearTotals(insights?.trips, year)
   // Each figure is this year's: spent away, sent to people, the estimated tax, wages read.
   const figures: Record<SectionTab['id'], Figure> = {
-    trips: { value: tripYearTotals(insights?.trips, year).spent, unavailable: missing },
+    trips: { value: trips?.spent ?? null, unavailable: !trips },
     people: { value: insights?.people.sent ?? 0, unavailable: missing },
     taxes: { value: estimate?.high ?? null, unavailable: !estimate },
     documents: { value: wages ?? null, unavailable: wages == null },

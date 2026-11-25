@@ -294,10 +294,11 @@ it('opens a person: their figures, tagged activity, trips, and details behind a 
   expect(html).toContain('href="/insights?view=people"')
 })
 
-it("leaves a person's sent and received unknown, not $0, before Rust summarizes them", async () => {
+it("leaves a person's count, sent and received unknown, not 0, before Rust summarizes them", async () => {
   scenario.people = people
   const html = await renderRoute('/insights?view=people&person=person:a')
   expect(html).toContain('>Example Person A</h2>')
+  expect(html).toMatch(/<span>Transactions<\/span><strong[^>]*>—</)
   expect(html).toMatch(/<span>Sent<\/span><strong[^>]*><span class="sensitive-value">—</)
   expect(html).toMatch(/<span>Received<\/span><strong[^>]*><span class="sensitive-value">—</)
   expect(html).not.toMatch(/<span>(Sent|Received)<\/span><strong[^>]*><span[^>]*>\$0\.00/)

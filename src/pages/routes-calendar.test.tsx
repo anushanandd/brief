@@ -62,6 +62,14 @@ it('lays out a month of dated items and the picked day', async () => {
   expect(html).toContain('title="Your calendars show in the app."')
 })
 
+it('leaves a day and month Rust sent no totals for unknown, not $0', async () => {
+  scenario.insights = { activityDays: [], activityMonths: [] }
+  const html = (await renderRoute('/calendar?day=2026-09-01')).replaceAll('<!-- -->', '')
+  expect(html).toMatch(/<span>Spent<\/span><strong[^>]*><span class="sensitive-value">—</)
+  expect(html).toMatch(/<strong class="muted">—<\/strong> spent/)
+  expect(html).not.toContain('$0.00')
+})
+
 it('shows each day’s activity by default, in the month and the day’s list', async () => {
   const html = await renderRoute('/calendar?day=2026-09-01')
   // Purchases wear their category's color in the month.

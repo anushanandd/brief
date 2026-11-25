@@ -1,8 +1,6 @@
 import { formatCurrency, formatCurrencyRange, formatShortDay } from './format'
 import type { BenefitHistory, BenefitPeriod, CardBenefits } from './schema'
 
-type AmountRange = { low: number; high: number }
-
 const yearOf = (period: BenefitPeriod) => Number(period.start.slice(0, 4))
 
 /** Years with periods, newest first; this year always. */
@@ -54,20 +52,20 @@ export function benefitRows(
   )
 }
 
-const nothing: AmountRange = { low: 0, high: 0 }
-const emptyYear = { captured: 0, planned: 0, missed: nothing, left: nothing }
-
-/** One benefit's year as Rust summed it; a benefit estimated from charges adds nothing. */
+/**
+ * One benefit's year as Rust summed it, or none for a year it didn't; a benefit estimated from
+ * charges adds nothing.
+ */
 export const benefitYearTotals = (benefit: BenefitHistory | undefined, year: number) =>
-  benefit?.years.find((entry) => entry.year === year) ?? emptyYear
+  benefit?.years.find((entry) => entry.year === year)
 
 /**
  * The card's year over the benefits shown, as Rust summed it, with the part of what it captured
  * that landed on purchases made for someone else: the allowance was used, but the saving went
- * to them.
+ * to them. None for a year Rust didn't sum, or a card without rules.
  */
 export const cardYearTotals = (card: Pick<CardBenefits, 'years'> | undefined, year: number) =>
-  card?.years.find((entry) => entry.year === year) ?? { ...emptyYear, forOthers: 0 }
+  card?.years.find((entry) => entry.year === year)
 
 export const periodStateText: Record<BenefitPeriod['state'], string> = {
   full: 'Used in full',
@@ -94,9 +92,9 @@ export function periodSummary(period: BenefitPeriod) {
     case 'full':
       return `${formatCurrency(period.credited)} credited`
     case 'partial':
-      return `${formatCurrency(period.credited)} of ${formatCurrency(period.cap)} · ${range(period.unused!)} missed`
+      return `${formatCurrency(period.credited)} of ${formatCurrency(period.cap)} · ${range(period.unused)} missed`
     case 'missed':
-      return `${range(period.unused!)} missed`
+      return `${range(period.unused)} missed`
     case 'open':
       return `${formatCurrency(period.credited)} credited · ${period.left ? `${range(period.left)} left · ` : ''}ends ${formatShortDay(period.end)}${planned(period)}`
     case 'settling':
