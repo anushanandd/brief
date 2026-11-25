@@ -666,6 +666,26 @@ fn balance_history_stops_at_a_gap_in_statements() {
 }
 
 #[test]
+fn an_old_statement_trade_keeps_the_rebuilt_history() {
+    let mut input = rebuilt_brokerage();
+    input.statements = vec![statement_file(
+        "snaptrade:brokerage",
+        "Activity/Trade Date,Activity Type,Description,Symbol,Quantity #,Price $,Amount $,Commission\n\
+         03/02/2020,Bought,TEST SECURITY,TEST,5,10.00,-50.00,0\n",
+    )];
+    let value = project_json(&input, &BTreeMap::new(), projection_time()).unwrap();
+    let account = &value["brokeragePerformance"][1];
+    assert_eq!(account["historySource"], "estimated");
+    assert_eq!(account["points"][0]["date"], "2026-09-06");
+    // It still feeds the account's trades.
+    assert!(value["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|trade| trade["date"] == "2020-03-02"));
+}
+
+#[test]
 fn investment_statements_add_trades_and_hide_rows_for_missing_accounts() {
     let mut input = sync();
     input.statements = vec![

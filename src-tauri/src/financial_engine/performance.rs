@@ -56,9 +56,11 @@ pub(super) fn investment_performance(
         };
         let current = valuation.total();
         let account_id = format!("snaptrade:{}", account.id);
+        // A statement's trade moved cash no activity records, so undoing its shares alone would
+        // read as market change; it counts only toward lots.
         let account_trades = trades
             .iter()
-            .filter(|trade| trade.account_id == account_id)
+            .filter(|trade| trade.account_id == account_id && !trade.is_statement())
             .collect::<Vec<_>>();
         let positions = parsed
             .snap_positions

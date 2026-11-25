@@ -1020,6 +1020,13 @@ pub struct Trade {
     #[ts(optional)]
     pub split_ratio: Option<f64>,
 }
+
+impl Trade {
+    /// Read from an imported statement, so no provider activity carries its cash.
+    pub fn is_statement(&self) -> bool {
+        self.id.starts_with("statement:")
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountMovement {
