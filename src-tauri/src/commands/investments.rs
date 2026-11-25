@@ -77,7 +77,7 @@ pub(crate) async fn get_investment_summary(
 
 /// Makes the portfolio's summary from `start`, then each holding's, largest first, in the
 /// background and one at a time, so Investments and each holding's page open on a saved one.
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn warm_investment_summaries(
     start: String,
     app: tauri::AppHandle,

@@ -120,7 +120,7 @@ mod login {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_login_item() -> LoginItem {
     #[cfg(target_os = "macos")]
     return login::status();
@@ -128,7 +128,7 @@ pub fn get_login_item() -> LoginItem {
     LoginItem::Unavailable
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_login_item(enabled: bool) -> Result<LoginItem, String> {
     #[cfg(target_os = "macos")]
     return login::set(enabled);
