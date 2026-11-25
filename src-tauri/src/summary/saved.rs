@@ -18,7 +18,7 @@ use crate::storage::Storage;
 /// What a summary is and how it's made. A summary saved under another version is never shown,
 /// not even while a new one is made, since its shape may not be today's: change this with the
 /// summary's contract or the rules that write it.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// A summary missing a part (prices that didn't load, say) is made again after this long even
 /// when its inputs haven't changed.
