@@ -61,7 +61,7 @@ Live market prices take a separate path. They can overlay the saved snapshot on 
 | Dated, pre-migration, and replaced copies of the finance database              | `backups/`                                            |
 | Credentials and tokens                                                         | macOS Keychain                                        |
 | Market prices, news and filings, places, and search embeddings                 | their own `.sqlite3` caches                           |
-| Insights and Data health                                                       | computed on every read, never saved                   |
+| Insights, the object graph, and Data health                                    | computed on every read, never saved                   |
 | Display preferences                                                            | the webview's local storage (`src/lib/preference.ts`) |
 
 Only the first two databases matter. The others are caches: if one fails, finance data is unaffected and recovery ignores it.
