@@ -278,12 +278,13 @@ pub fn derive_with_documents(
             account.tax_treatment = Some(treatment.clone());
         }
     }
+    let saved = calendar::calendar_date(&snapshot.updated_at, zone);
     credits_follow_purchases(
         &mut snapshot.transactions,
         &snapshot.accounts,
         settings,
         catalog,
-        &snapshot.updated_at,
+        saved,
     );
     for transaction in &mut snapshot.transactions {
         transaction.recurring_id = Some(forecast::recurring_key(transaction));
@@ -296,7 +297,6 @@ pub fn derive_with_documents(
         &snapshot.updated_at,
     );
     let today = zone.date(now);
-    let saved = calendar::calendar_date(updated_at, zone);
     let series = forecast::Series::new(transactions, &account_views(accounts), saved, today);
     let mut trips = trips::trips(transactions, &trips::reservations::read(travel), today);
     people::trip_companions(
@@ -741,6 +741,7 @@ fn cashflow(
     cards: &benefits::Catalog,
 ) -> Cashflow {
     let today = zone.date(now);
+    let saved = calendar::calendar_date(updated_at, zone);
     let expected = series.expected();
     let card = spending_card(accounts, settings);
     let card_transactions = card
@@ -751,8 +752,9 @@ fn cashflow(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let statement = card
-        .and_then(|card| statement::cycle(&card_transactions, updated_at, card.liability.as_ref()));
+    let statement = card.zip(saved).and_then(|(card, saved)| {
+        statement::cycle(&card_transactions, saved, card.liability.as_ref())
+    });
     let now_iso = now.to_rfc3339();
     // Charges recurring series should make through December, for planning benefit credits.
     let year_end = NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap_or(today);
@@ -764,7 +766,9 @@ fn cashflow(
             .filter(|transaction| transaction.account_id.as_deref() == Some(card.id.as_str()))
             .collect::<Vec<_>>();
         let rules = &rules.for_card(&own);
-        let activity = rules.activity(&own, updated_at);
+        let activity = saved
+            .map(|saved| rules.activity(&own, saved))
+            .unwrap_or_default();
         let history_start = own
             .iter()
             .filter_map(|transaction| calendar::transaction_date(transaction.posted_date()))
@@ -941,8 +945,11 @@ fn credits_follow_purchases(
     accounts: &[Account],
     settings: &FinanceSettings,
     cards: &benefits::Catalog,
-    updated_at: &str,
+    saved: Option<NaiveDate>,
 ) {
+    let Some(saved) = saved else {
+        return;
+    };
     let mut others = transactions
         .iter()
         .filter(|transaction| transaction.other)
@@ -954,7 +961,7 @@ fn credits_follow_purchases(
             .iter()
             .filter(|transaction| transaction.account_id.as_deref() == Some(card.id.as_str()))
             .collect::<Vec<_>>();
-        let activity = rules.for_card(&own).activity(&own, updated_at);
+        let activity = rules.for_card(&own).activity(&own, saved);
         // Credits first, so a reversal can follow the credit it undoes.
         for kind in [
             benefits::ActivityKind::Credit,

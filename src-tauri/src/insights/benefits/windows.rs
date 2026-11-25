@@ -226,9 +226,13 @@ impl RuleSet {
 
     /// Classifies posted and pending card activity against the benefit rules and the merchants
     /// their history shows they cover, then pairs credits with purchases and places each credit
-    /// in a window, as of `reference`.
-    pub fn activity(&self, transactions: &[&Transaction], reference: &str) -> Vec<BenefitActivity> {
-        let activity = self.read(transactions, reference);
+    /// in a window, as of `today`, the local day the snapshot was saved.
+    pub fn activity(
+        &self,
+        transactions: &[&Transaction],
+        today: NaiveDate,
+    ) -> Vec<BenefitActivity> {
+        let activity = self.read(transactions, today);
         let mut taught = self.clone();
         let mut learned_any = false;
         for rule in &mut taught.rules {
@@ -237,37 +241,31 @@ impl RuleSet {
             rule.data.merchant_amount_matches.extend(learned);
         }
         if learned_any {
-            taught.read(transactions, reference)
+            taught.read(transactions, today)
         } else {
             activity
         }
     }
 
-    fn read(&self, transactions: &[&Transaction], reference: &str) -> Vec<BenefitActivity> {
-        let reference_day = calendar::transaction_date(reference);
+    fn read(&self, transactions: &[&Transaction], today: NaiveDate) -> Vec<BenefitActivity> {
         let mut activity = transactions
             .iter()
             .filter_map(|transaction| {
                 let posted = calendar::transaction_date(transaction.posted_date())?;
                 let date = calendar::transaction_date(transaction.occurred_date())?;
-                if reference_day.is_none_or(|day| posted > day)
-                    || !transaction.amount.is_finite()
-                    || transaction.amount == 0.0
-                {
+                if posted > today || !transaction.amount.is_finite() || transaction.amount == 0.0 {
                     return None;
                 }
                 self.classify(transaction, date, posted)
             })
             .collect::<Vec<_>>();
         activity.sort_by_key(|item| std::cmp::Reverse(item.date));
-        if let Some(today) = reference_day {
-            let by_id = transactions
-                .iter()
-                .map(|transaction| (transaction.id.as_str(), *transaction))
-                .collect();
-            for rule in &self.rules {
-                attribution::attribute(rule, &mut activity, &by_id, today);
-            }
+        let by_id = transactions
+            .iter()
+            .map(|transaction| (transaction.id.as_str(), *transaction))
+            .collect();
+        for rule in &self.rules {
+            attribution::attribute(rule, &mut activity, &by_id, today);
         }
         activity
     }
@@ -369,7 +367,8 @@ impl RuleSet {
 
     /// The benefit a positive transaction is an identified credit for, if any.
     pub fn credit_identity(&self, transaction: &Transaction) -> Option<(String, String)> {
-        self.activity(&[transaction], transaction.posted_date())
+        let posted = calendar::transaction_date(transaction.posted_date())?;
+        self.activity(&[transaction], posted)
             .into_iter()
             .next()
             .filter(|activity| activity.kind == ActivityKind::Credit)
@@ -385,7 +384,9 @@ impl RuleSet {
         snapshot: &str,
         zone: &dyn Zone,
     ) -> Vec<BenefitWindow> {
-        let matched = self.activity(transactions, snapshot);
+        let matched = calendar::transaction_date(snapshot)
+            .map(|saved| self.activity(transactions, saved))
+            .unwrap_or_default();
         self.tracker_for(&matched, reference, snapshot, None, zone)
     }
 

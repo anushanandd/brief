@@ -190,8 +190,9 @@ impl<'a> Ledger<'a> {
         &self.view.snapshot.updated_at
     }
 
+    /// The day a month counts a transaction on, as Spending and Home's recap do.
     fn date(&self, transaction: &Transaction) -> Option<NaiveDate> {
-        calendar::transaction_date(transaction.posted_date())
+        calendar::Basis::Made.day(transaction)
     }
 
     fn account_name(&self, id: Option<&str>) -> String {
@@ -222,7 +223,8 @@ impl<'a> Ledger<'a> {
         Ok((start.max(end - Duration::days(366 * 5)), end))
     }
 
-    fn posted_in(
+    /// Every transaction made from `start` through `end`, pending or posted.
+    fn made_in(
         &self,
         start: NaiveDate,
         end: NaiveDate,
@@ -233,8 +235,7 @@ impl<'a> Ledger<'a> {
             .iter()
             .filter_map(move |transaction| {
                 let date = self.date(transaction)?;
-                (!transaction.pending && date >= start && date <= end)
-                    .then_some((date, transaction))
+                (date >= start && date <= end).then_some((date, transaction))
             })
     }
 
@@ -280,7 +281,7 @@ impl<'a> Ledger<'a> {
     fn spending_by_category(&self, arguments: &Value) -> Result<Value, String> {
         let (start, end) = self.range(arguments)?;
         let mut categories = BTreeMap::<String, (i64, usize)>::new();
-        for (_, transaction) in self.posted_in(start, end) {
+        for (_, transaction) in self.made_in(start, end) {
             match transaction.kind() {
                 Some(Kind::Expense) if transaction.amount < 0.0 => {}
                 Some(Kind::Reimbursement) if transaction.amount > 0.0 => {}
@@ -312,7 +313,7 @@ impl<'a> Ledger<'a> {
         let (mut income, mut spending, mut reimbursements, mut fees, mut taxes) = (0, 0, 0, 0, 0);
         // Spending someone else paid for is still yours, but no cash left your accounts.
         let mut covered = 0;
-        for (_, transaction) in self.posted_in(start, end) {
+        for (_, transaction) in self.made_in(start, end) {
             let amount = minor_units(transaction.amount);
             let paid_by_someone_else = transaction.paid_by_someone_else();
             match transaction.kind() {
@@ -440,7 +441,7 @@ impl<'a> Ledger<'a> {
             .ok_or("Name a merchant")?;
         let start = calendar::add_months_first(self.today, -11);
         let mut months = BTreeMap::<NaiveDate, (i64, usize)>::new();
-        for (date, transaction) in self.posted_in(start, self.today) {
+        for (date, transaction) in self.made_in(start, self.today) {
             if !transaction
                 .merchant
                 .to_lowercase()
@@ -682,6 +683,43 @@ mod tests {
         let after = query(&view);
         assert!((spending(&after) - spending(&before) - 100.0).abs() < 0.001);
         assert!((net(&after) - net(&before)).abs() < 0.001);
+    }
+
+    #[test]
+    fn tools_count_a_month_as_spending_does() {
+        let mut view = view(false);
+        let mut purchase = view
+            .snapshot
+            .transactions
+            .iter()
+            .find(|transaction| transaction.kind() == Some(Kind::Expense))
+            .unwrap()
+            .clone();
+        purchase.id = "late-post".into();
+        purchase.category = "Example Category".into();
+        purchase.splits.clear();
+        purchase.date = "2026-08-31".into();
+        purchase.posted_on = Some("2026-09-02".into());
+        purchase.amount = -70.0;
+        view.snapshot.transactions.push(purchase);
+        let ledger = Ledger::new(&view, NaiveDate::from_ymd_opt(2026, 9, 5).unwrap());
+        let august = ledger.call(
+            "spendingByCategory",
+            &json!({ "start": "2026-08-01", "end": "2026-08-31" }),
+        );
+        let row = august["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["category"] == "Example Category")
+            .cloned();
+        assert_eq!(row.map(|row| row["spending"].clone()), Some(json!(70.0)));
+        let found = ledger.call("searchTransactions", &json!({ "text": "", "limit": 25 }));
+        assert!(found["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["date"] != "2026-09-02"));
     }
 
     #[test]

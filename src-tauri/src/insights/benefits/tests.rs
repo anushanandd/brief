@@ -162,7 +162,7 @@ fn window(card: &RuleSet, transactions: &[Transaction], today: &str, id: &str) -
 
 fn history(card: &RuleSet, transactions: &[Transaction], today: &str) -> Vec<BenefitHistory> {
     let refs = transactions.iter().collect::<Vec<_>>();
-    let matched = card.activity(&refs, &noon(today));
+    let matched = card.activity(&refs, day(today));
     let start = refs
         .iter()
         .filter_map(|transaction| calendar::transaction_date(transaction.posted_date()))
@@ -190,7 +190,7 @@ fn closed(
 
 fn activity(card: &RuleSet, transactions: &[Transaction], today: &str) -> Vec<BenefitActivity> {
     let refs = transactions.iter().collect::<Vec<_>>();
-    card.activity(&refs, &noon(today))
+    card.activity(&refs, day(today))
 }
 
 fn review(
@@ -199,7 +199,7 @@ fn review(
     today: &str,
 ) -> Vec<(ReviewKind, String, Option<String>)> {
     let refs = transactions.iter().collect::<Vec<_>>();
-    let matched = card.activity(&refs, &noon(today));
+    let matched = card.activity(&refs, day(today));
     card.review(&refs, &matched)
         .into_iter()
         .map(|item| (item.kind, item.transaction_id, item.suggestion_id))
@@ -661,7 +661,7 @@ fn a_window_that_began_before_the_card_history_is_judged_by_what_it_shows() {
         txn("credit", "2026-06-10", "Travel fee credit", 50.0),
     ];
     let refs = transactions.iter().collect::<Vec<_>>();
-    let matched = card.activity(&refs, &noon("2026-10-13"));
+    let matched = card.activity(&refs, day("2026-10-13"));
     let windows = card.tracker_for(
         &matched,
         &noon("2026-10-13"),
@@ -1315,7 +1315,7 @@ fn planned_credits_fill_open_and_future_periods_from_waiting_purchases_then_subs
         })
         .to_vec();
     let refs = transactions.iter().collect::<Vec<_>>();
-    let matched = card.activity(&refs, &noon("2026-10-13"));
+    let matched = card.activity(&refs, day("2026-10-13"));
     let streaming = card
         .history(
             &matched,
@@ -1661,7 +1661,7 @@ fn a_benefit_logo_is_the_rules_domain_then_where_it_was_last_used_then_its_brand
         txn("air", "2026-03-11", "Example Air", -80.0),
     ];
     let refs = transactions.iter().collect::<Vec<_>>();
-    let activity = card.activity(&refs, &noon("2026-03-15"));
+    let activity = card.activity(&refs, day("2026-03-15"));
     let logos = card.logos(&refs, &activity);
     let domain = |id: &str| logos.get(id).and_then(|logo| logo.domain.as_deref());
     assert_eq!(domain("streaming"), Some("tv.example.com"));
@@ -1691,7 +1691,7 @@ fn a_benefit_logo_is_the_rules_domain_then_where_it_was_last_used_then_its_brand
     ] {
         let transactions = [with_logo("air", url)];
         let refs = transactions.iter().collect::<Vec<_>>();
-        let activity = card.activity(&refs, &noon("2026-03-15"));
+        let activity = card.activity(&refs, day("2026-03-15"));
         let logos = card.logos(&refs, &activity);
         assert_eq!(
             logos.get("travel").and_then(|logo| logo.url.as_deref()),

@@ -948,6 +948,33 @@ fn card_payments_due_within_a_week_need_attention_until_paid() {
 }
 
 #[test]
+fn the_statement_closes_on_the_local_day() {
+    let card: Account = serde_json::from_value(json!({
+        "id": "plaid:card", "name": "Card", "institution": "Bank", "type": "credit",
+        "value": -100.0, "currency": "USD",
+        "liability": { "lastStatementDate": "2026-08-23", "lastStatementBalance": 100.0 }
+    }))
+    .unwrap();
+    let settings = FinanceSettings {
+        spending_account_id: Some("plaid:card".into()),
+        ..Default::default()
+    };
+    // Six in the evening of Sep 22 in Los Angeles.
+    let at = "2026-09-23T01:00:00Z";
+    let statement = compute(
+        &[],
+        &[card],
+        &settings,
+        at,
+        DateTime::parse_from_rfc3339(at).unwrap().to_utc(),
+        &NamedZone::LosAngeles,
+    )
+    .statement
+    .unwrap();
+    assert_eq!(statement.next_close, NaiveDate::from_ymd_opt(2026, 9, 23));
+}
+
+#[test]
 fn unknown_spending_account_produces_no_card_insights() {
     let settings = FinanceSettings {
         spending_account_id: Some("plaid:checking".into()),

@@ -192,17 +192,11 @@ struct Activity<'a> {
 }
 
 impl<'a> Activity<'a> {
-    /// The transactions, each on the day `date` reads from it.
-    fn new(
-        transactions: Vec<&'a Transaction>,
-        owner: Owner,
-        date: fn(&Transaction) -> &str,
-    ) -> Self {
+    /// The transactions, each on its day by `basis`.
+    fn new(transactions: Vec<&'a Transaction>, owner: Owner, basis: calendar::Basis) -> Self {
         let dated: Vec<_> = transactions
             .into_iter()
-            .filter_map(|transaction| {
-                Some((calendar::transaction_date(date(transaction))?, transaction))
-            })
+            .filter_map(|transaction| Some((basis.day(transaction)?, transaction)))
             .collect();
         let first = dated.iter().map(|(date, _)| *date).min();
         Self {
@@ -662,6 +656,16 @@ impl Scope<'_> {
             .collect()
     }
 
+    /// A kind's activity: a statement cycle by the day each purchase posted, every other
+    /// period by the day it was made.
+    fn activity(&self, kind: PeriodKind) -> &Activity<'_> {
+        if self.calendar(kind).kind == PeriodKind::Statement {
+            &self.posted
+        } else {
+            &self.activity
+        }
+    }
+
     /// A kind's calendar; statements without closing dates are calendar months.
     fn calendar(&self, kind: PeriodKind) -> Calendar<'_> {
         let boundaries = self
@@ -705,11 +709,7 @@ impl Scope<'_> {
             });
         }
         let calendar = self.calendar(kind);
-        let activity = if calendar.kind == PeriodKind::Statement {
-            &self.posted
-        } else {
-            &self.activity
-        };
+        let activity = self.activity(kind);
         let ends = calendar.ends(self.today, activity.first.unwrap_or(self.today));
         let end = *ends.get(offset)?;
         let start = calendar.start(end)?;
@@ -833,12 +833,12 @@ pub fn scope_list<'a>(
                 activity: Activity::new(
                     transactions.iter().filter(in_scope).collect(),
                     owner,
-                    |transaction| &transaction.date,
+                    calendar::Basis::Made,
                 ),
                 posted: Activity::new(
                     transactions.iter().filter(in_scope).collect(),
                     owner,
-                    Transaction::posted_date,
+                    calendar::Basis::Posted,
                 ),
                 card: on_card,
                 statement: statement.filter(|_| on_card.is_some()),
@@ -1047,6 +1047,58 @@ mod tests {
     }
 
     #[test]
+    fn a_statement_lists_what_it_totals() {
+        let mut straddle = transaction("straddle", "2026-08-23", -40.0, "Shopping");
+        straddle.posted_on = Some("2026-08-25".into());
+        let transactions = [
+            transaction("august", "2026-08-10", -60.0, "Shopping"),
+            straddle,
+            transaction("september", "2026-09-10", -25.0, "Shopping"),
+        ];
+        let card = card(None);
+        let statement = statement();
+        let list = scope_list(
+            &transactions,
+            std::slice::from_ref(&card),
+            Some(&card),
+            Some(&statement),
+            day("2026-09-14"),
+        );
+        let scope = list
+            .iter()
+            .find(|scope| scope.id == "card" && scope.owner == Owner::Me)
+            .unwrap();
+        let read = |offset: usize| {
+            let detail = scope.detail(PeriodKind::Statement, offset).unwrap();
+            (
+                detail.period.start,
+                detail.period.spent.total,
+                detail.view.pace.current.last().copied(),
+                detail.view.transaction_ids,
+            )
+        };
+        // It closed Aug 23 but posted Aug 25, so the issuer counts it in the open cycle.
+        assert_eq!(
+            read(1),
+            (
+                day("2026-07-24"),
+                60.0,
+                Some(60.0),
+                vec!["august".to_owned()]
+            )
+        );
+        assert_eq!(
+            read(0),
+            (
+                day("2026-08-24"),
+                65.0,
+                Some(65.0),
+                vec!["september".to_owned(), "straddle".to_owned()]
+            )
+        );
+    }
+
+    #[test]
     fn every_cycle_balance_is_worked_back_from_the_issuers_statement() {
         let mut pending = transaction("pending", "2026-10-27", -9.0, "Shopping");
         pending.pending = true;
@@ -1240,7 +1292,7 @@ mod tests {
         let activity = Activity::new(
             vec![&posted, &pending, &wallet],
             Owner::Me,
-            Transaction::posted_date,
+            calendar::Basis::Posted,
         );
         let (start, end) = (day("2026-09-01"), day("2026-09-30"));
         assert_eq!(net(&activity, start, end, false), 3_000);

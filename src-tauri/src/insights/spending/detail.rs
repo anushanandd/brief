@@ -139,15 +139,16 @@ impl Scope<'_> {
         owned && (refund || spending_for(transaction, self.owner))
     }
 
-    /// Spending from `from` through `through` in whole cents, by transaction and date: whole
-    /// purchases, or with a focus only their parts in it.
+    /// Spending from `from` through `through` in whole cents, by transaction and its day for
+    /// `kind`: whole purchases, or with a focus only their parts in it.
     fn spends(
         &self,
+        kind: PeriodKind,
         from: NaiveDate,
         through: NaiveDate,
         focus: Option<&str>,
     ) -> Vec<(NaiveDate, &Transaction, i64)> {
-        self.activity
+        self.activity(kind)
             .dated
             .iter()
             .filter(|(date, transaction)| {
@@ -169,9 +170,15 @@ impl Scope<'_> {
     }
 
     /// The running total on each day from `from` through `through`.
-    fn running(&self, from: NaiveDate, through: NaiveDate, focus: Option<&str>) -> Vec<f64> {
+    fn running(
+        &self,
+        kind: PeriodKind,
+        from: NaiveDate,
+        through: NaiveDate,
+        focus: Option<&str>,
+    ) -> Vec<f64> {
         let mut by_day = BTreeMap::<NaiveDate, i64>::new();
-        for (date, _, cents) in self.spends(from, through, focus) {
+        for (date, _, cents) in self.spends(kind, from, through, focus) {
             *by_day.entry(date).or_default() += cents;
         }
         let mut total = 0;
@@ -210,10 +217,10 @@ impl Scope<'_> {
 
     /// What `period` lists and paces, for all of it or the category in `focus`.
     fn view(&self, period: &SpendingPeriod, focus: Option<&str>) -> PeriodView {
-        let (start, end) = (period.start, period.end);
-        let calendar = self.calendar(period.kind);
+        let (kind, start, end) = (period.kind, period.start, period.end);
+        let calendar = self.calendar(kind);
         let mut listed = self
-            .activity
+            .activity(kind)
             .dated
             .iter()
             .filter(|(date, transaction)| {
@@ -243,11 +250,12 @@ impl Scope<'_> {
             } else {
                 calendar.last_day(start, end)
             },
-            current: self.running(start, end, focus),
+            current: self.running(kind, start, end, focus),
             previous: if period.kind == PeriodKind::All {
                 Vec::new()
             } else {
                 self.running(
+                    kind,
                     calendar.previous_start(start),
                     start - Duration::days(1),
                     focus,
@@ -257,7 +265,7 @@ impl Scope<'_> {
                 Some(focus) => projected.categories.get(focus).copied(),
                 None => Some(projected.total),
             }),
-            days: self.pace_days(start, end, focus),
+            days: self.pace_days(kind, start, end, focus),
         };
         PeriodView {
             transaction_ids: listed
@@ -270,9 +278,15 @@ impl Scope<'_> {
     }
 
     /// Each day with spending, its purchases largest first.
-    fn pace_days(&self, start: NaiveDate, end: NaiveDate, focus: Option<&str>) -> Vec<PaceDay> {
+    fn pace_days(
+        &self,
+        kind: PeriodKind,
+        start: NaiveDate,
+        end: NaiveDate,
+        focus: Option<&str>,
+    ) -> Vec<PaceDay> {
         let mut days = BTreeMap::<NaiveDate, Vec<(String, i64)>>::new();
-        for (date, transaction, cents) in self.spends(start, end, focus) {
+        for (date, transaction, cents) in self.spends(kind, start, end, focus) {
             days.entry(date)
                 .or_default()
                 .push((transaction.id.clone(), cents));

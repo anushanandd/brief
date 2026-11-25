@@ -60,14 +60,12 @@ pub struct Plan {
     pub runway_months: Option<f64>,
 }
 
-/// Expense and reimbursement amounts per category in each calendar month, in cents.
+/// Expense and reimbursement amounts per category in each calendar month, in cents, each
+/// purchase in the month it was made, pending or posted.
 fn monthly_spending(transactions: &[Transaction]) -> BTreeMap<NaiveDate, BTreeMap<String, i64>> {
     let mut months = BTreeMap::<NaiveDate, BTreeMap<String, i64>>::new();
-    for transaction in transactions
-        .iter()
-        .filter(|transaction| !transaction.pending)
-    {
-        let Some(date) = calendar::transaction_date(transaction.posted_date()) else {
+    for transaction in transactions {
+        let Some(date) = calendar::Basis::Made.day(transaction) else {
             continue;
         };
         match transaction.kind() {

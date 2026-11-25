@@ -236,6 +236,23 @@ pub fn transaction_date(value: &str) -> Option<NaiveDate> {
         .map(|instant| instant.with_timezone(&Utc).date_naive())
 }
 
+/// Which day a transaction belongs to (decision 0029): a month, like the ledger, counts a
+/// purchase on the day it was made; a card's statement cycle counts it on the day it posted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basis {
+    Made,
+    Posted,
+}
+
+impl Basis {
+    pub fn day(self, transaction: &Transaction) -> Option<NaiveDate> {
+        transaction_date(match self {
+            Self::Made => &transaction.date,
+            Self::Posted => transaction.posted_date(),
+        })
+    }
+}
+
 /// Posted transactions dated through `today`, oldest first, and by id within a day.
 pub fn posted_through(
     transactions: &[Transaction],
@@ -245,7 +262,7 @@ pub fn posted_through(
         transactions
             .iter()
             .filter(|transaction| !transaction.pending),
-        Transaction::posted_date,
+        Basis::Posted,
         today,
     )
 }
@@ -255,17 +272,17 @@ pub fn made_through(
     transactions: &[Transaction],
     today: NaiveDate,
 ) -> Vec<(NaiveDate, &Transaction)> {
-    dated_through(transactions.iter(), |transaction| &transaction.date, today)
+    dated_through(transactions.iter(), Basis::Made, today)
 }
 
 fn dated_through<'a>(
     transactions: impl Iterator<Item = &'a Transaction>,
-    date: fn(&Transaction) -> &str,
+    basis: Basis,
     today: NaiveDate,
 ) -> Vec<(NaiveDate, &'a Transaction)> {
     let mut dated = transactions
         .filter_map(|transaction| {
-            let day = transaction_date(date(transaction))?;
+            let day = basis.day(transaction)?;
             (day <= today).then_some((day, transaction))
         })
         .collect::<Vec<_>>();
