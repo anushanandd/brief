@@ -325,7 +325,7 @@ impl ItemSync<'_> {
         let invalid = || self.invalid(ENDPOINT);
         let mut data = PlaidData::default();
         for mut account in required_array(&investments, "accounts").map_err(|_| invalid())? {
-            self.describe_account(&mut account, website, &fetched_at, None);
+            self.describe_account(&mut account, website, &fetched_at);
             data.investment_accounts.push(account);
         }
         data.holdings = required_array(&investments, "holdings").map_err(|_| invalid())?;
@@ -438,7 +438,7 @@ impl ItemSync<'_> {
             if !allowed_plaid_account(&account) {
                 continue;
             }
-            self.describe_account(&mut account, website, fetched_at, Some("cached"));
+            self.describe_account(&mut account, website, fetched_at);
             if let Some(id) = account_id(&account) {
                 if account.get("type").and_then(Value::as_str) == Some("credit") {
                     cash.credit_ids.push(id.clone());
@@ -497,14 +497,8 @@ impl ItemSync<'_> {
         }
     }
 
-    /// Names the institution on an account and stamps when its balance was fetched and how.
-    fn describe_account(
-        &self,
-        account: &mut Value,
-        website: Option<&str>,
-        fetched_at: &str,
-        balance_mode: Option<&str>,
-    ) {
+    /// Names the institution on an account and stamps when its balance was fetched.
+    fn describe_account(&self, account: &mut Value, website: Option<&str>, fetched_at: &str) {
         let Some(object) = account.as_object_mut() else {
             return;
         };
@@ -516,9 +510,6 @@ impl ItemSync<'_> {
             object.insert("institution_url".into(), website.into());
         }
         object.insert("balance_fetched_at".into(), fetched_at.into());
-        if let Some(mode) = balance_mode {
-            object.insert("balance_mode".into(), mode.into());
-        }
     }
 
     fn institution(&self, fallback: &'static str) -> &str {

@@ -12,12 +12,7 @@ observedOn?: Array<string>,
  * Fund units from an imported statement, at its latest price. They have no market price,
  * so they aren't holdings.
  */
-statementPositions?: Array<StatementPosition>, cashValue: number | null, investedValue: number | null, knownCostBasis: number | null, knownUnrealizedGain: number | null, knownUnrealizedGainPct: number | null, investmentIncomeYtd: number | null, saleProceedsYtd: number | null, salesYtd?: number, estimatedRealizedGainYtd: number | null, realizedGainCoverage?: string, costBasisCoverage?: string, balanceAsOf: string | null, currency: string | null, balanceFetchedAt: string | null, balanceSource: string | null, reportedBalance: number | null, positionsAsOf: string | null, activityAsOf: string | null, 
-/**
- * Unused since live balances were removed (always `cached`); it goes with R9's storage
- * changes.
- */
-balanceMode?: string, liability?: CreditLiability, 
+statementPositions?: Array<StatementPosition>, cashValue: number | null, investedValue: number | null, knownCostBasis: number | null, knownUnrealizedGain: number | null, knownUnrealizedGainPct: number | null, investmentIncomeYtd: number | null, saleProceedsYtd: number | null, salesYtd?: number, estimatedRealizedGainYtd: number | null, realizedGainCoverage?: string, costBasisCoverage?: string, balanceAsOf: string | null, currency: string | null, balanceFetchedAt: string | null, balanceSource: string | null, reportedBalance: number | null, positionsAsOf: string | null, activityAsOf: string | null, liability?: CreditLiability, 
 /**
  * Spendable cash after pending activity (deposits) or remaining credit (cards), as the
  * institution reports it. Absent when the institution doesn't calculate it.

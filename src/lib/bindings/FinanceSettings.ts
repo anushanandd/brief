@@ -101,10 +101,6 @@ retirement?: RetirementProfile,
  */
 plaidInvestmentTransactions: boolean, 
 /**
- * Unused since Recurring Transactions was removed; it goes with R9's storage changes.
- */
-plaidRecurring: boolean, 
-/**
  * Read Apple Wallet's records on this Mac. Off until turned on.
  */
 appleWallet?: boolean, 

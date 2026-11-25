@@ -122,7 +122,6 @@
     }
   },
   "plaidInvestmentTransactions": true,
-  "plaidRecurring": true,
   "appleWallet": true,
   "people": [
     {

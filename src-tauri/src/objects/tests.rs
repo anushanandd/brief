@@ -273,7 +273,6 @@ fn every_stored_field_has_a_place_to_be_seen() {
         "accountBalanceHistory",
         "observedNetWorthHistory",
         "possibleDuplicateAccounts",
-        "recurringStreams",
         "dividendHistory",
         "historyCheck",
         "statementReconciliation",

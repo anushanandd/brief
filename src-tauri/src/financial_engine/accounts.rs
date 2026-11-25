@@ -278,7 +278,6 @@ fn plaid_account(account: &PlaidAccount, parsed: &Parsed) -> Account {
         currency: account.balances.iso_currency_code.clone(),
         balance_as_of: account.balances.last_updated_datetime.clone(),
         balance_fetched_at: account.balance_fetched_at.clone(),
-        balance_mode: account.balance_mode.clone(),
         available_balance: usd_value(account.balances.available, currency).map(money),
         credit_limit: usd_value(account.balances.limit, currency)
             .filter(|limit| is_credit && limit.is_sign_positive() && !limit.is_zero())

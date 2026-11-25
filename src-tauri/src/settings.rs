@@ -92,8 +92,11 @@ pub struct FinanceSettings {
     /// Request Plaid Investments Transactions: free on Plaid's Trial plan, a monthly charge per
     /// connection on a paid one.
     pub plaid_investment_transactions: bool,
-    /// Unused since Recurring Transactions was removed; it goes with R9's storage changes.
-    pub plaid_recurring: bool,
+    /// Plaid Recurring Transactions was removed; settings saved with its switch still load and
+    /// drop the key.
+    #[serde(rename = "plaidRecurring", skip_serializing)]
+    #[ts(skip)]
+    pub retired_plaid_recurring: Option<IgnoredAny>,
     /// Read Apple Wallet's records on this Mac. Off until turned on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apple_wallet: bool,
@@ -758,7 +761,7 @@ impl FinanceSettings {
                 ..profile
             }),
             plaid_investment_transactions: self.plaid_investment_transactions,
-            plaid_recurring: self.plaid_recurring,
+            retired_plaid_recurring: None,
             apple_wallet: self.apple_wallet,
             retired_template_wording: None,
             people,
@@ -837,7 +840,6 @@ impl FinanceSettings {
             next.retirement = imported.retirement;
         }
         next.plaid_investment_transactions |= imported.plaid_investment_transactions;
-        next.plaid_recurring |= imported.plaid_recurring;
         next.apple_wallet |= imported.apple_wallet;
         for (id, treatment) in imported.account_tax_treatments {
             next.account_tax_treatments.entry(id).or_insert(treatment);
@@ -1151,6 +1153,22 @@ mod tests {
         assert!(settings.plaid_liabilities);
         let saved = serde_json::to_value(settings.normalized().unwrap()).unwrap();
         assert!(saved.get("categoryTargets").is_none());
+    }
+
+    #[test]
+    fn settings_saved_with_plaid_recurring_still_load_without_it() {
+        let settings: FinanceSettings =
+            serde_json::from_str(r#"{"plaidRecurring":true,"plaidLiabilities":true}"#).unwrap();
+        assert!(settings.plaid_liabilities);
+        let saved = serde_json::to_value(settings.normalized().unwrap()).unwrap();
+        assert!(saved.get("plaidRecurring").is_none());
+        // An import from an older build asks for nothing either.
+        let merged = FinanceSettings::default()
+            .merge_missing(serde_json::from_str(r#"{"plaidRecurring":true}"#).unwrap());
+        assert!(serde_json::to_value(merged)
+            .unwrap()
+            .get("plaidRecurring")
+            .is_none());
     }
 
     #[test]

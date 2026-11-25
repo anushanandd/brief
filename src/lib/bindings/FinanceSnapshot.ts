@@ -17,7 +17,6 @@ import type { PossibleDuplicateAccount } from "./PossibleDuplicateAccount";
 import type { Provenance } from "./Provenance";
 import type { ProviderSyncStatus } from "./ProviderSyncStatus";
 import type { Recovery } from "./Recovery";
-import type { RecurringStream } from "./RecurringStream";
 import type { StatementReconciliation } from "./StatementReconciliation";
 import type { Trade } from "./Trade";
 import type { Transaction } from "./Transaction";
@@ -38,10 +37,6 @@ closedAccounts?: Array<ClosedAccount>, insights?: Insights, places: PlacesStatus
  * different amount, ones that vanished, ones the bank amended, and new ones.
  */
 transactionChanges: Array<TransactionChange>, netWorthHistory: Array<Point>, netWorthHistoryEstimated: boolean, benchmarkHistory: Array<Point>, brokeragePerformance: Array<Performance>, accountBalanceHistory: Array<Performance>, observedNetWorthHistory: Array<Point>, possibleDuplicateAccounts: Array<PossibleDuplicateAccount>, 
-/**
- * Unused since Recurring Transactions was removed; it goes with R9's storage changes.
- */
-recurringStreams?: Array<RecurringStream>, 
 /**
  * Cash dividends per share for held symbols, from a year back through those announced.
  */

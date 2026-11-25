@@ -162,7 +162,6 @@ fn a_missed_bill_needs_attention_but_a_stopped_subscription_does_not() {
     snapshot.updated_at = "2026-09-16T12:00:00Z".into();
     snapshot.accounts = vec![account("plaid:checking", "cash", 9_000.0)];
     snapshot.transactions = transactions;
-    snapshot.recurring_streams.clear();
     let insights = derive(
         &mut snapshot,
         &FinanceSettings::default(),
@@ -1017,7 +1016,6 @@ fn a_new_price_continues_the_series() {
         snapshot.updated_at = "2026-09-16T12:00:00Z".into();
         snapshot.accounts = vec![account("plaid:checking", "cash", 9_000.0)];
         snapshot.transactions = transactions;
-        snapshot.recurring_streams.clear();
         derive(
             &mut snapshot,
             &FinanceSettings::default(),

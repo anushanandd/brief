@@ -362,7 +362,8 @@ fn card_statement_details_attach_only_to_matching_credit_accounts() {
             .clone()
     };
     let card = account("plaid:card");
-    assert_eq!(card["balanceMode"], "cached");
+    // A cache saved while live balances existed still names its mode; the account doesn't.
+    assert!(card.get("balanceMode").is_none());
     assert_eq!(card["value"], -40.0);
     assert_eq!(card["liability"]["lastStatementDate"], "2026-08-25");
     assert_eq!(card["liability"]["lastStatementBalance"], 123.45);

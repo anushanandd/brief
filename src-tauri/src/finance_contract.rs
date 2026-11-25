@@ -105,9 +105,6 @@ pub struct Snapshot {
     pub observed_net_worth_history: Vec<Point>,
     #[serde(default)]
     pub possible_duplicate_accounts: Vec<PossibleDuplicate>,
-    /// Unused since Recurring Transactions was removed; it goes with R9's storage changes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recurring_streams: Vec<RecurringStream>,
     /// Cash dividends per share for held symbols, from a year back through those announced.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dividend_history: Vec<DividendRecord>,
@@ -128,26 +125,6 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_change: Option<Change>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct RecurringStream {
-    pub stream_id: String,
-    pub account_id: String,
-    /// `in` or `out`.
-    pub direction: String,
-    pub description: String,
-    pub merchant_name: Option<String>,
-    /// Plaid's cadence, such as `MONTHLY` or `BIWEEKLY`.
-    pub frequency: String,
-    /// `MATURE`, `EARLY_DETECTION`, `TOMBSTONED`, or `UNKNOWN`.
-    pub status: String,
-    pub is_active: bool,
-    pub last_date: Option<String>,
-    pub predicted_next_date: Option<String>,
-    /// Plaid's sign: positive leaves the account.
-    pub average_amount: Option<f64>,
-    pub transaction_ids: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]
@@ -223,11 +200,6 @@ pub struct Account {
     pub positions_as_of: Option<String>,
     #[serde(default)]
     pub activity_as_of: Option<String>,
-    /// Unused since live balances were removed (always `cached`); it goes with R9's storage
-    /// changes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub balance_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub liability: Option<CreditLiability>,

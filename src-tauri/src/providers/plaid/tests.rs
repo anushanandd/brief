@@ -10,10 +10,8 @@ use crate::providers::tests::serve_locally;
 #[test]
 fn an_ordinary_or_background_refresh_calls_no_billed_plaid_endpoint() {
     let settings = crate::settings::FinanceSettings::default();
-    let saved_recurring = crate::settings::FinanceSettings {
-        plaid_recurring: true,
-        ..Default::default()
-    };
+    let saved_recurring: crate::settings::FinanceSettings =
+        serde_json::from_str(r#"{"plaidRecurring":true}"#).unwrap();
     for options in [
         PlaidSyncOptions::default(),
         crate::refresh::plaid_options(&settings),

@@ -38,8 +38,6 @@ pub(super) struct PlaidAccount {
     pub(super) institution_url: Option<String>,
     #[serde(default)]
     pub(super) balance_fetched_at: Option<String>,
-    #[serde(default)]
-    pub(super) balance_mode: Option<String>,
     pub(super) balances: PlaidBalances,
 }
 

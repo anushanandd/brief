@@ -345,7 +345,6 @@ pub fn project(
         wallet: wallet.summary,
         contribution_years,
         dividend_history,
-        recurring_streams: Vec::new(),
         account_links: account_links.clone(),
         last_change: change,
         provider_status: None,

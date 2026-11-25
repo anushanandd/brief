@@ -311,9 +311,6 @@ pub struct PlaidData {
     /// Investment accounts whose full available history of investment transactions was read.
     #[serde(default, rename = "investmentHistoryAccounts")]
     pub investment_history_accounts: Vec<String>,
-    /// Unused since Recurring Transactions was removed; it goes with R9's storage changes.
-    #[serde(default, rename = "recurringStreams")]
-    pub recurring_streams: Vec<Value>,
     #[serde(skip)]
     pub diagnostics: Vec<ProviderDiagnostic>,
 }
