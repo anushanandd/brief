@@ -249,6 +249,55 @@ fn a_backup_carries_documents_and_opens_them_on_another_mac_with_its_passphrase(
 }
 
 #[test]
+fn a_reread_keeps_a_kind_and_year_set_by_hand() {
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    let key = DocumentKey::generate();
+    let contents = b"synthetic form".to_vec();
+    let read = document(&contents);
+    let id = read.id.clone();
+    let unread = Document {
+        tax_year: None,
+        issuer: None,
+        ..read.clone()
+    };
+    storage
+        .add_documents(vec![(unread, key.seal(&id, &contents).unwrap())], &key)
+        .unwrap();
+    storage
+        .update_document(
+            &id,
+            DocumentChange {
+                kind: Some(Kind::TaxReturn),
+                form: Some("1040".into()),
+                ..DocumentChange::default()
+            },
+        )
+        .unwrap();
+    storage.replace_reading(read.clone()).unwrap();
+    let kept = &storage.data.documents[0];
+    assert_eq!(kept.kind, Kind::TaxReturn);
+    assert_eq!(kept.form.as_deref(), Some("1040"));
+    // What was never set comes from the new reading.
+    assert_eq!(kept.tax_year, Some(2025));
+    assert_eq!(kept.issuer.as_deref(), Some("Example"));
+
+    storage
+        .update_document(
+            &id,
+            DocumentChange {
+                tax_year: Some(2024),
+                ..DocumentChange::default()
+            },
+        )
+        .unwrap();
+    storage.replace_reading(read).unwrap();
+    assert_eq!(storage.data.documents[0].tax_year, Some(2024));
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn an_opened_copy_takes_its_types_extension() {
     let directory = directory();
     let mut storage = Storage::new(directory.clone()).unwrap();

@@ -213,8 +213,8 @@ impl Storage {
         )
     }
 
-    /// Replaces a document's reading with a new one, keeping every value the user typed and
-    /// whatever they set by hand.
+    /// Replaces a document's reading with a new one, keeping every value the user typed, the
+    /// account and person, and the kind, form, issuer, and tax year already saved.
     pub fn replace_reading(&mut self, read: Document) -> Result<Value, String> {
         self.ensure_writable()?;
         let mut next = self.data.documents.clone();
@@ -232,6 +232,15 @@ impl Storage {
             .and_then(|(file_id, csv)| self.reread_statement(file_id, csv.into_bytes()));
         *document = Document {
             fields,
+            // Nothing records which of these the user set, so a value already saved wins and
+            // a new reading only fills what was missing.
+            kind: match document.kind {
+                Kind::Other => read.kind,
+                kind => kind,
+            },
+            form: document.form.clone().or(read.form),
+            issuer: document.issuer.clone().or(read.issuer),
+            tax_year: document.tax_year.or(read.tax_year),
             account_id: document.account_id.clone().or(read.account_id),
             person: document.person.clone(),
             reviewed: document.reviewed,
