@@ -322,7 +322,7 @@ fn native_summary_contract_matches_the_renderer_fixture() {
             reaction_pct: Some(6.1),
             reaction_typical_pct: Some(2.6),
             expected_move_pct: Some(7.9),
-            line: brief::earnings_line("TEST", Some(0.42), Some(0.38), Some((6.1, 2.6))),
+            line: brief::earnings_line("TEST", Some(0.42), Some(0.38), Some((6.1, 2.6, 2))),
         }],
         expectations: vec![Expectation {
             ticker: "TEST".into(),

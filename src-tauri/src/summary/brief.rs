@@ -111,7 +111,7 @@ pub(super) fn earnings_line(
     ticker: &str,
     reported: Option<f64>,
     estimate: Option<f64>,
-    reaction: Option<(f64, f64)>,
+    reaction: Option<(f64, f64, usize)>,
 ) -> Vec<Span> {
     let mut line = vec![subject(ticker)];
     match (reported, estimate) {
@@ -149,12 +149,17 @@ pub(super) fn earnings_line(
         }
         _ => line.push(text(" reported its quarter.")),
     }
-    if let Some((own, typical)) = reaction.filter(|(_, typical)| *typical > 0.0) {
+    if let Some((own, typical, sessions)) = reaction.filter(|(_, typical, _)| *typical > 0.0) {
         let times = own.abs() / typical;
         if times >= 1.0 {
-            line.push(text(" Its own move over the next two sessions was "));
+            let (over, typical_span) = if sessions == 1 {
+                ("the next session", "day")
+            } else {
+                ("the next two sessions", "two days")
+            };
+            line.push(text(format!(" Its own move over {over} was ")));
             line.push(signed_pct(own));
-            line.push(text(format!(", {times:.1}× a typical two days.")));
+            line.push(text(format!(", {times:.1}× a typical {typical_span}.")));
         } else {
             line.push(text(" Its own move after was ordinary."));
         }
@@ -682,11 +687,16 @@ mod tests {
     #[test]
     fn an_earnings_report_reads_against_the_consensus_and_the_stocks_own_answer() {
         assert_eq!(
-            written(&earnings_line("TEST", Some(0.42), Some(0.38), Some((6.1, 2.6)))),
+            written(&earnings_line("TEST", Some(0.42), Some(0.38), Some((6.1, 2.6, 2)))),
             "TEST reported $0.42 a share, above the $0.38 analysts expected. Its own move over the next two sessions was +6.1%, 2.3× a typical two days."
         );
+        // A report with one session since is measured over that session.
         assert_eq!(
-            written(&earnings_line("TEST", Some(-0.18), Some(-0.18), Some((0.4, 2.6)))),
+            written(&earnings_line("TEST", Some(0.42), Some(0.38), Some((6.1, 2.6, 1)))),
+            "TEST reported $0.42 a share, above the $0.38 analysts expected. Its own move over the next session was +6.1%, 2.3× a typical day."
+        );
+        assert_eq!(
+            written(&earnings_line("TEST", Some(-0.18), Some(-0.18), Some((0.4, 2.6, 2)))),
             "TEST reported \u{2212}$0.18 a share, matching the \u{2212}$0.18 analysts expected. Its own move after was ordinary."
         );
         assert_eq!(

@@ -742,7 +742,7 @@ const HOLDING_REPORT_DAYS: i64 = 120;
 
 /// Each saved earnings report in reach, newest first: the period's for the portfolio, the
 /// latest for a holding. Its reaction is the stock's own move (its `own` layer) over the first
-/// session that could react and the next.
+/// session that could react and the next, or the first alone until the next has a record.
 fn earnings_digests(
     reports: &[(String, earnings::SavedReport)],
     evidence: &[Evidence],
@@ -796,6 +796,7 @@ fn earnings_digests(
                         .map(|(_, sigma)| sigma * sigma)
                         .sum::<f64>()
                         .sqrt(),
+                    own.len(),
                 )
             });
             let eps = quarter.and_then(|quarter| quarter.reported_eps);
@@ -824,9 +825,9 @@ fn earnings_digests(
                 release_read: report.release.is_some(),
                 release_url: report.release.as_ref().map(|release| release.url.clone()),
                 filing_url: report.filing.as_ref().map(|filing| filing.url.clone()),
-                reaction_pct: reaction.map(|(pct, _)| (pct * 100.0).round() / 100.0),
+                reaction_pct: reaction.map(|(pct, ..)| (pct * 100.0).round() / 100.0),
                 reaction_typical_pct: reaction
-                    .map(|(_, typical)| (typical * 100.0).round() / 100.0),
+                    .map(|(_, typical, _)| (typical * 100.0).round() / 100.0),
                 expected_move_pct: report.expected_move_pct,
                 line: brief::earnings_line(symbol, eps, estimate, reaction),
             })

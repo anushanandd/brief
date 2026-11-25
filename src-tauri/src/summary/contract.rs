@@ -88,8 +88,8 @@ pub struct EarningsDigest {
     pub release_read: bool,
     pub release_url: Option<String>,
     pub filing_url: Option<String>,
-    /// The stock's move net of its market and sector over the two sessions after the report,
-    /// in percent, beside its typical two-session move.
+    /// The stock's move net of its market and sector over the two sessions after the report
+    /// (one, until the second has traded), in percent, beside its typical move over as many.
     pub reaction_pct: Option<f64>,
     pub reaction_typical_pct: Option<f64>,
     /// The move the options market priced in before the report, in percent either way.

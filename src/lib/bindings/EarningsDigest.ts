@@ -35,8 +35,8 @@ guidanceBy: string | null,
  */
 releaseRead: boolean, releaseUrl: string | null, filingUrl: string | null, 
 /**
- * The stock's move net of its market and sector over the two sessions after the report,
- * in percent, beside its typical two-session move.
+ * The stock's move net of its market and sector over the two sessions after the report
+ * (one, until the second has traded), in percent, beside its typical move over as many.
  */
 reactionPct: number | null, reactionTypicalPct: number | null, 
 /**
