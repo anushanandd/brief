@@ -170,7 +170,6 @@ function FinancialBackup() {
           <span>Passphrase for documents on another Mac (optional, 8 or more characters)</span>
           <input
             type="password"
-            className="settings-number-input"
             autoComplete="new-password"
             aria-label="Backup passphrase for documents"
             value={passphrase}
@@ -211,7 +210,6 @@ function FinancialBackup() {
                 <span>Its documents were saved on another Mac. Enter the backup’s passphrase:</span>
                 <input
                   type="password"
-                  className="settings-number-input"
                   aria-label="Backup passphrase"
                   value={restorePassphrase}
                   onChange={(event) => setRestorePassphrase(event.target.value)}

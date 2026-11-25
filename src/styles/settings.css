@@ -50,7 +50,8 @@
   font-size: var(--type-meta);
   font-weight: 400;
 }
-.settings-account-table input {
+.settings-account-table input,
+.settings-number-input {
   width: 100%;
   min-width: 96px;
   height: var(--control-height);
@@ -64,6 +65,9 @@
 }
 .settings-account-table input[type='date'] {
   min-width: 136px;
+}
+.settings-number-input {
+  width: 144px;
 }
 .settings-account-table tbody th {
   min-width: 160px;
