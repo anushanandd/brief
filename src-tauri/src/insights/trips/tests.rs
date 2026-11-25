@@ -139,7 +139,7 @@ fn groups_away_purchases_into_a_trip_with_its_placeless_travel() {
             spent: 937.0,
             abroad: 0,
             flown: 1,
-            longest: trip.id.clone(),
+            longest: Some(trip.id.clone()),
         }]
     );
     assert!(!trip.ongoing && !trip.abroad);
@@ -359,6 +359,24 @@ fn a_trip_is_ongoing_only_while_recent() {
     ]);
     assert!(trips(&transactions, &[], day("2026-11-05")).trips[0].ongoing);
     assert!(!trips(&transactions, &[], day("2026-11-20")).trips[0].ongoing);
+}
+
+#[test]
+fn the_current_year_with_no_trips_totals_zero() {
+    let result = trips(&home_life(), &[], day("2026-09-20"));
+    assert!(result.trips.is_empty() && !result.bases.is_empty());
+    assert_eq!(
+        result.years,
+        [TripYear {
+            year: 2026,
+            count: 0,
+            days: 0,
+            spent: 0.0,
+            abroad: 0,
+            flown: 0,
+            longest: None,
+        }]
+    );
 }
 
 #[test]

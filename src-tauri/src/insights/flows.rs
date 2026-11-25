@@ -47,9 +47,12 @@ pub struct Totals {
 
 /// Each day's and each month's spending and income, by the date each transaction carries.
 /// Credits are neither; income, interest, and dividends are income; what native policy counts
-/// as spending is spent, a payment to a person included.
-pub fn calendar_totals(snapshot: &Snapshot) -> (Vec<Totals>, Vec<Totals>) {
+/// as spending is spent, a payment to a person included. Every day and month from the first
+/// transaction through `today` has an entry, zero when quiet; one before it has none, since
+/// what happened then is unknown.
+pub fn calendar_totals(snapshot: &Snapshot, today: NaiveDate) -> (Vec<Totals>, Vec<Totals>) {
     let mut days = std::collections::BTreeMap::<NaiveDate, (i64, i64)>::new();
+    let mut first = None::<NaiveDate>;
     for transaction in &snapshot.transactions {
         let (Some(classification), Some(date)) = (
             transaction.classification.as_ref(),
@@ -57,6 +60,7 @@ pub fn calendar_totals(snapshot: &Snapshot) -> (Vec<Totals>, Vec<Totals>) {
         ) else {
             continue;
         };
+        first = Some(first.map_or(date, |first| first.min(date)));
         if classification.credit {
             continue;
         }
@@ -65,14 +69,17 @@ pub fn calendar_totals(snapshot: &Snapshot) -> (Vec<Totals>, Vec<Totals>) {
             classification.mark,
             Mark::Income | Mark::Interest | Mark::Dividend
         );
-        let entry = days.entry(date).or_default();
-        if income {
-            if amount > 0 {
-                entry.1 += amount;
-            }
-        } else if classification.spending && amount < 0 {
-            entry.0 -= amount;
+        if income && amount > 0 {
+            days.entry(date).or_default().1 += amount;
+        } else if !income && classification.spending && amount < 0 {
+            days.entry(date).or_default().0 -= amount;
         }
+    }
+    for date in first.into_iter().flat_map(|first| first.iter_days()) {
+        if date > today {
+            break;
+        }
+        days.entry(date).or_default();
     }
     let totals = |period: String, (spent, income): (i64, i64)| Totals {
         period,
@@ -88,12 +95,10 @@ pub fn calendar_totals(snapshot: &Snapshot) -> (Vec<Totals>, Vec<Totals>) {
     }
     (
         days.into_iter()
-            .filter(|(_, sums)| *sums != (0, 0))
             .map(|(date, sums)| totals(date.to_string(), sums))
             .collect(),
         months
             .into_iter()
-            .filter(|(_, sums)| *sums != (0, 0))
             .map(|(month, sums)| totals(month, sums))
             .collect(),
     )
@@ -296,10 +301,12 @@ mod tests {
         );
         // The calendar's days and months: income is income, and a non-spending outflow is
         // neither.
-        let (days, months) = calendar_totals(&snapshot);
+        let (days, months) =
+            calendar_totals(&snapshot, NaiveDate::from_ymd_opt(2026, 9, 16).unwrap());
         let day = days.iter().find(|day| day.period == "2026-09-15").unwrap();
         assert_eq!((day.spent, day.income, day.net), (0.0, 100.0, 100.0));
-        assert!(days.iter().all(|day| day.period != "2026-09-10"));
+        let rent = days.iter().find(|day| day.period == "2026-09-10").unwrap();
+        assert_eq!((rent.spent, rent.income), (0.0, 0.0));
         let september = months
             .iter()
             .find(|month| month.period == "2026-09")
@@ -333,16 +340,32 @@ mod tests {
             value
         })
         .unwrap();
-        let (days, _) = calendar_totals(&snapshot);
+        let (days, months) = calendar_totals(&snapshot, day("2026-09-16"));
         // Counted on the date the transaction carries, not its posting date.
         assert_eq!(
-            days,
-            [Totals {
+            days[0],
+            Totals {
                 period: "2026-09-02".into(),
                 spent: 30.0,
                 income: 200.0,
                 net: 170.0,
-            }]
+            }
         );
+        // A quiet day inside the history is zero; one before it began has no total.
+        let on = |date: &str| days.iter().find(|totals| totals.period == date);
+        assert_eq!(on("2026-09-10").map(|totals| totals.spent), Some(0.0));
+        assert_eq!(days.len(), 15);
+        assert!(on("2026-09-01").is_none() && on("2026-09-17").is_none());
+        assert_eq!(
+            months
+                .iter()
+                .map(|month| month.period.as_str())
+                .collect::<Vec<_>>(),
+            ["2026-09"]
+        );
+    }
+
+    fn day(value: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap()
     }
 }

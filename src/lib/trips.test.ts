@@ -76,6 +76,21 @@ describe('trip year', () => {
     expect(tripYearTotals(undefined, 2026)).toBeUndefined()
   })
 
+  it('reads a year inside the history with no trips as zero, as Rust sends it', () => {
+    const quiet = {
+      trips: [],
+      years: [{ year: 2026, count: 0, days: 0, spent: 0, abroad: 0, flown: 0 }],
+    }
+    expect(tripYearTotals(quiet, 2026)).toEqual({
+      count: 0,
+      days: 0,
+      spent: 0,
+      abroad: 0,
+      flown: 0,
+      longest: undefined,
+    })
+  })
+
   it('colors trips in date order so neighbours differ', () => {
     const colors = tripColors([
       trip('later', '2026-05-01', '2026-05-02'),

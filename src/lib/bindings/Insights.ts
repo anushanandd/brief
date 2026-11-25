@@ -105,7 +105,8 @@ chartChanges: Array<ChartChanges>,
  */
 flows: Array<AccountFlows>, 
 /**
- * Each day's and month's spending and income across every account, for the calendar.
+ * Each day's and month's spending and income across every account, for the calendar: every
+ * day and month of the history, zero when quiet.
  */
 activityDays: Array<Totals>, activityMonths: Array<Totals>, returns: Array<AccountReturns>, 
 /**

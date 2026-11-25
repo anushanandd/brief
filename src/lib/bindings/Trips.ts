@@ -9,7 +9,8 @@ export type Trips = {
  */
 trips: Array<Trip>, 
 /**
- * Each year with a trip, newest first.
+ * Each year from the history's first through this one, newest first; zero in a year
+ * without trips.
  */
 years: Array<TripYear>, 
 /**

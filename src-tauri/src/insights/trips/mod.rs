@@ -60,8 +60,10 @@ pub struct TripYear {
     pub spent: f64,
     pub abroad: usize,
     pub flown: usize,
-    /// The longest trip's ID; the newest when tied.
-    pub longest: String,
+    /// The longest trip's ID; the newest when tied. None in a year without trips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub longest: Option<String>,
 }
 
 /// One calendar day of a trip, including the days without a purchase.
@@ -169,7 +171,8 @@ pub struct TripBase {
 pub struct Trips {
     /// Newest first.
     pub trips: Vec<Trip>,
-    /// Each year with a trip, newest first.
+    /// Each year from the history's first through this one, newest first; zero in a year
+    /// without trips.
     pub years: Vec<TripYear>,
     /// The bases, oldest first, when there was enough to find them.
     pub bases: Vec<TripBase>,
@@ -180,26 +183,30 @@ fn day_count(trip: &Trip) -> i64 {
     (trip.end - trip.start).num_days() + 1
 }
 
-/// Each year's trips summed, from trips newest first.
-fn years(trips: &[Trip]) -> Vec<TripYear> {
-    let mut years: Vec<TripYear> = Vec::new();
+/// Each year's trips summed, from trips newest first, for every year `covered` spans.
+fn years(trips: &[Trip], covered: std::ops::RangeInclusive<i32>) -> Vec<TripYear> {
+    let mut years = covered
+        .rev()
+        .map(|year| TripYear {
+            year,
+            count: 0,
+            days: 0,
+            spent: 0.0,
+            abroad: 0,
+            flown: 0,
+            longest: None,
+        })
+        .collect::<Vec<_>>();
     for trip in trips {
         let year = trip.start.year();
-        if years.last().is_none_or(|last| last.year != year) {
-            years.push(TripYear {
-                year,
-                count: 0,
-                days: 0,
-                spent: 0.0,
-                abroad: 0,
-                flown: 0,
-                longest: trip.id.clone(),
-            });
-        }
-        let entry = years.last_mut().expect("pushed above");
-        let longest = trips.iter().find(|other| other.id == entry.longest);
-        if longest.is_some_and(|longest| day_count(trip) > day_count(longest)) {
-            entry.longest = trip.id.clone();
+        let Some(entry) = years.iter_mut().find(|entry| entry.year == year) else {
+            continue;
+        };
+        let longest = trips
+            .iter()
+            .find(|other| Some(&other.id) == entry.longest.as_ref());
+        if longest.is_none_or(|longest| day_count(trip) > day_count(longest)) {
+            entry.longest = Some(trip.id.clone());
         }
         entry.count += 1;
         entry.days += day_count(trip);
@@ -432,8 +439,12 @@ pub fn trips(
         .map(|(run, booked)| trip(run, booked, &context))
         .collect::<Vec<_>>();
     trips.reverse();
+    let first = dated.iter().map(|(date, _)| date.year()).min();
     Trips {
-        years: years(&trips),
+        years: years(
+            &trips,
+            first.map_or(today.year(), |first| first.min(today.year()))..=today.year(),
+        ),
         trips,
         bases: bases
             .iter()

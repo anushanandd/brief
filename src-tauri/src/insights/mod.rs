@@ -199,7 +199,8 @@ pub struct Insights {
     pub chart_changes: Vec<chart_change::ChartChanges>,
     /// What moved through each account over each chart period.
     pub flows: Vec<flows::AccountFlows>,
-    /// Each day's and month's spending and income across every account, for the calendar.
+    /// Each day's and month's spending and income across every account, for the calendar: every
+    /// day and month of the history, zero when quiet.
     pub activity_days: Vec<flows::Totals>,
     pub activity_months: Vec<flows::Totals>,
     pub returns: Vec<returns::AccountReturns>,
@@ -533,7 +534,7 @@ pub fn derive_with_documents(
             .as_ref()
             .map_or(&snapshot.net_worth_history, |total| &total.history),
     );
-    let (activity_days, activity_months) = flows::calendar_totals(snapshot);
+    let (activity_days, activity_months) = flows::calendar_totals(snapshot, today);
     let chart_changes = chart_change::changes(
         &chart_change::series(
             snapshot,

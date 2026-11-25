@@ -276,7 +276,8 @@ function CalendarView({ data, alphaVantage }: { data: FinanceSnapshot; alphaVant
   )
 
   const dayActivities = spentByDay.get(day) ?? []
-  // Each day's and month's spending and income, as Rust summed them; one it didn't is unknown.
+  // Each day's and month's spending and income, as Rust summed them: zero on a quiet day of the
+  // history, and none, so unknown, before it began.
   const totalsOn = (date: string) =>
     data.insights?.activityDays.find(({ period }) => period === date)
   const totals = totalsOn(day)
