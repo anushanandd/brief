@@ -387,14 +387,8 @@ fn place(row: &Row) -> Option<OverturePlace> {
     })
 }
 
-/// The places in `area` from one file: its footer, then the column chunks Brief reads of the
-/// row groups that meet the area.
-async fn read_file(
-    client: &reqwest::Client,
-    url: &str,
-    area: Area,
-) -> Result<Vec<OverturePlace>, String> {
-    let (tail, length) = range(client, url, "-65536").await?;
+/// Where a Parquet file's footer starts and how long it is, from the file's length and its tail.
+fn footer_span(length: u64, tail: &[u8]) -> Result<(u64, u64), String> {
     if tail.len() < 8 || &tail[tail.len() - 4..] != b"PAR1" {
         return Err("An Overture file isn't Parquet".into());
     }
@@ -403,7 +397,21 @@ async fn read_file(
             .try_into()
             .unwrap_or_default(),
     ) as u64;
-    let footer_start = length - footer - 8;
+    let start = length
+        .checked_sub(footer + 8)
+        .ok_or("An Overture file's footer is longer than the file")?;
+    Ok((start, footer))
+}
+
+/// The places in `area` from one file: its footer, then the column chunks Brief reads of the
+/// row groups that meet the area.
+async fn read_file(
+    client: &reqwest::Client,
+    url: &str,
+    area: Area,
+) -> Result<Vec<OverturePlace>, String> {
+    let (tail, length) = range(client, url, "-65536").await?;
+    let (footer_start, footer) = footer_span(length, &tail)?;
     let footer_bytes = if footer + 8 <= tail.len() as u64 {
         tail.slice(tail.len() - footer as usize - 8..)
     } else {
@@ -411,8 +419,10 @@ async fn read_file(
             .await?
             .0
     };
-    let metadata = ParquetMetaDataReader::decode_metadata(&footer_bytes[..footer as usize])
-        .map_err(|_| "An Overture file's footer can't be read")?;
+    let metadata = footer_bytes
+        .get(..footer as usize)
+        .and_then(|bytes| ParquetMetaDataReader::decode_metadata(bytes).ok())
+        .ok_or("An Overture file's footer can't be read")?;
     let selected = metadata
         .row_groups()
         .iter()
@@ -488,6 +498,14 @@ pub async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_footer_longer_than_the_file_is_an_error() {
+        let mut tail = 100u32.to_le_bytes().to_vec();
+        tail.extend_from_slice(b"PAR1");
+        assert!(footer_span(50, &tail).is_err());
+        assert_eq!(footer_span(200, &tail), Ok((92, 100)));
+    }
 
     /// Reads a real area from the current release. Run on demand: it needs the network.
     #[tokio::test]
