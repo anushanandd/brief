@@ -395,6 +395,7 @@ it('puts gains, the next long-term date, and lots in the Taxes inspector', async
       lots: [
         {
           acquired: '2025-03-10',
+          holdingStart: '2025-03-10',
           units: 5,
           cost: 1000,
           value: 1500,
@@ -402,7 +403,23 @@ it('puts gains, the next long-term date, and lots in the Taxes inspector', async
           longTerm: true,
           longTermOn: '2026-03-11',
         },
-        { acquired: '2026-08-30', units: 2, cost: 700, longTerm: false, longTermOn: '2027-08-31' },
+        {
+          acquired: '2026-08-30',
+          holdingStart: '2026-08-30',
+          units: 2,
+          cost: 700,
+          longTerm: false,
+          longTermOn: '2027-08-31',
+        },
+        // A wash sale's replacement carries the shares it replaced back to when they were bought.
+        {
+          acquired: '2026-06-15',
+          holdingStart: '2025-03-17',
+          units: 1,
+          cost: 100,
+          longTerm: true,
+          longTermOn: '2026-03-18',
+        },
       ],
     },
   ]
@@ -414,6 +431,8 @@ it('puts gains, the next long-term date, and lots in the Taxes inspector', async
   expect(html).toContain('<td class="sensitive-value positive">$500.00</td>')
   expect(html).toContain('Long')
   expect(html).toContain('Short · long Aug 31, 2027')
+  expect(html).toContain('Jun 15, 2026<small>Held from Mar 17, 2025 by a wash sale</small>')
+  expect(html).not.toContain('Held from Mar 10, 2025')
   expect(html).toContain('Unavailable')
   // The count is personal, so screen privacy blurs it.
   expect(html).toContain(

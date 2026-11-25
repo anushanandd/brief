@@ -206,7 +206,7 @@ fn position_ticker(position: &SnapPosition) -> Option<String> {
 /// The shares a buy, reinvestment, or sale adds, negative for a sale.
 fn trade_shares(trade: &Trade) -> Option<Decimal> {
     let kind = trade.r#type.to_ascii_uppercase();
-    let shares = trade.units.and_then(decimal_f64).unwrap_or_default().abs();
+    let shares = trade.units.and_then(decimal_f64).unwrap_or_default();
     if kind.contains("BUY") || kind.contains("REINVEST") {
         Some(shares)
     } else if kind.contains("SELL") {

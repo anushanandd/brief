@@ -355,7 +355,14 @@ pub fn derive_with_documents(
     let allocation = allocation::allocation(holdings, accounts);
     let securities =
         allocation::security_holdings(holdings, allocation.as_ref().map(|value| value.total));
-    let mut lots = lots::lots(holdings, trades, today);
+    // Accounts Brief doesn't know, like a statement-only account, are taxable.
+    let taxable = |id: &str| {
+        accounts
+            .iter()
+            .find(|account| account.id == id)
+            .is_none_or(|account| account.taxable())
+    };
+    let mut lots = lots::lots(holdings, trades, &taxable, today);
     for position in &mut lots {
         position.tax_deferred = accounts
             .iter()

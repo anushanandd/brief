@@ -468,7 +468,12 @@ export function SecurityTaxes({ data, ticker }: { data: FinanceSnapshot; ticker:
                 <tbody>
                   {position.lots.map((lot) => (
                     <tr key={`${lot.acquired}:${lot.units}:${lot.cost}`}>
-                      <th scope="row">{formatDay(lot.acquired)}</th>
+                      <th scope="row">
+                        {formatDay(lot.acquired)}
+                        {lot.holdingStart !== lot.acquired ? (
+                          <small>Held from {formatDay(lot.holdingStart)} by a wash sale</small>
+                        ) : null}
+                      </th>
                       <td className="sensitive-value">{formatShares(lot.units)}</td>
                       <td className="sensitive-value">{formatCurrency(lot.cost)}</td>
                       <td className={`sensitive-value ${valueTone(lot.gain)}`}>

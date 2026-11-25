@@ -478,9 +478,7 @@ impl Shares {
             } else {
                 continue;
             };
-            let units = trade
-                .units
-                .filter(|units| units.is_finite() && *units > 0.0)?;
+            let units = trade.units.filter(|units| units.is_finite())?;
             changes.push((day, sign * units));
         }
         let shares = Self {

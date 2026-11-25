@@ -717,6 +717,28 @@
       "ticker": "MSFT",
       "type": "SELL",
       "units": 4
+    },
+    {
+      "account": "Individual brokerage",
+      "accountId": "fidelity",
+      "amount": -2703.7,
+      "date": "2026-05-01",
+      "id": "trade-5",
+      "price": 270.37,
+      "ticker": "AAPL",
+      "type": "BUY",
+      "units": 10
+    },
+    {
+      "account": "Individual brokerage",
+      "accountId": "fidelity",
+      "amount": -1528.0,
+      "date": "2025-05-01",
+      "id": "trade-6",
+      "price": 382.0,
+      "ticker": "MSFT",
+      "type": "BUY",
+      "units": 4
     }
   ],
   "transactions": [

@@ -118,9 +118,7 @@ pub(super) fn activity(
                 date: listed_date(&trade.date),
                 side,
                 ticker: trade.ticker.clone().unwrap_or_default(),
-                units: trade
-                    .units
-                    .filter(|units| units.is_finite() && *units > 0.0),
+                units: trade.units.filter(|units| units.is_finite()),
                 amount: (minor_units(trade.amount.abs()) as f64) / 100.0,
                 realized_gain: (*side == "sell")
                     .then_some(trade.estimated_realized_gain)

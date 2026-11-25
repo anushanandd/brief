@@ -5,16 +5,17 @@
 //! carries the year's federal withholding to December and sets it against the federal tax and
 //! the estimated-tax safe harbors, and the typed income stays the basis without one.
 //!
-//! Gains come from the first-in-first-out estimate on saved trades. A loss sale is a wash
-//! sale when the same ticker is bought in any account within 30 days either side; a
-//! replacement in a tax-advantaged account makes the loss permanent. Replacement shares are
-//! matched oldest first and each replaces at most one sale's shares. Unclassified dividends
+//! Gains come from the one replay of the saved trades (`financial_engine::replay`), for the
+//! sales the engine could estimate: first-in-first-out, with a wash sale's disallowed loss
+//! added to its replacement shares' basis, so it returns when they are sold, and lost for
+//! good when they were bought in a tax-advantaged account. Unclassified dividends
 //! make the estimate a range, from all qualified to all ordinary. Rates come from
 //! `tax-tables.json`; a year without tables has no estimate. Amounts sum in whole cents.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use chrono::{Datelike, Duration, Months, NaiveDate};
+use rust_decimal::{prelude::ToPrimitive, Decimal};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -22,13 +23,11 @@ use super::calendar;
 use super::lots::PositionLots;
 use crate::finance_contract::Transaction;
 use crate::finance_contract::{Account, Trade};
+use crate::financial_engine::{replay, Replay, Sale, WASH_DAYS};
 use crate::numeric::round2;
 use crate::numeric::{from_minor, minor_units};
 use crate::settings::TaxProfile;
 use crate::transaction_policy::Kind;
-
-/// A purchase this close to a loss sale, before or after, replaces the shares sold.
-pub const WASH_DAYS: i64 = 30;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -494,107 +493,65 @@ fn trade_date(trade: &Trade) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(&trade.date, "%Y-%m-%d").ok()
 }
 
-/// Wash sales among loss sales in taxable accounts, and the open windows of recent ones.
+fn dollars(value: Decimal) -> f64 {
+    crate::numeric::cents(value).to_f64().unwrap_or_default()
+}
+
+/// A sale the replay explains whose gain the engine estimated (`add_estimated_realized_gains`
+/// judged its account's history whole and its position explained), in a taxable account.
+fn estimated<'a>(
+    replay: &'a Replay,
+    trades: &'a [Trade],
+    taxable: &dyn Fn(&str) -> bool,
+) -> Vec<(&'a Sale, &'a Trade)> {
+    replay
+        .sales
+        .iter()
+        .map(|sale| (sale, &trades[sale.index]))
+        .filter(|(_, trade)| trade.estimated_realized_gain.is_some())
+        .filter(|(_, trade)| taxable(&trade.account_id))
+        .collect()
+}
+
+/// The replay's wash sales, and the open windows of recent loss sales nothing has replaced.
 fn wash_sales(
+    replay: &Replay,
     trades: &[Trade],
     taxable: &dyn Fn(&str) -> bool,
     today: NaiveDate,
 ) -> (Vec<WashSale>, Vec<WashWindow>) {
-    let mut ordered = trades
-        .iter()
-        .filter_map(|trade| Some((trade_date(trade)?, ticker(trade)?, trade)))
-        .collect::<Vec<_>>();
-    ordered.sort_by(|left, right| left.0.cmp(&right.0).then(left.2.id.cmp(&right.2.id)));
-    // Each purchase's shares not yet matched to an earlier loss sale.
-    let mut unused = ordered
-        .iter()
-        .map(|(_, _, trade)| trade.units.map(f64::abs).unwrap_or(0.0))
-        .collect::<Vec<_>>();
     let mut washes = Vec::new();
     let mut windows = Vec::new();
-    for (position, (date, symbol, trade)) in ordered.iter().enumerate() {
-        let Some(gain) = trade.estimated_realized_gain.filter(|gain| *gain < 0.0) else {
+    for (sale, trade) in estimated(replay, trades, taxable) {
+        let (Some(date), Some(symbol)) = (trade_date(trade), ticker(trade)) else {
             continue;
         };
-        if !sale(trade) || !taxable(&trade.account_id) {
+        let loss = dollars(sale.loss());
+        if loss >= 0.0 {
             continue;
         }
-        let sold = trade.units.map(f64::abs).filter(|units| *units > 0.0);
-        let Some(sold) = sold else {
-            continue;
-        };
-        // Shares left in this account after the sale: FIFO sells the oldest, so recent
-        // purchases are what remains, and only those can replace the shares sold.
-        let remaining = ordered[..=position]
-            .iter()
-            .filter(|(_, other, candidate)| {
-                other == symbol && candidate.account_id == trade.account_id
-            })
-            .map(|(_, _, candidate)| {
-                let units = candidate.units.map(f64::abs).unwrap_or(0.0);
-                if purchase(candidate) {
-                    units
-                } else if sale(candidate) {
-                    -units
-                } else {
-                    0.0
-                }
-            })
-            .sum::<f64>()
-            .max(0.0);
-        // Replacement shares are matched in the order bought, and each share replaces
-        // at most one sale: what an earlier loss sale consumed is gone for this one.
-        let mut needed = sold;
-        let mut same_cap = remaining;
-        let mut replacements = Vec::new();
-        let mut permanent = false;
-        for (index, (other_date, other, candidate)) in ordered.iter().enumerate() {
-            if needed <= 0.0 {
-                break;
-            }
-            if other != symbol
-                || candidate.id == trade.id
-                || !purchase(candidate)
-                || (*other_date - *date).num_days().abs() > WASH_DAYS
-            {
-                continue;
-            }
-            let mut take = unused[index].min(needed);
-            if candidate.account_id == trade.account_id && other_date <= date {
-                take = take.min(same_cap);
-                same_cap -= take;
-            }
-            if take <= 0.0 {
-                continue;
-            }
-            unused[index] -= take;
-            needed -= take;
-            permanent |= !taxable(&candidate.account_id);
-            replacements.push(candidate.id.clone());
-        }
-        let replaced = sold - needed;
-        if replaced <= 0.0 {
-            if (today - *date).num_days() <= WASH_DAYS && *date <= today {
+        if sale.disallowed.is_zero() {
+            if (today - date).num_days() <= WASH_DAYS && date <= today {
                 windows.push(WashWindow {
                     sale_id: trade.id.clone(),
-                    ticker: symbol.clone(),
+                    ticker: symbol,
                     account_id: trade.account_id.clone(),
-                    sold_on: *date,
-                    until: *date + Duration::days(WASH_DAYS),
-                    loss: gain,
+                    sold_on: date,
+                    until: date + Duration::days(WASH_DAYS),
+                    loss,
                 });
             }
             continue;
         }
         washes.push(WashSale {
             sale_id: trade.id.clone(),
-            ticker: symbol.clone(),
+            ticker: symbol,
             account_id: trade.account_id.clone(),
-            date: *date,
-            loss: gain,
-            disallowed: round2(-gain * replaced / sold),
-            replacement_trade_ids: replacements,
-            permanent,
+            date,
+            loss,
+            disallowed: dollars(sale.disallowed),
+            replacement_trade_ids: sale.replacements.clone(),
+            permanent: sale.permanent,
         });
     }
     (washes, windows)
@@ -646,7 +603,8 @@ pub fn taxes(inputs: TaxInputs, today: NaiveDate) -> Taxes {
         .collect::<BTreeMap<_, _>>();
     // Accounts Brief doesn't know, like a statement-only account, are taxable.
     let taxable = |id: &str| treatments.get(id).copied().unwrap_or(true);
-    let (washes, wash_windows) = wash_sales(trades, &taxable, today);
+    let replay = replay(trades, &taxable);
+    let (washes, wash_windows) = wash_sales(&replay, trades, &taxable, today);
     let first_activity = transactions
         .iter()
         .filter_map(|transaction| calendar::transaction_date(&transaction.date))
@@ -680,7 +638,7 @@ pub fn taxes(inputs: TaxInputs, today: NaiveDate) -> Taxes {
     for year in years {
         let in_year = |date: NaiveDate| date.year() == year && date <= today;
         let earned = Earned::in_year(transactions, &taxable, &|_, date| in_year(date));
-        let (realized, short, long) = realized(trades, &washes, &taxable, &in_year);
+        let (realized, short, long) = realized(&replay, trades, &taxable, &in_year);
         let tables = TABLES.years.get(&year);
         let estimate = profile
             .zip(tables)
@@ -1104,42 +1062,34 @@ impl Earned {
     }
 }
 
-/// A year's sales in taxable accounts, with wash-sale losses returned to the parts that lost.
-/// Also returns the short- and long-term gains in cents.
+/// A year's sales in taxable accounts against their basis, wash sales' disallowed losses
+/// returned to the parts that lost. Also returns the short- and long-term gains in cents.
 fn realized(
+    replay: &Replay,
     trades: &[Trade],
-    washes: &[WashSale],
     taxable: &dyn Fn(&str) -> bool,
     in_year: &dyn Fn(NaiveDate) -> bool,
 ) -> (Realized, i64, i64) {
     let mut realized = Realized::default();
     let (mut short, mut long) = (0_i64, 0_i64);
+    let estimated = estimated(replay, trades, taxable);
     for trade in trades.iter().filter(|trade| {
         sale(trade) && taxable(&trade.account_id) && trade_date(trade).is_some_and(in_year)
     }) {
         realized.sales += 1;
-        match (
-            trade.estimated_short_term_gain,
-            trade.estimated_long_term_gain,
-        ) {
-            (Some(short_term), Some(long_term)) => {
-                let (mut short_part, mut long_part) =
-                    (minor_units(short_term), minor_units(long_term));
-                if let Some(wash) = washes.iter().find(|wash| wash.sale_id == trade.id) {
-                    // The disallowed loss comes back to the parts that lost, in proportion.
-                    let disallowed = minor_units(wash.disallowed);
-                    let losing = short_part.min(0) + long_part.min(0);
-                    if losing < 0 {
-                        let to_short = disallowed * short_part.min(0) / losing;
-                        short_part += to_short;
-                        long_part += disallowed - to_short;
-                    }
-                    realized.wash_disallowed += wash.disallowed;
-                }
-                short += short_part;
-                long += long_part;
+        match estimated
+            .iter()
+            .find(|(_, estimated)| std::ptr::eq(*estimated, trade))
+        {
+            Some((sale, _)) => {
+                let (short_part, long_part) = sale.gains(true);
+                // The short-term part is the remainder, so the two parts sum to the gain.
+                let long_cents = minor_units(dollars(long_part));
+                short += minor_units(dollars(short_part + long_part)) - long_cents;
+                long += long_cents;
+                realized.wash_disallowed += dollars(sale.disallowed);
             }
-            _ => {
+            None => {
                 realized.unestimated_sales += 1;
                 realized.unestimated_proceeds += trade.amount.abs();
             }
@@ -1313,36 +1263,39 @@ mod tests {
         );
     }
 
+    /// A trade of TEST at `price` a share; every sale is one the engine estimated.
+    fn priced(id: &str, kind: &str, date: &str, account: &str, units: f64, price: f64) -> Trade {
+        let estimated = (kind == "SELL").then_some((0.0, 0.0));
+        let mut trade = trade(id, kind, date, account, units, estimated);
+        trade.amount = units * price;
+        trade.price = Some(price);
+        trade
+    }
+
+    fn washes(
+        trades: &[Trade],
+        taxable: &dyn Fn(&str) -> bool,
+        today: NaiveDate,
+    ) -> (Vec<WashSale>, Vec<WashWindow>) {
+        wash_sales(&replay(trades, taxable), trades, taxable, today)
+    }
+
     #[test]
     fn finds_wash_sales_across_accounts_and_leaves_clean_windows_open() {
         let trades = [
-            trade("buy", "BUY", "2026-01-05", "taxable", 10.0, None),
+            priced("buy", "BUY", "2026-01-05", "taxable", 10.0, 100.0),
             // A loss sale replaced by half as many shares in the IRA 30 days later.
-            trade(
-                "loss",
-                "SELL",
-                "2026-06-01",
-                "taxable",
-                10.0,
-                Some((-400.0, 0.0)),
-            ),
-            trade("ira-buy", "BUY", "2026-07-01", "ira", 5.0, None),
+            priced("loss", "SELL", "2026-06-01", "taxable", 10.0, 60.0),
+            priced("ira-buy", "BUY", "2026-07-01", "ira", 5.0, 100.0),
             // Day 31 after the first sale, so not its replacement; but 30 days before the
             // next one, whose FIFO sale leaves three of these shares held: those replace it.
-            trade("buy-2", "BUY", "2026-07-02", "taxable", 4.0, None),
-            trade(
-                "loss-2",
-                "SELL",
-                "2026-08-01",
-                "taxable",
-                4.0,
-                Some((-120.0, 0.0)),
-            ),
-            trade("late", "BUY", "2026-09-01", "taxable", 1.0, None),
-            trade("buy-3", "BUY", "2026-04-01", "taxable", 3.0, None),
+            priced("buy-2", "BUY", "2026-07-02", "taxable", 4.0, 100.0),
+            priced("loss-2", "SELL", "2026-08-01", "taxable", 4.0, 70.0),
+            priced("late", "BUY", "2026-09-01", "taxable", 1.0, 100.0),
+            priced("buy-3", "BUY", "2026-04-01", "taxable", 3.0, 100.0),
         ];
         let taxable = |id: &str| id != "ira";
-        let (washes, windows) = wash_sales(&trades, &taxable, day("2026-09-20"));
+        let (washes, windows) = washes(&trades, &taxable, day("2026-09-20"));
         let first = washes.iter().find(|wash| wash.sale_id == "loss").unwrap();
         assert_eq!(first.disallowed, 200.0);
         assert!(first.permanent);
@@ -1356,17 +1309,10 @@ mod tests {
 
         // A recent loss with no replacement yet leaves its window open.
         let open = [
-            trade("buy", "BUY", "2026-04-01", "taxable", 3.0, None),
-            trade(
-                "loss",
-                "SELL",
-                "2026-09-10",
-                "taxable",
-                2.0,
-                Some((-30.0, -20.0)),
-            ),
+            priced("buy", "BUY", "2026-04-01", "taxable", 3.0, 100.0),
+            priced("loss", "SELL", "2026-09-10", "taxable", 2.0, 75.0),
         ];
-        let (washes, windows) = wash_sales(&open, &taxable, day("2026-09-20"));
+        let (washes, windows) = self::washes(&open, &taxable, day("2026-09-20"));
         assert!(washes.is_empty());
         assert_eq!(windows.len(), 1);
         assert_eq!(
@@ -1376,26 +1322,97 @@ mod tests {
         assert_eq!(windows[0].loss, -50.0);
     }
 
+    #[test]
+    fn a_disallowed_loss_comes_back_when_the_replacement_is_sold() {
+        let trades = [
+            priced("buy", "BUY", "2025-03-03", "taxable", 10.0, 100.0),
+            priced("loss", "SELL", "2026-06-01", "taxable", 10.0, 60.0),
+            priced("rebuy", "BUY", "2026-06-15", "taxable", 10.0, 60.0),
+            priced("sold", "SELL", "2026-12-01", "taxable", 10.0, 60.0),
+        ];
+        let result = taxes(
+            TaxInputs {
+                transactions: &[],
+                trades: &trades,
+                accounts: &[account("taxable", "taxable")],
+                positions: &mut [],
+                harvestable: &[],
+                profile: None,
+            },
+            day("2026-12-31"),
+        );
+        let realized = &result.years[0].realized;
+        assert_eq!(realized.wash_disallowed, 400.0);
+        // The replacement carries the loss and the first lot's holding period.
+        assert_eq!((realized.short_term, realized.long_term), (0.0, -400.0));
+    }
+
+    /// A sale the engine estimated, after the purchases that give it these short- and
+    /// long-term gains: each part sells for $100,000 from a lot bought 60 or 400 days before.
+    /// It trades its own ticker, so no other sale is a wash sale with it.
+    fn sold(id: &str, date: &str, account: &str, units: f64, gains: (f64, f64)) -> Vec<Trade> {
+        let lot = |term: &str, days: i64, units: f64, gain: f64| Trade {
+            id: format!("{id}-{term}"),
+            r#type: "BUY".into(),
+            date: (day(date) - Duration::days(days)).to_string(),
+            amount: -(100_000.0 - gain),
+            ..trade(id, "BUY", date, account, units, None)
+        };
+        let mut trades = match gains {
+            (short, 0.0) => vec![lot("short", 60, units, short)],
+            (0.0, long) => vec![lot("long", 400, units, long)],
+            (short, long) => vec![
+                lot("long", 400, units / 2.0, long),
+                lot("short", 60, units / 2.0, short),
+            ],
+        };
+        let parts = trades.len() as f64;
+        trades.push(Trade {
+            amount: 100_000.0 * parts,
+            ..trade(id, "SELL", date, account, units, Some(gains))
+        });
+        for trade in &mut trades {
+            trade.ticker = Some(id.to_ascii_uppercase());
+            trade.price = None;
+        }
+        trades
+    }
+
     /// Shares replaced by `wash`, from a sale losing $10 a share.
     fn replaced_units(wash: &WashSale) -> f64 {
         wash.disallowed / 10.0
     }
 
-    fn loss(id: &str, date: &str, account: &str, units: f64) -> Trade {
-        trade(id, "SELL", date, account, units, Some((-10.0 * units, 0.0)))
+    /// A sale losing $10 a share, after the purchase it sells, long enough before that it
+    /// replaces nothing.
+    fn loss(id: &str, date: &str, account: &str, units: f64) -> [Trade; 2] {
+        [
+            priced(
+                &format!("base-{id}"),
+                "BUY",
+                "2026-01-02",
+                account,
+                units,
+                100.0,
+            ),
+            priced(id, "SELL", date, account, units, 90.0),
+        ]
     }
 
     #[test]
     fn one_purchase_replaces_shares_of_only_one_loss_sale() {
         let taxable = |id: &str| id != "ira";
         let today = day("2026-12-31");
+        let buy =
+            |id: &str, date: &str, units: f64| [priced(id, "BUY", date, "other", units, 100.0)];
         // One 10-share buy near two 10-share loss sales elsewhere: it replaces the first.
         let trades = [
-            loss("loss-1", "2026-06-01", "taxable", 10.0),
-            trade("buy", "BUY", "2026-06-10", "other", 10.0, None),
-            loss("loss-2", "2026-06-20", "taxable", 10.0),
-        ];
-        let (washes, _) = wash_sales(&trades, &taxable, today);
+            &loss("loss-1", "2026-06-01", "taxable", 10.0)[..],
+            &buy("buy", "2026-06-10", 10.0),
+            &loss("loss-2", "2026-06-20", "taxable", 10.0),
+        ]
+        .concat();
+        let (washes, _) = self::washes(&trades, &taxable, today);
         assert_eq!(washes.len(), 1);
         assert_eq!(washes[0].sale_id, "loss-1");
         assert_eq!(washes[0].disallowed, 100.0);
@@ -1403,12 +1420,13 @@ mod tests {
         // Six shares bought: the first sale takes them, the second gets the rest of a
         // later buy, and neither disallows more than was bought.
         let trades = [
-            loss("loss-1", "2026-06-01", "taxable", 4.0),
-            trade("buy", "BUY", "2026-06-10", "other", 6.0, None),
-            loss("loss-2", "2026-06-20", "taxable", 10.0),
-            trade("buy-2", "BUY", "2026-06-25", "other", 1.0, None),
-        ];
-        let (washes, _) = wash_sales(&trades, &taxable, today);
+            &loss("loss-1", "2026-06-01", "taxable", 4.0)[..],
+            &buy("buy", "2026-06-10", 6.0),
+            &loss("loss-2", "2026-06-20", "taxable", 10.0),
+            &buy("buy-2", "2026-06-25", 1.0),
+        ]
+        .concat();
+        let (washes, _) = self::washes(&trades, &taxable, today);
         let by_id = |id: &str| washes.iter().find(|wash| wash.sale_id == id).unwrap();
         assert_eq!(by_id("loss-1").disallowed, 40.0);
         assert_eq!(by_id("loss-1").replacement_trade_ids, ["buy"]);
@@ -1420,11 +1438,12 @@ mod tests {
     fn an_ira_purchase_consumed_by_one_sale_leaves_the_next_window_open() {
         let taxable = |id: &str| id != "ira";
         let trades = [
-            loss("loss-1", "2026-09-01", "taxable", 5.0),
-            trade("ira-buy", "BUY", "2026-09-05", "ira", 5.0, None),
-            loss("loss-2", "2026-09-10", "taxable", 5.0),
-        ];
-        let (washes, windows) = wash_sales(&trades, &taxable, day("2026-09-20"));
+            &loss("loss-1", "2026-09-01", "taxable", 5.0)[..],
+            &[priced("ira-buy", "BUY", "2026-09-05", "ira", 5.0, 100.0)],
+            &loss("loss-2", "2026-09-10", "taxable", 5.0),
+        ]
+        .concat();
+        let (washes, windows) = self::washes(&trades, &taxable, day("2026-09-20"));
         assert_eq!(washes.len(), 1);
         assert_eq!(washes[0].sale_id, "loss-1");
         assert!(washes[0].permanent);
@@ -1447,24 +1466,25 @@ mod tests {
         let accounts = ["taxable", "other", "ira"];
         for case in 0..300 {
             let trades = (0..2 + next(8))
-                .map(|index| {
+                .flat_map(|index| {
                     let date = day("2026-03-01") + Duration::days(next(90) as i64);
                     let date = date.format("%Y-%m-%d").to_string();
                     let account = accounts[next(3) as usize];
                     let units = (1 + next(10)) as f64;
                     let id = format!("{case}-{index}");
                     if next(2) == 0 {
-                        trade(&id, "BUY", &date, account, units, None)
+                        vec![priced(&id, "BUY", &date, account, units, 100.0)]
                     } else {
-                        loss(&id, &date, account, units)
+                        loss(&id, &date, account, units).to_vec()
                     }
                 })
                 .collect::<Vec<_>>();
-            let (washes, _) = wash_sales(&trades, &taxable, day("2026-12-31"));
+            let (washes, _) = self::washes(&trades, &taxable, day("2026-12-31"));
             let disallowed = washes.iter().map(replaced_units).sum::<f64>();
+            // The purchases each loss sale sells come months before any could replace it.
             let bought = trades
                 .iter()
-                .filter(|trade| purchase(trade))
+                .filter(|trade| purchase(trade) && !trade.id.starts_with("base-"))
                 .filter_map(|trade| trade.units)
                 .sum::<f64>();
             assert!(disallowed <= bought + 1e-9, "case {case}: {trades:?}");
@@ -1510,17 +1530,7 @@ mod tests {
             // Income inside a Roth is not taxed.
             income("roth", "dividend", "2026-06-30", "roth", 9_999.0, None),
         ];
-        let trades = [
-            trade("buy", "BUY", "2025-01-02", "taxable", 10.0, None),
-            trade(
-                "sale",
-                "SELL",
-                "2026-05-01",
-                "taxable",
-                10.0,
-                Some((-1_000.0, 4_000.0)),
-            ),
-        ];
+        let trades = sold("sale", "2026-05-01", "taxable", 10.0, (-1_000.0, 4_000.0));
         let result = taxes(
             TaxInputs {
                 transactions: &transactions,
@@ -1559,17 +1569,7 @@ mod tests {
             (27.0, 20.0)
         );
 
-        let losing = [
-            trade("buy", "BUY", "2026-01-02", "taxable", 10.0, None),
-            trade(
-                "sale",
-                "SELL",
-                "2026-05-01",
-                "taxable",
-                10.0,
-                Some((-5_000.0, 0.0)),
-            ),
-        ];
+        let losing = sold("sale", "2026-05-01", "taxable", 10.0, (-5_000.0, 0.0));
         let result = taxes(
             TaxInputs {
                 transactions: &[],
@@ -1613,14 +1613,7 @@ mod tests {
             2_000.0,
             Some("capitalGain"),
         )];
-        let trades = [trade(
-            "sale",
-            "SELL",
-            "2026-05-01",
-            "taxable",
-            10.0,
-            Some((-5_000.0, 0.0)),
-        )];
+        let trades = sold("sale", "2026-05-01", "taxable", 10.0, (-5_000.0, 0.0));
         let result = taxes(
             TaxInputs {
                 transactions: &transactions,
@@ -1647,14 +1640,7 @@ mod tests {
 
     /// This year's estimate for gains alone on `base` of taxable income, single, no state tax.
     fn estimate_for(base: f64, short: f64, long: f64) -> TaxEstimate {
-        let trades = [trade(
-            "sale",
-            "SELL",
-            "2026-05-01",
-            "taxable",
-            10.0,
-            Some((short, long)),
-        )];
+        let trades = sold("sale", "2026-05-01", "taxable", 10.0, (short, long));
         taxes(
             TaxInputs {
                 transactions: &[],
@@ -1729,14 +1715,7 @@ mod tests {
             10_000.0,
             None,
         )];
-        let trades = [trade(
-            "sale",
-            "SELL",
-            "2026-05-01",
-            "taxable",
-            10.0,
-            Some((-5_000.0, 0.0)),
-        )];
+        let trades = sold("sale", "2026-05-01", "taxable", 10.0, (-5_000.0, 0.0));
         let estimate = taxes(
             TaxInputs {
                 transactions: &transactions,
@@ -1765,6 +1744,7 @@ mod tests {
                 .iter()
                 .map(|(gain, long_term)| super::super::lots::Lot {
                     acquired: day("2025-01-02"),
+                    holding_start: day("2025-01-02"),
                     units: 1.0,
                     cost: 100.0,
                     value: Some(100.0 + gain),
@@ -1874,14 +1854,7 @@ mod tests {
         // to later years and saves nothing this year.
         assert_eq!(savings(&[]), [Some(660.0), Some(660.0)]);
         // A $15,000 short-term gain is offset first, then $3,000 more.
-        let gain = [trade(
-            "gain",
-            "SELL",
-            "2026-05-01",
-            "taxable",
-            10.0,
-            Some((15_000.0, 0.0)),
-        )];
+        let gain = sold("gain", "2026-05-01", "taxable", 10.0, (15_000.0, 0.0));
         assert_eq!(savings(&gain), [Some(3_960.0), Some(3_960.0)]);
     }
 
@@ -1960,32 +1933,13 @@ mod tests {
             pending,
         ];
         let trades = [
-            trade(
-                "sold-2025",
-                "SELL",
-                "2025-11-03",
-                "taxable",
-                1.0,
-                Some((25.0, 0.0)),
-            ),
-            trade(
-                "sold-2026",
-                "SELL",
-                "2026-04-03",
-                "taxable",
-                1.0,
-                Some((0.0, -40.0)),
-            ),
-            trade(
-                "ira-sale",
-                "SELL",
-                "2026-04-03",
-                "ira",
-                1.0,
-                Some((500.0, 0.0)),
-            ),
-            trade("unknown", "SELL", "2026-05-03", "taxable", 2.0, None),
-        ];
+            sold("sold-2025", "2025-11-03", "taxable", 1.0, (25.0, 0.0)),
+            sold("sold-2026", "2026-04-03", "taxable", 1.0, (0.0, -40.0)),
+            sold("ira-sale", "2026-04-03", "ira", 1.0, (500.0, 0.0)),
+            // A sale of shares no saved trade bought can't be estimated.
+            vec![trade("unknown", "SELL", "2026-05-03", "taxable", 2.0, None)],
+        ]
+        .concat();
         let result = taxes(
             TaxInputs {
                 transactions: &transactions,

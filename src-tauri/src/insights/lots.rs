@@ -1,20 +1,28 @@
-//! Open tax lots per position, rebuilt first-in-first-out from the saved trade history, and
-//! the day's largest movers. Lots are an estimate: brokers may use another method, and a
-//! position whose shares the history does not explain is marked partial, never padded.
+//! Open tax lots per position, from the one replay of the saved trades
+//! (`financial_engine::replay`: first-in-first-out, with wash sales' basis and holding
+//! period), and the day's largest movers. Lots are an estimate: brokers may use another
+//! method, and a position whose shares the history does not explain is marked partial, never
+//! padded.
 use std::collections::BTreeMap;
 
-use chrono::{Months, NaiveDate};
+use chrono::NaiveDate;
+use rust_decimal::prelude::ToPrimitive;
 use serde::Serialize;
 use ts_rs::TS;
 
 use crate::finance_contract::{Holding, Trade};
+use crate::financial_engine::{long_term_on, OpenLot};
 use crate::numeric::{from_minor, minor_units};
 
 #[derive(Clone, Debug, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Lot {
     pub acquired: NaiveDate,
+    /// When the holding period began: earlier than `acquired` when the shares replaced ones a
+    /// wash sale sold, whose holding period they carry on.
+    pub holding_start: NaiveDate,
     pub units: f64,
+    /// The tax basis: what the shares cost, plus any loss a wash sale added to it.
     pub cost: f64,
     /// Units at the position's saved price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,9 +128,17 @@ fn round_units(units: f64) -> f64 {
     (units * 1_000_000.0).round() / 1_000_000.0
 }
 
-/// Open lots for every position with at least one saved purchase.
-pub fn lots(holdings: &[Holding], trades: &[Trade], today: NaiveDate) -> Vec<PositionLots> {
-    let mut history = BTreeMap::<(&str, &str), Vec<(NaiveDate, &Trade)>>::new();
+/// Open lots for every position with at least one saved purchase, from the one replay of the
+/// trades (`financial_engine::replay`); `taxable` says which accounts' losses wash sales can
+/// disallow.
+pub fn lots(
+    holdings: &[Holding],
+    trades: &[Trade],
+    taxable: &dyn Fn(&str) -> bool,
+    today: NaiveDate,
+) -> Vec<PositionLots> {
+    let replay = crate::financial_engine::replay(trades, taxable);
+    let mut history = BTreeMap::<(&str, String), Vec<(NaiveDate, &Trade)>>::new();
     for trade in trades {
         let (Some(ticker), Some(date)) = (
             trade.ticker.as_deref(),
@@ -134,57 +150,51 @@ pub fn lots(holdings: &[Holding], trades: &[Trade], today: NaiveDate) -> Vec<Pos
             continue;
         };
         history
-            .entry((trade.account_id.as_str(), ticker))
+            .entry((
+                trade.account_id.as_str(),
+                ticker.trim().to_ascii_uppercase(),
+            ))
             .or_default()
             .push((date, trade));
     }
     holdings
         .iter()
         .filter_map(|holding| {
+            let ticker = holding.ticker.trim().to_ascii_uppercase();
             let mut trades = history
-                .get(&(holding.account_id.as_str(), holding.ticker.as_str()))?
+                .get(&(holding.account_id.as_str(), ticker.clone()))?
                 .clone();
             trades.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.id.cmp(&right.1.id)));
-            // (acquired, units, cost in cents), oldest first.
-            let mut open = Vec::<(NaiveDate, f64, i64)>::new();
             let since = trades.first()?.0;
             // Money in (purchases) and out (sales) by days since the first trade.
-            let mut flows = Vec::<(i64, f64)>::new();
-            for (date, trade) in trades {
-                let kind = trade.r#type.to_ascii_uppercase();
-                let units = trade.units.filter(|units| *units > 0.0)?;
-                let amount = if trade.amount != 0.0 {
-                    minor_units(trade.amount.abs())
-                } else {
-                    minor_units(units * trade.price?)
-                };
-                if kind.contains("BUY") || kind.contains("REINVEST") {
-                    let cost = amount;
-                    flows.push(((date - since).num_days(), from_minor(cost)));
-                    open.push((date, units, cost));
-                } else if kind.contains("SELL") {
-                    flows.push(((date - since).num_days(), -from_minor(amount)));
-                    let mut remaining = units;
-                    while remaining > 1e-9 {
-                        // A sale of shares the history never bought leaves the earlier lots
-                        // unknowable, so this position has no lot view.
-                        let (_, held, cost) = open.first_mut()?;
-                        if *held <= remaining + 1e-9 {
-                            remaining -= *held;
-                            open.remove(0);
-                        } else {
-                            let kept = (*held - remaining) / *held;
-                            *cost = (*cost as f64 * kept).round() as i64;
-                            *held -= remaining;
-                            remaining = 0.0;
-                        }
+            let flows = trades
+                .iter()
+                .filter_map(|(date, trade)| {
+                    let kind = trade.r#type.to_ascii_uppercase();
+                    let amount = if trade.amount != 0.0 {
+                        from_minor(minor_units(trade.amount.abs()))
+                    } else {
+                        from_minor(minor_units(trade.units? * trade.price?))
+                    };
+                    let days = (*date - since).num_days();
+                    if kind.contains("BUY") || kind.contains("REINVEST") {
+                        Some((days, amount))
+                    } else {
+                        kind.contains("SELL").then_some((days, -amount))
                     }
-                }
-            }
+                })
+                .collect::<Vec<_>>();
+            // A position whose history the replay can't explain has no lots in it.
+            let open = replay
+                .open
+                .iter()
+                .filter(|lot| lot.account_id == holding.account_id && lot.ticker == ticker)
+                .collect::<Vec<_>>();
             if open.is_empty() {
                 return None;
             }
-            let tracked = open.iter().map(|(_, units, _)| units).sum::<f64>();
+            let units = |lot: &OpenLot| lot.units.to_f64().unwrap_or_default();
+            let tracked = open.iter().map(|lot| units(lot)).sum::<f64>();
             let shares = holding.shares?;
             let untracked = shares - tracked;
             // More tracked shares than held means the history and the position disagree.
@@ -194,14 +204,14 @@ pub fn lots(holdings: &[Holding], trades: &[Trade], today: NaiveDate) -> Vec<Pos
             let complete = untracked.abs() <= 1e-3 * shares.max(1.0);
             let lots = open
                 .into_iter()
-                .map(|(acquired, units, cost)| {
+                .map(|lot| {
+                    let units = units(lot);
+                    let cost = minor_units(lot.basis().to_f64().unwrap_or_default());
                     let value = holding.price.map(|price| minor_units(units * price));
-                    let long_term_on = acquired
-                        .checked_add_months(Months::new(12))
-                        .and_then(|date| date.succ_opt())
-                        .unwrap_or(acquired);
+                    let long_term_on = long_term_on(lot.holding_start);
                     Lot {
-                        acquired,
+                        acquired: lot.acquired,
+                        holding_start: lot.holding_start,
                         units: round_units(units),
                         cost: from_minor(cost),
                         value: value.map(from_minor),
@@ -364,6 +374,11 @@ mod tests {
         NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap()
     }
 
+    /// Lots with every account taxable.
+    fn lots(holdings: &[Holding], trades: &[Trade], today: NaiveDate) -> Vec<PositionLots> {
+        super::lots(holdings, trades, &|_| true, today)
+    }
+
     #[test]
     fn sales_consume_the_oldest_shares_and_terms_turn_long_after_a_year_and_a_day() {
         let trades = [
@@ -385,6 +400,7 @@ mod tests {
             vec![
                 Lot {
                     acquired: day("2025-09-16"),
+                    holding_start: day("2025-09-16"),
                     units: 6.0,
                     cost: 900.0,
                     value: Some(1_260.0),
@@ -396,6 +412,7 @@ mod tests {
                 },
                 Lot {
                     acquired: day("2026-06-01"),
+                    holding_start: day("2026-06-01"),
                     units: 1.0,
                     cost: 200.0,
                     value: Some(210.0),
@@ -530,7 +547,7 @@ mod return_tests {
         .unwrap();
         let today = NaiveDate::from_ymd_opt(2026, 9, 16).unwrap();
         assert_eq!(
-            lots(&[holding], &[trade], today)[0].money_weighted_pct,
+            lots(&[holding], &[trade], &|_| true, today)[0].money_weighted_pct,
             Some(10.0)
         );
     }

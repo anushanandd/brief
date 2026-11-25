@@ -59,8 +59,9 @@ const COLORS: [&str; 6] = [
 const SPENDING_COLORS: [&str; 6] = [
     "#477d75", "#4f78a8", "#b58a3f", "#7d6da5", "#a45f79", "#79924b",
 ];
+pub(crate) use gains::{long_term_on, replay, OpenLot, Replay, Sale, WASH_DAYS};
 pub(crate) use imported::{card, provider_activity, reconciles};
-pub(crate) const CALCULATION_VERSION: u32 = 46;
+pub(crate) const CALCULATION_VERSION: u32 = 47;
 /// Daily history is bounded; anything that starts further back starts here.
 const MAX_HISTORY_DAYS: i64 = 366 * 15;
 
@@ -194,13 +195,24 @@ pub fn project(
         .iter()
         .map(|id| format!("plaid:{id}"))
         .collect::<BTreeSet<_>>();
-    add_estimated_realized_gains(&mut trades, &holdings, &|account_id: &str| {
-        if account_id.starts_with("plaid:") {
-            plaid_history.contains(account_id)
-        } else {
-            sync.snaptrade.activity_complete
-        }
-    });
+    add_estimated_realized_gains(
+        &mut trades,
+        &holdings,
+        &|account_id: &str| {
+            if account_id.starts_with("plaid:") {
+                plaid_history.contains(account_id)
+            } else {
+                sync.snaptrade.activity_complete
+            }
+        },
+        // Accounts Brief doesn't know, like a statement-only account, are taxable.
+        &|account_id: &str| {
+            accounts
+                .iter()
+                .find(|account| account.id == account_id)
+                .is_none_or(Account::taxable)
+        },
+    );
     let dividend_history = dividend_history(&sync.corporate_actions, &holdings, calendar_date);
 
     let today = today.to_string();
