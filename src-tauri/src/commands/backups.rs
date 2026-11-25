@@ -10,10 +10,13 @@ use crate::{documents::crypto, storage, AppState};
 #[tauri::command]
 pub(crate) async fn recover_finance_state(
     restore: bool,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     let _refresh = state.refresh.lock().await;
-    state.storage()?.recover(restore)
+    let snapshot = state.storage()?.recover(restore)?;
+    super::finance::settings_replaced(&app);
+    Ok(snapshot)
 }
 
 /// A passphrase lets a backup's documents open on another Mac; a short one would be guessed.
@@ -70,6 +73,7 @@ pub(crate) struct Restored {
 pub(crate) async fn restore_finance_backup(
     path: String,
     passphrase: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Restored, String> {
     let _refresh = state.refresh.lock().await;
@@ -78,18 +82,22 @@ pub(crate) async fn restore_finance_backup(
     let key = tauri::async_runtime::spawn_blocking(|| crypto::keychain_key(true))
         .await
         .map_err(|_| "Could not read the document key")??;
-    let mut storage = state.storage()?;
-    let locked_documents = storage.import_backup(
-        &PathBuf::from(path),
-        key.as_ref(),
-        passphrase
-            .as_deref()
-            .filter(|passphrase| !passphrase.is_empty()),
-    )?;
-    Ok(Restored {
-        snapshot: storage.snapshot()?,
-        locked_documents,
-    })
+    let restored = {
+        let mut storage = state.storage()?;
+        let locked_documents = storage.import_backup(
+            &PathBuf::from(path),
+            key.as_ref(),
+            passphrase
+                .as_deref()
+                .filter(|passphrase| !passphrase.is_empty()),
+        )?;
+        Restored {
+            snapshot: storage.snapshot()?,
+            locked_documents,
+        }
+    };
+    super::finance::settings_replaced(&app);
+    Ok(restored)
 }
 
 /// Clears the finance database, its retained copies, and every cache; Keychain credentials
@@ -105,7 +113,10 @@ pub(crate) async fn erase_finance_state(
         .path()
         .app_data_dir()
         .map_err(|_| "App data directory unavailable")?;
-    erase_everything(&state, &directory, crate::event_calendar::remove_events).await
+    let snapshot =
+        erase_everything(&state, &directory, crate::event_calendar::remove_events).await?;
+    super::finance::settings_replaced(&app);
+    Ok(snapshot)
 }
 
 /// Erases what Brief wrote. First the copies outside its folder, while settings still name

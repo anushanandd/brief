@@ -202,15 +202,22 @@ pub(crate) fn save_finance_settings(
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     let saved = state.storage()?.save_settings(settings, importing)?;
-    // The menu bar item follows background refresh, which this save may have changed. The save
-    // runs off the main thread; the tray is built back on it.
+    settings_replaced(&app);
+    Ok(saved)
+}
+
+/// Brings what follows the saved settings outside the store up to date, after a save, restore,
+/// erase, or recovery replaced them. The caller must not hold the storage lock.
+pub(crate) fn settings_replaced(app: &AppHandle) {
+    // The menu bar item follows background refresh. It is built on the main thread, which
+    // never takes the storage lock, so the setting is read here first.
+    let enabled = background::enabled(app);
     let tray = app.clone();
-    let _ = app.run_on_main_thread(move || notify::sync_tray(&tray, background::enabled(&tray)));
+    let _ = app.run_on_main_thread(move || notify::sync_tray(&tray, enabled));
     // Sync, account names, and benefit visibility all change the Brief calendar.
     crate::event_calendar::sync_in_background(app.clone());
     // Turning the catalog on, or removing a card's rules, leaves a card for it to cover.
-    super::card_rules::apply_in_background(app);
-    Ok(saved)
+    super::card_rules::apply_in_background(app.clone());
 }
 
 /// Reads a card product's benefit rules from a file the user chose, and checks that they
