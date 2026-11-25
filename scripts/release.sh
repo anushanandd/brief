@@ -89,6 +89,13 @@ if [ "$publish" = true ]; then
     echo "v$version is already released. Raise the version in src-tauri/tauri.conf.json first." >&2
     exit 1
   fi
+  previous="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+  notes="$(git log --format='- %s' "${previous:+$previous..}HEAD")"
+  # The notes go public, so they meet the private denylist before minutes of building.
+  if ! printf '%s\n' "$notes" | sh .githooks/denylist.sh release text; then
+    echo "Reword those commits before publishing; the notes are their subjects." >&2
+    exit 1
+  fi
   bundles=app,dmg
 fi
 
@@ -107,8 +114,7 @@ if [ "$publish" = true ]; then
 
   work="$(/usr/bin/mktemp -d)"
   trap '/bin/rm -rf "$work"' EXIT
-  previous="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
-  git log --format='- %s' "${previous:+$previous..}HEAD" >"$work/notes.md"
+  printf '%s\n' "$notes" >"$work/notes.md"
   tarball="$bundle/macos/Brief.app.tar.gz"
   /usr/bin/jq -n \
     --arg version "$version" \
