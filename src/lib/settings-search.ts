@@ -150,6 +150,16 @@ export const settingsSections: readonly SettingsSection[] = [
       },
       { id: 'tax-state-rate', title: 'State income tax', keywords: 'state rate percent' },
       {
+        id: 'tax-carryover',
+        title: 'Short-term loss carried into this year',
+        keywords: 'capital loss carryover carry over schedule d',
+      },
+      {
+        id: 'tax-carryover-long',
+        title: 'Long-term loss carried into this year',
+        keywords: 'capital loss carryover carry over schedule d',
+      },
+      {
         id: 'account-tax-treatment',
         title: 'Account tax treatment',
         keywords: 'taxable tax-deferred tax-free roth ira hsa 529 retirement 401k pre-tax',

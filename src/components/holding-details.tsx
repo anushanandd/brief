@@ -501,6 +501,9 @@ export function SecurityTaxes({ data, ticker }: { data: FinanceSnapshot; ticker:
       )}
       <p className="portfolio-note">
         FIFO estimate; your broker may differ.{' '}
+        {withTax && !taxes?.years[0]?.estimate?.carryIn
+          ? 'Tax if sold leaves out any loss carried from last year. '
+          : null}
         {taxes?.hasProfile ? null : (
           <SettingsLink target="tax-filing-status">Add tax profile</SettingsLink>
         )}{' '}

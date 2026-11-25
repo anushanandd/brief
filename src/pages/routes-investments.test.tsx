@@ -387,8 +387,9 @@ it('shows an estimate as a range while dividends are unclassified', async () => 
             state: 325,
             marginalRate: 27,
             capitalGainsRate: 20,
-            lossDeduction: 0,
-            lossCarryover: 0,
+            lossDeduction: 3_000,
+            shortTermCarryover: 0,
+            longTermCarryover: 2_000,
           },
         },
       ],
@@ -406,6 +407,11 @@ it('shows an estimate as a range while dividends are unclassified', async () => 
   )
   expect(html).toContain('A range until dividends are classified.')
   expect(html).not.toContain('Add tax profile')
+  // What carries out keeps its character; what came in from 2025 isn't known.
+  expect(html).toContain('Carries to 2027')
+  expect(html).toContain('$2,000.00 long-term')
+  expect(html).toContain('Leaves out any loss carried from 2025.')
+  expect(html).toContain('href="#settings/tax-carryover"')
   // Without a pay statement this year, the typed income is the only basis.
   expect(html).toContain('Stacked on the taxable income you typed')
   expect(html).not.toContain('aria-label="Withholding"')

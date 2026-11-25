@@ -180,9 +180,24 @@ pub struct TaxEstimate {
     /// Rates the next dollar would pay, in percent.
     pub marginal_rate: f64,
     pub capital_gains_rate: f64,
-    /// A net capital loss deducted from ordinary income, and what carries to next year.
+    /// A net capital loss deducted from ordinary income, and what carries to next year by
+    /// character (Schedule D's Capital Loss Carryover Worksheet).
     pub loss_deduction: f64,
-    pub loss_carryover: f64,
+    pub short_term_carryover: f64,
+    pub long_term_carryover: f64,
+    /// Losses carried in from the year before; absent when they aren't known, so the estimate
+    /// leaves out any carryover from earlier years.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub carry_in: Option<Carryover>,
+}
+
+/// Capital losses carried into a year, as positive amounts.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Carryover {
+    pub short_term: f64,
+    pub long_term: f64,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, TS)]
@@ -404,16 +419,28 @@ struct Scenario {
     marginal_rate: f64,
     capital_gains_rate: f64,
     loss_deduction: f64,
-    loss_carryover: f64,
+    short_term_carryover: f64,
+    long_term_carryover: f64,
 }
 
-fn scenario(profile: &TaxProfile, year: &YearTables, income: &Income) -> Option<Scenario> {
+/// The year's tax on `income`, with the short- and long-term losses `carry_in` brings from the
+/// year before (positive cents) netted in first, keeping their character (26 U.S.C. 1212(b)).
+fn scenario(
+    profile: &TaxProfile,
+    year: &YearTables,
+    income: &Income,
+    carry_in: Option<(i64, i64)>,
+) -> Option<Scenario> {
     let status = profile.filing_status.as_str();
     let brackets = year.ordinary.get(status)?;
     let bands = *year.capital_gains.get(status)?;
     let limit = *TABLES.capital_loss_limit.get(status)?;
     let threshold = *TABLES.niit_thresholds.get(status)?;
-    let (short, long) = (from_minor(income.short_term), from_minor(income.long_term));
+    let (short_in, long_in) = carry_in.unwrap_or_default();
+    let (short, long) = (
+        from_minor(income.short_term - short_in),
+        from_minor(income.long_term - long_in),
+    );
     // Net short against long, then deduct a net loss up to the limit.
     let net = short + long;
     let (ordinary_gain, preferential_gain, loss) = if short >= 0.0 && long >= 0.0 {
@@ -451,6 +478,20 @@ fn scenario(profile: &TaxProfile, year: &YearTables, income: &Income) -> Option<
     let state_rate = profile.state_rate.unwrap_or(0.0);
     let state = state_rate / 100.0
         * (interest + dividends + ordinary_gain + preferential_gain - deduction).max(0.0);
+    // The Capital Loss Carryover Worksheet: the deduction uses short-term loss first, and only
+    // as far as taxable income before it was positive.
+    let (short_term_carryover, long_term_carryover) = if loss > 0.0 {
+        let taxable = ordinary_total + preferential_income;
+        let used = deduction.min((taxable + deduction).max(0.0));
+        let short_loss = (-short).max(0.0);
+        let long_loss = (-long).max(0.0);
+        (
+            (short_loss - used - long.max(0.0)).max(0.0),
+            (long_loss - short.max(0.0) - (used - short_loss).max(0.0)).max(0.0),
+        )
+    } else {
+        (0.0, 0.0)
+    };
     let over_threshold = magi > threshold;
     let niit_marginal = if over_threshold {
         TABLES.niit_rate
@@ -468,7 +509,8 @@ fn scenario(profile: &TaxProfile, year: &YearTables, income: &Income) -> Option<
             + niit_marginal
             + state_rate,
         loss_deduction: round2(deduction),
-        loss_carryover: round2(loss - deduction),
+        short_term_carryover: round2(short_term_carryover),
+        long_term_carryover: round2(long_term_carryover),
     })
 }
 
@@ -626,27 +668,53 @@ pub fn taxes(inputs: TaxInputs, today: NaiveDate) -> Taxes {
             .filter_map(trade_date)
             .map(|date| date.year()),
     );
-    // This year and last; older years have been filed.
-    let years = years
-        .into_iter()
-        .filter(|year| *year >= today.year() - 1 && *year <= today.year())
-        .rev()
-        .collect::<Vec<_>>();
+    let partial = |year: i32| {
+        first_activity
+            .is_none_or(|first| first > NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or(first))
+    };
+    // A loss carried in is the user's own Schedule D figure, or what last year's estimate
+    // carried out when history covers all of last year and its own carry-in was known.
+    let stated = |year: i32| {
+        profile
+            .and_then(|profile| profile.carryover.as_ref())
+            .filter(|carryover| carryover.into_year == year)
+            .map(|carryover| {
+                (
+                    minor_units(carryover.short_term),
+                    minor_units(carryover.long_term),
+                )
+            })
+    };
 
+    // This year and last, oldest first so a loss carries forward; older years have been
+    // filed. Last year is listed only when it had income or sales.
     let mut results = Vec::new();
     let mut this_year = None;
-    for year in years {
+    let mut carried = None;
+    for year in [today.year() - 1, today.year()] {
         let in_year = |date: NaiveDate| date.year() == year && date <= today;
         let earned = Earned::in_year(transactions, &taxable, &|_, date| in_year(date));
         let (realized, short, long) = realized(&replay, trades, &taxable, &in_year);
         let tables = TABLES.years.get(&year);
-        let estimate = profile
-            .zip(tables)
-            .and_then(|(profile, tables)| estimate(profile, tables, &earned, short, long));
-        let partial = |year: i32| {
-            first_activity
-                .is_none_or(|first| first > NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or(first))
-        };
+        let carry_in = stated(year).or(carried);
+        let estimate = profile.zip(tables).and_then(|(profile, tables)| {
+            estimate(profile, tables, &earned, short, long, carry_in)
+        });
+        carried = estimate
+            .as_ref()
+            .filter(|estimate| estimate.carry_in.is_some() && !partial(year))
+            .map(|estimate| {
+                (
+                    minor_units(estimate.short_term_carryover),
+                    minor_units(estimate.long_term_carryover),
+                )
+            });
+        if year == today.year() {
+            this_year = Some((earned.clone(), short, long, carry_in));
+        }
+        if !years.contains(&year) {
+            continue;
+        }
         let still_to_come = (year == today.year() && !partial(year - 1)).then(|| {
             let later = |transaction: &Transaction, date: NaiveDate| {
                 date.year() == year - 1
@@ -688,18 +756,19 @@ pub fn taxes(inputs: TaxInputs, today: NaiveDate) -> Taxes {
             partial: partial(year),
             still_to_come,
         });
-        if year == today.year() {
-            this_year = Some((earned, short, long));
-        }
     }
+    results.reverse();
 
-    // This year's tax with a sale less without it, so a loss offsets this year's gains, then
-    // other income only to the limit; what carries over saves nothing this year.
+    // This year's tax with a sale less without it, so a loss offsets this year's gains and
+    // any loss carried in, then other income only to the limit; what carries over saves
+    // nothing this year.
     let tables = TABLES.years.get(&today.year());
+    let carry_in = this_year.as_ref().and_then(|(.., carry_in)| *carry_in);
     let total = |earned: &Earned, short, long| {
-        Some(scenario(profile?, tables?, &earned.income(false, short, long))?.total)
+        let income = earned.income(false, short, long);
+        Some(scenario(profile?, tables?, &income, carry_in)?.total)
     };
-    let without = this_year.as_ref().and_then(|(earned, short, long)| {
+    let without = this_year.as_ref().and_then(|(earned, short, long, _)| {
         Some((earned, *short, *long, total(earned, *short, *long)?))
     });
     let sale_tax = |short_gain: i64, long_gain: i64| {
@@ -743,8 +812,9 @@ fn federal_tax(year: &YearTables, status: &str, taxable: f64, investment: &Incom
         filing_status: status.to_owned(),
         taxable_income: taxable,
         state_rate: None,
+        carryover: None,
     };
-    let stacked = scenario(&profile, year, investment)?;
+    let stacked = scenario(&profile, year, investment, None)?;
     let wages = ordinary_tax(year.ordinary.get(status)?, taxable);
     Some(round2(
         wages + stacked.ordinary + stacked.capital_gains + stacked.niit,
@@ -787,13 +857,21 @@ pub fn prior_investment<'a>(
 
 /// A tax year's investment income, in cents.
 fn income_of(year: &TaxYear) -> Income {
+    // Losses carried in net against the year's gains, when they're known.
+    let carry_in = year
+        .estimate
+        .as_ref()
+        .and_then(|estimate| estimate.carry_in)
+        .map(|carry| (minor_units(carry.short_term), minor_units(carry.long_term)))
+        .unwrap_or_default();
     Income {
         interest: minor_units(year.interest),
         qualified: minor_units(year.dividends.qualified),
         ordinary_dividends: minor_units(year.dividends.non_qualified + year.dividends.unclassified),
-        short_term: minor_units(year.realized.short_term),
+        short_term: minor_units(year.realized.short_term) - carry_in.0,
         long_term: minor_units(year.realized.long_term)
-            + minor_units(year.dividends.capital_gain_distributions),
+            + minor_units(year.dividends.capital_gain_distributions)
+            - carry_in.1,
     }
 }
 
@@ -993,7 +1071,7 @@ pub fn withholding(
 }
 
 /// A year's interest and dividends in taxable accounts, in cents.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Earned {
     interest: i64,
     qualified: i64,
@@ -1110,12 +1188,19 @@ fn estimate(
     earned: &Earned,
     short_term: i64,
     long_term: i64,
+    carry_in: Option<(i64, i64)>,
 ) -> Option<TaxEstimate> {
-    let low = scenario(profile, tables, &earned.income(true, short_term, long_term))?;
+    let low = scenario(
+        profile,
+        tables,
+        &earned.income(true, short_term, long_term),
+        carry_in,
+    )?;
     let high = scenario(
         profile,
         tables,
         &earned.income(false, short_term, long_term),
+        carry_in,
     )?;
     Some(TaxEstimate {
         low: low.total,
@@ -1127,7 +1212,12 @@ fn estimate(
         marginal_rate: high.marginal_rate,
         capital_gains_rate: high.capital_gains_rate,
         loss_deduction: high.loss_deduction,
-        loss_carryover: high.loss_carryover,
+        short_term_carryover: high.short_term_carryover,
+        long_term_carryover: high.long_term_carryover,
+        carry_in: carry_in.map(|(short_term, long_term)| Carryover {
+            short_term: from_minor(short_term),
+            long_term: from_minor(long_term),
+        }),
     })
 }
 
@@ -1233,6 +1323,7 @@ mod tests {
             filing_status: "single".into(),
             taxable_income: income,
             state_rate: state,
+            carryover: None,
         }
     }
 
@@ -1583,8 +1674,12 @@ mod tests {
         );
         let estimate = result.years[0].estimate.as_ref().unwrap();
         assert_eq!(
-            (estimate.loss_deduction, estimate.loss_carryover),
-            (3_000.0, 2_000.0)
+            (
+                estimate.loss_deduction,
+                estimate.short_term_carryover,
+                estimate.long_term_carryover
+            ),
+            (3_000.0, 2_000.0, 0.0)
         );
         assert_eq!(estimate.high, -660.0);
         // Without a profile there are amounts and no estimate.
@@ -1632,8 +1727,12 @@ mod tests {
         // Long-term gain on Schedule D: the $5,000 loss nets to $3,000, all deducted.
         let estimate = year.estimate.as_ref().unwrap();
         assert_eq!(
-            (estimate.loss_deduction, estimate.loss_carryover),
-            (3_000.0, 0.0)
+            (
+                estimate.loss_deduction,
+                estimate.short_term_carryover,
+                estimate.long_term_carryover
+            ),
+            (3_000.0, 0.0, 0.0)
         );
         assert_eq!(estimate.high, -660.0);
     }
@@ -1687,10 +1786,143 @@ mod tests {
         // A long-term loss nets against a short-term gain, which stays ordinary.
         let netted = estimate_for(80_000.0, 5_000.0, -2_000.0);
         assert_eq!((netted.ordinary, netted.capital_gains), (660.0, 0.0));
-        assert_eq!((netted.loss_deduction, netted.loss_carryover), (0.0, 0.0));
-        // A net loss deducts at most $3,000; the rest carries over.
+        assert_eq!(netted.loss_deduction, 0.0);
+        assert_eq!(
+            (netted.short_term_carryover, netted.long_term_carryover),
+            (0.0, 0.0)
+        );
+        // A net loss deducts at most $3,000, the short-term part first; the rest carries over.
         let loss = estimate_for(80_000.0, -1_000.0, -2_500.0);
-        assert_eq!((loss.loss_deduction, loss.loss_carryover), (3_000.0, 500.0));
+        assert_eq!(loss.loss_deduction, 3_000.0);
+        assert_eq!(
+            (loss.short_term_carryover, loss.long_term_carryover),
+            (0.0, 500.0)
+        );
+    }
+
+    /// Each year's estimate at $80,000 single, from these sales and an interest payment on
+    /// `first_day` that says where saved history starts.
+    fn carried(
+        sales: &[Vec<Trade>],
+        first_day: &str,
+        carryover: Option<crate::settings::LossCarryover>,
+    ) -> Vec<TaxEstimate> {
+        let transactions = [income("first", "interest", first_day, "taxable", 1.0, None)];
+        let trades = sales.concat();
+        let profile = TaxProfile {
+            carryover,
+            ..profile(80_000.0, None)
+        };
+        taxes(
+            TaxInputs {
+                transactions: &transactions,
+                trades: &trades,
+                accounts: &[account("taxable", "taxable")],
+                positions: &mut [],
+                harvestable: &[],
+                profile: Some(&profile),
+            },
+            day("2026-09-20"),
+        )
+        .years
+        .iter()
+        .map(|year| year.estimate.clone().unwrap())
+        .collect()
+    }
+
+    fn into(year: i32, short_term: f64, long_term: f64) -> Option<crate::settings::LossCarryover> {
+        Some(crate::settings::LossCarryover {
+            into_year: year,
+            short_term,
+            long_term,
+        })
+    }
+
+    #[test]
+    fn last_years_loss_offsets_this_years_gain() {
+        let sales = [
+            sold("loss", "2025-06-02", "taxable", 10.0, (-10_000.0, 0.0)),
+            sold("gain", "2026-06-01", "taxable", 10.0, (0.0, 7_000.0)),
+        ];
+        // History covers 2025 whole, and nothing carried into it.
+        let [this, last] = &carried(&sales, "2025-01-01", into(2025, 0.0, 0.0))[..] else {
+            panic!("two years");
+        };
+        assert_eq!(last.loss_deduction, 3_000.0);
+        assert_eq!(
+            (last.short_term_carryover, last.long_term_carryover),
+            (7_000.0, 0.0)
+        );
+        assert_eq!(
+            this.carry_in,
+            Some(Carryover {
+                short_term: 7_000.0,
+                long_term: 0.0
+            })
+        );
+        // The short-term loss carried in nets the long-term gain to nothing, not 15% of it.
+        assert_eq!(this.capital_gains, 0.0);
+        // A stated carryover into this year is the user's own Schedule D, and outranks it.
+        let stated = &carried(&sales, "2025-01-01", into(2026, 1_000.0, 0.0))[0];
+        assert_eq!(stated.capital_gains, 900.0);
+    }
+
+    #[test]
+    fn a_carryover_keeps_its_character() {
+        let sales = [sold(
+            "loss",
+            "2025-06-02",
+            "taxable",
+            10.0,
+            (-1_000.0, -9_000.0),
+        )];
+        let last = &carried(&sales, "2025-01-01", into(2025, 0.0, 0.0))[1];
+        // The deduction uses the short-term loss first.
+        assert_eq!(
+            (last.short_term_carryover, last.long_term_carryover),
+            (0.0, 7_000.0)
+        );
+    }
+
+    #[test]
+    fn a_loss_carried_in_shelters_what_selling_a_lot_would_cost() {
+        let run = |carryover| {
+            let mut positions = [position("TEST", "taxable", &[(1_000.0, true)])];
+            let profile = TaxProfile {
+                carryover,
+                ..profile(80_000.0, None)
+            };
+            taxes(
+                TaxInputs {
+                    transactions: &[],
+                    trades: &[],
+                    accounts: &[],
+                    positions: &mut positions,
+                    harvestable: &[],
+                    profile: Some(&profile),
+                },
+                day("2026-09-20"),
+            );
+            positions[0].lots[0].estimated_tax
+        };
+        assert_eq!(run(None), Some(150.0));
+        // Past the $3,000 deducted, $4,000 of the loss is still there to absorb the gain.
+        assert_eq!(run(into(2026, 7_000.0, 0.0)), Some(0.0));
+    }
+
+    #[test]
+    fn a_partial_prior_year_leaves_the_carryover_unknown() {
+        let sales = [
+            sold("loss", "2025-06-02", "taxable", 10.0, (-10_000.0, 0.0)),
+            sold("gain", "2026-06-01", "taxable", 10.0, (0.0, 7_000.0)),
+        ];
+        // History starts in March 2025, so 2025's sales may be missing some.
+        let this = &carried(&sales, "2025-03-02", into(2025, 0.0, 0.0))[0];
+        assert_eq!(this.carry_in, None);
+        assert_eq!(this.capital_gains, 1_050.0);
+        // Nor is a year whose own carry-in nobody stated.
+        let this = &carried(&sales, "2025-01-01", None)[0];
+        assert_eq!(this.carry_in, None);
     }
 
     #[test]
@@ -2079,6 +2311,46 @@ mod tests {
             (unknown.prior_year.tax, unknown.prior_year.met),
             (None, None)
         );
+    }
+
+    #[test]
+    fn withholding_nets_a_known_carry_in_against_this_years_gains() {
+        let run = |year: &TaxYear| {
+            super::withholding(
+                day("2026-09-30"),
+                Some(vec![projection(66_500.0, 5_220.0)]),
+                Vec::new(),
+                Some(year),
+                (0.0, 0.0),
+                None,
+                PriorInvestment::None,
+                Some("single"),
+            )
+            .unwrap()
+            .projected_tax
+        };
+        let mut gained = quiet_year();
+        gained.realized.long_term = 7_000.0;
+        let mut carried = gained.clone();
+        carried.estimate = Some(TaxEstimate {
+            low: 0.0,
+            high: 0.0,
+            ordinary: 0.0,
+            capital_gains: 0.0,
+            niit: 0.0,
+            state: 0.0,
+            marginal_rate: 0.0,
+            capital_gains_rate: 0.0,
+            loss_deduction: 0.0,
+            short_term_carryover: 0.0,
+            long_term_carryover: 0.0,
+            carry_in: Some(Carryover {
+                short_term: 7_000.0,
+                long_term: 0.0,
+            }),
+        });
+        assert!(run(&gained) > run(&quiet_year()));
+        assert_eq!(run(&carried), run(&quiet_year()));
     }
 
     #[test]

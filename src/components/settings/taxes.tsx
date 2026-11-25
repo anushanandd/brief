@@ -53,6 +53,22 @@ export function TaxesSection() {
     change: (current: NonNullable<FinanceSettings['retirement']>) => FinanceSettings['retirement'],
   ) => save((current) => ({ ...current, retirement: change(current.retirement ?? {}) }))
   const rothAccounts = query.data?.insights?.retirement.rothBasis ?? []
+  // A carryover is typed into this tax year, from last year's Schedule D.
+  const taxYear = query.data?.insights?.taxes.years[0]?.year ?? new Date().getFullYear()
+  const carryover = profile?.carryover?.intoYear === taxYear ? profile.carryover : undefined
+  const updateCarryover = (part: 'shortTerm' | 'longTerm', amount: number | undefined) => {
+    const next = { shortTerm: carryover?.shortTerm, longTerm: carryover?.longTerm, [part]: amount }
+    return updateProfile({
+      carryover:
+        next.shortTerm === undefined && next.longTerm === undefined
+          ? undefined
+          : {
+              intoYear: taxYear,
+              shortTerm: next.shortTerm ?? 0,
+              longTerm: next.longTerm ?? 0,
+            },
+    })
+  }
 
   return (
     <SettingsSection
@@ -147,6 +163,34 @@ export function TaxesSection() {
             }}
           />
         </SettingsRow>
+        {(['shortTerm', 'longTerm'] as const).map((part) => {
+          const term = part === 'shortTerm' ? 'Short-term' : 'Long-term'
+          const amount = carryover?.[part]
+          return (
+            <SettingsRow
+              key={part}
+              id={part === 'shortTerm' ? 'tax-carryover' : 'tax-carryover-long'}
+              title={`${term} loss carried into ${taxYear}`}
+              description={`From your ${taxYear - 1} Schedule D, line ${part === 'shortTerm' ? 6 : 14}. Optional.`}
+            >
+              <CommittedInput
+                type="text"
+                inputMode="decimal"
+                className="settings-number-input"
+                disabled={!profile}
+                value={amount != null ? formatProseCurrency(amount) : ''}
+                placeholder="Not set"
+                aria-label={`${term} loss carried into ${taxYear}`}
+                onCommit={(text) => {
+                  const value = parseAmount(text)
+                  if (!text || value !== undefined) return updateCarryover(part, value)
+                  toast.error('Enter an amount in dollars')
+                  return undefined
+                }}
+              />
+            </SettingsRow>
+          )
+        })}
       </SettingsCard>
       <SettingsCard>
         <SettingsBlock

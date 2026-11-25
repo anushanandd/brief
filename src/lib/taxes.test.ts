@@ -15,7 +15,8 @@ const estimate = {
   marginalRate: 22,
   capitalGainsRate: 15,
   lossDeduction: 0,
-  lossCarryover: 0,
+  shortTermCarryover: 0,
+  longTermCarryover: 0,
 }
 
 it('shows one estimate when every dividend is classified and a range otherwise', () => {

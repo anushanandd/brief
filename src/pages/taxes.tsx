@@ -23,6 +23,18 @@ import { estimateRange, taxYear } from '../lib/taxes'
 
 const money = (value: number) => <span className="sensitive-value">{formatCurrency(value)}</span>
 
+/** A capital loss carryover by character, leaving out a part that's zero. */
+const carryoverText = (shortTerm: number, longTerm: number) => (
+  <span className="sensitive-value">
+    {[
+      shortTerm ? `${formatCurrency(shortTerm)} short-term` : '',
+      longTerm ? `${formatCurrency(longTerm)} long-term` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')}
+  </span>
+)
+
 /**
  * Taxes on investment and bank income: what the year's 1099s will roughly say and, with a
  * tax profile, an estimate. The tax year is the page's one period. Rust computes every figure.
@@ -358,13 +370,28 @@ function EstimateCard({
               <Metric label="Investment income tax" value={money(estimate.niit)} />
             ) : null}
             {estimate.state ? <Metric label="State tax" value={money(estimate.state)} /> : null}
+            {estimate.carryIn && (estimate.carryIn.shortTerm || estimate.carryIn.longTerm) ? (
+              <Metric
+                label={`Loss carried from ${year.year - 1}`}
+                value={carryoverText(estimate.carryIn.shortTerm, estimate.carryIn.longTerm)}
+              />
+            ) : null}
             {estimate.lossDeduction ? (
               <Metric label="Loss deducted" value={money(estimate.lossDeduction)} />
             ) : null}
-            {estimate.lossCarryover ? (
-              <Metric label="Carryover" value={money(estimate.lossCarryover)} />
+            {estimate.shortTermCarryover || estimate.longTermCarryover ? (
+              <Metric
+                label={`Carries to ${year.year + 1}`}
+                value={carryoverText(estimate.shortTermCarryover, estimate.longTermCarryover)}
+              />
             ) : null}
           </div>
+          {estimate.carryIn ? null : (
+            <p className="portfolio-note">
+              Leaves out any loss carried from {year.year - 1}.{' '}
+              <SettingsLink target="tax-carryover">Add your carryover</SettingsLink>
+            </p>
+          )}
         </>
       ) : !year.tablesAvailable ? (
         <EmptyState>No {year.year} tax rates yet.</EmptyState>

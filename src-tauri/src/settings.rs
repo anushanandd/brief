@@ -291,6 +291,20 @@ pub struct TaxProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub state_rate: Option<f64>,
+    /// Capital losses carried into a year, from the user's own Schedule D for the year before;
+    /// the only source for losses from before Brief's history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub carryover: Option<LossCarryover>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LossCarryover {
+    pub into_year: i32,
+    /// Schedule D's short- and long-term carryover lines, as positive amounts.
+    pub short_term: f64,
+    pub long_term: f64,
 }
 
 pub const TAX_TREATMENTS: [&str; 3] = ["taxable", "taxDeferred", "taxFree"];
@@ -597,6 +611,14 @@ impl FinanceSettings {
                 || profile.state_rate.is_some_and(|rate| {
                     !rate.is_finite() || !(0.0..=MAX_STATE_RATE).contains(&rate)
                 })
+                || profile.carryover.as_ref().is_some_and(|carryover| {
+                    !(1990..=2200).contains(&carryover.into_year)
+                        || [carryover.short_term, carryover.long_term]
+                            .iter()
+                            .any(|amount| {
+                                !amount.is_finite() || !(0.0..=MAX_INCOME).contains(amount)
+                            })
+                })
             {
                 return Err(invalid("tax profile"));
             }
@@ -719,6 +741,11 @@ impl FinanceSettings {
             account_tax_treatments: self.account_tax_treatments,
             tax_profile: self.tax_profile.map(|profile| TaxProfile {
                 taxable_income: crate::numeric::round2(profile.taxable_income),
+                carryover: profile.carryover.map(|carryover| LossCarryover {
+                    short_term: crate::numeric::round2(carryover.short_term),
+                    long_term: crate::numeric::round2(carryover.long_term),
+                    ..carryover
+                }),
                 ..profile
             }),
             retirement: self.retirement.map(|profile| RetirementProfile {
@@ -1216,17 +1243,39 @@ mod tests {
                 filing_status: status.into(),
                 taxable_income: income,
                 state_rate: state,
+                carryover: None,
             }),
             ..Default::default()
         };
         assert!(profiled("marriedJoint", 180_000.0, Some(5.0))
             .normalized()
             .is_ok());
+        let carried = |into_year: i32, short_term: f64| {
+            let mut settings = profiled("single", 1.0, None);
+            settings.tax_profile.as_mut().unwrap().carryover = Some(LossCarryover {
+                into_year,
+                short_term,
+                long_term: 0.0,
+            });
+            settings
+        };
+        let normalized = carried(2026, 7_000.004).normalized().unwrap();
+        assert_eq!(
+            normalized
+                .tax_profile
+                .unwrap()
+                .carryover
+                .unwrap()
+                .short_term,
+            7_000.0
+        );
         for invalid in [
             profiled("married", 1.0, None),
             profiled("single", -1.0, None),
             profiled("single", f64::NAN, None),
             profiled("single", 1.0, Some(40.0)),
+            carried(2026, -1.0),
+            carried(1900, 1.0),
         ] {
             assert!(invalid.normalized().is_err());
         }

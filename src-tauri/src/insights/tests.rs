@@ -995,6 +995,7 @@ fn an_employer_seen_only_in_deposits_leaves_the_withholding_projection_unknown()
             filing_status: "single".into(),
             taxable_income: 0.0,
             state_rate: None,
+            carryover: None,
         }),
         ..Default::default()
     };

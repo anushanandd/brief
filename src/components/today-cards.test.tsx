@@ -442,6 +442,15 @@ it('puts gains, the next long-term date, and lots in the Taxes inspector', async
   expect(await render((data) => <SecurityTaxes data={data} ticker="AAPL" />, { lots })).toContain(
     'Needs this holding’s purchases in your activity.',
   )
+  expect(html).not.toContain('leaves out any loss carried')
+  // A sale's tax is stacked on this year's, which can't net a loss carried in it doesn't know.
+  const taxed = await render((data) => <SecurityTaxes data={data} ticker="VTI" />, {
+    lots: lots.map((position) => ({
+      ...position,
+      lots: position.lots.map((lot) => ({ ...lot, estimatedTax: 75 })),
+    })),
+  })
+  expect(taxed).toContain('Tax if sold leaves out any loss carried from last year.')
   const ira = await render((data) => <SecurityTaxes data={data} ticker="VTI" />, {
     lots: lots.map((lot) => ({ ...lot, taxDeferred: true })),
   })
