@@ -513,6 +513,35 @@ fn savings_add_deferrals_to_take_home_pay_and_leave_investment_income_out() {
 }
 
 #[test]
+fn a_savings_year_counts_a_purchase_on_the_day_it_was_made() {
+    let mut late = row(
+        "late",
+        "checking",
+        "2025-12-31",
+        -100.0,
+        Kind::Expense,
+        None,
+    );
+    late.posted_on = Some("2026-01-02".into());
+    let transactions = vec![
+        row("pay", "checking", "2025-01-01", 1_000.0, Kind::Income, None),
+        late,
+    ];
+    let result = run(
+        &transactions,
+        &accounts(),
+        RetirementProfile::default(),
+        "2026-03-01",
+    );
+    let spending = result
+        .savings
+        .iter()
+        .map(|year| (year.year, year.spending))
+        .collect::<Vec<_>>();
+    assert_eq!(spending, [(2026, 0.0), (2025, 100.0)]);
+}
+
+#[test]
 fn coverage_needs_a_full_year_of_spending_and_adds_planned_costs() {
     let accounts = accounts();
     let short = vec![row(

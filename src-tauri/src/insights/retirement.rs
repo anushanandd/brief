@@ -627,7 +627,9 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
         })
         .collect();
 
-    let savings = match posted.first() {
+    // A year's spending and pay count each purchase on the day it was made, as Spending does.
+    let made = calendar::made_through(transactions, today);
+    let savings = match made.first() {
         Some((first, _)) => [year, year - 1]
             .into_iter()
             .filter_map(|savings_year| {
@@ -638,7 +640,7 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
                     return None;
                 }
                 let from = start.max(*first);
-                let (spending, earned) = recap::spent_and_earned(&posted, from, end);
+                let (spending, earned) = recap::spent_and_earned(&made, from, end);
                 let (paid_deferred, espp) =
                     pay_periods.get(&savings_year).copied().unwrap_or_default();
                 // The plan's export and the pay statements report the same deferrals; whichever
