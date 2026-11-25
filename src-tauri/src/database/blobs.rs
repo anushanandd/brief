@@ -5,8 +5,8 @@
 //! that point at the rest, as Git stores a commit's tree. A child small enough to inline sits
 //! in its parent; a larger one is its own node. A long array is cut into chunks at elements
 //! whose hash ends a chunk, so a transaction added at the top changes one chunk, not every
-//! position after it. An array of byte values (a statement file's contents) is stored as one
-//! base64 string. Nodes are compressed, checked against their hash when read, and never
+//! position after it. An array of byte values (a statement file's contents, as states before
+//! schema 30 wrote them) is stored as one base64 string. Nodes are compressed, checked against their hash when read, and never
 //! changed or deleted except by erasure.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};

@@ -42,6 +42,7 @@ pub struct StatementFile {
     pub account_id: String,
     pub file_name: String,
     pub imported_at: String,
+    #[serde(with = "base64_bytes")]
     pub contents: Vec<u8>,
     /// Rows the provider never reported that the user confirmed, by row id; they fill history
     /// until the provider reports them.
@@ -50,6 +51,30 @@ pub struct StatementFile {
     /// Which way the user said its printed amounts run, which outranks every other evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amounts: Option<Amounts>,
+}
+
+/// A file's bytes as one base64 string, which the state hash and the log read far faster than
+/// one JSON number per byte. Logs written before still hold the numbers, so both forms read.
+mod base64_bytes {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Text(String),
+            Numbers(Vec<u8>),
+        }
+        match Saved::deserialize(deserializer)? {
+            Saved::Text(text) => STANDARD.decode(text).map_err(serde::de::Error::custom),
+            Saved::Numbers(bytes) => Ok(bytes),
+        }
+    }
 }
 
 /// Which way a statement's printed amounts run: as printed, positive moving money in, or

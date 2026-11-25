@@ -31,6 +31,33 @@ Activity/Trade Date,Transaction Date,Settlement Date,Activity Type,Description,S
 ";
 
 #[test]
+fn a_statements_bytes_are_saved_as_one_string_and_either_form_reads() {
+    let contents = b"Date,Amount\n2026-01-01,-10.00\n".to_vec();
+    let file = StatementFile {
+        id: content_id(&contents),
+        account_id: "plaid:checking".into(),
+        file_name: "checking.csv".into(),
+        imported_at: "2026-01-02T00:00:00Z".into(),
+        contents: contents.clone(),
+        confirmed_rows: Default::default(),
+        amounts: None,
+    };
+    let saved = serde_json::to_value(&file).unwrap();
+    assert!(saved["contents"].is_string());
+    assert_eq!(
+        serde_json::from_value::<StatementFile>(saved).unwrap(),
+        file
+    );
+    // A log written before kept one number per byte.
+    let mut older = serde_json::to_value(&file).unwrap();
+    older["contents"] = serde_json::json!(contents);
+    assert_eq!(
+        serde_json::from_value::<StatementFile>(older).unwrap(),
+        file
+    );
+}
+
+#[test]
 fn reads_a_brokerage_export_with_preamble_total_and_footer() {
     let parsed = parse(BROKERAGE.as_bytes()).unwrap();
     assert_eq!(
