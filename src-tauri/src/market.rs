@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
     finance_contract::{MarketProjection, Snapshot},
-    financial_engine, providers, AppState,
+    financial_engine, providers, session, AppState,
 };
 
 const DEFAULT_MARKET_UPDATE_INTERVAL_MS: u64 = 10_000;
@@ -47,6 +47,11 @@ pub(crate) fn get_saved_market(
     };
     let snapshot = &storage.data.snapshot;
     let settings = &storage.data.settings;
+    let market = live_market(
+        &market,
+        snapshot,
+        &storage.data.provider_data.corporate_actions,
+    );
     let bars = saved_bars(&app, snapshot);
     // Without the view there are no recorded closes to land on; the frame stays as it is.
     let view = bars.as_ref().and_then(|_| storage.read_view().ok());
@@ -189,6 +194,73 @@ fn market_payload(
     )?;
     response["chartSeries"] = json(market_chart_series(snapshot, settings, market, today)?)?;
     Ok(response)
+}
+
+/// How long after a split a holding's saved shares may still be the old count.
+const SPLIT_LAG_DAYS: i64 = 10;
+
+/// The quotes as the portfolio may use them, given the saved splits. A quote already split while
+/// the saved shares are not yet is left out, so the holding keeps its committed value until a
+/// refresh brings the new shares; on a split's first session the previous close, which Alpaca
+/// doesn't adjust, is restated in new shares.
+fn live_quotes(
+    quotes: &BTreeMap<String, providers::MarketSnapshot>,
+    feed: &str,
+    snapshot: &Snapshot,
+    actions: &[providers::CorporateAction],
+) -> BTreeMap<String, providers::MarketSnapshot> {
+    let overnight = matches!(feed, "overnight" | "boats");
+    let mut live = quotes.clone();
+    live.retain(|symbol, quote| {
+        let Some(day) =
+            session::instant(&quote.as_of).map(|at| session::Session::trading(at, overnight).date)
+        else {
+            return true;
+        };
+        for action in actions {
+            let providers::CorporateAction::Split {
+                symbol: split,
+                ex_date,
+                old_rate,
+                new_rate,
+            } = action
+            else {
+                continue;
+            };
+            if split != symbol || *ex_date > day || *old_rate <= 0.0 || *new_rate <= 0.0 {
+                continue;
+            }
+            let ratio = old_rate / new_rate;
+            let stale = (day - *ex_date).num_days() < SPLIT_LAG_DAYS
+                && snapshot.holdings.iter().any(|holding| {
+                    holding.ticker.trim().eq_ignore_ascii_case(symbol)
+                        && holding.price.is_some_and(|saved| {
+                            (quote.price - saved * ratio).abs() < (quote.price - saved).abs()
+                        })
+                });
+            if stale {
+                return false;
+            }
+            if *ex_date == day {
+                quote.previous_close *= ratio;
+                quote.daily_change_pct = (quote.price / quote.previous_close - 1.0) * 100.0;
+            }
+        }
+        true
+    });
+    live
+}
+
+/// `market` with its quotes as the portfolio may use them (`live_quotes`).
+fn live_market(
+    market: &providers::MarketSnapshots,
+    snapshot: &Snapshot,
+    actions: &[providers::CorporateAction],
+) -> providers::MarketSnapshots {
+    providers::MarketSnapshots {
+        snapshots: live_quotes(&market.snapshots, &market.feed, snapshot, actions),
+        ..market.clone()
+    }
 }
 
 /// The committed valuation at these quotes, with the user's closed and manual accounts
@@ -480,7 +552,11 @@ pub(crate) async fn start_market_stream(
         let mut response = frame(
             &storage.data.snapshot,
             &storage.data.settings,
-            &market,
+            &live_market(
+                &market,
+                &storage.data.snapshot,
+                &storage.data.provider_data.corporate_actions,
+            ),
             bars.as_ref().map(|bars| (&*view, bars)),
             chrono::Local::now().date_naive(),
             Utc::now(),
@@ -550,7 +626,11 @@ pub(crate) async fn start_market_stream(
                     &storage.data.snapshot,
                     &storage.data.settings,
                     &view,
-                    &market,
+                    &live_market(
+                        &market,
+                        &storage.data.snapshot,
+                        &storage.data.provider_data.corporate_actions,
+                    ),
                     &bars,
                     chrono::Local::now().date_naive(),
                     Utc::now(),
@@ -605,12 +685,15 @@ pub(crate) async fn start_market_stream(
                 let storage = state.storage()?;
                 let committed = &storage.data.snapshot;
                 let settings = &storage.data.settings;
+                let actions = &storage.data.provider_data.corporate_actions;
                 let today = chrono::Local::now().date_naive();
-                let projection =
-                    project(committed, settings, &tick.market.snapshots, false, today)?;
+                let market = live_market(&tick.market, committed, actions);
+                let projection = project(committed, settings, &market.snapshots, false, today)?;
                 let chart_point = if let (Some(as_of), Some(chart_snapshots)) =
                     (tick.chart_as_of, tick.chart_snapshots)
                 {
+                    let chart_snapshots =
+                        live_quotes(&chart_snapshots, &market.feed, committed, actions);
                     let chart_projection =
                         project(committed, settings, &chart_snapshots, true, today)?;
                     DateTime::parse_from_rfc3339(&as_of).ok().map(|time| {
@@ -656,7 +739,7 @@ pub(crate) async fn start_market_stream(
                 };
                 let projection = projection_json(&projection, settings)?;
                 drop(storage);
-                let mut payload = json(&tick.market)?;
+                let mut payload = json(&market)?;
                 payload["projection"] = projection;
                 if let Some(point) = chart_point {
                     payload["chartPoint"] = json(point)?;
@@ -896,6 +979,88 @@ mod tests {
         assert!(providers::market_stream::socket_lease(&socket, receiver)
             .await
             .is_some());
+    }
+
+    fn split_market(price: f64, previous_close: f64) -> providers::MarketSnapshots {
+        let quote = providers::MarketSnapshot {
+            symbol: "TEST".into(),
+            price,
+            previous_close,
+            previous_close_as_of: Some("2026-09-09T20:00:00Z".into()),
+            daily_change_pct: (price / previous_close - 1.0) * 100.0,
+            weekly_change_pct: None,
+            weekly_reference_price: None,
+            weekly_reference_date: None,
+            as_of: "2026-09-10T15:00:00Z".into(),
+        };
+        providers::MarketSnapshots {
+            snapshots: BTreeMap::from([("TEST".into(), quote)]),
+            session: "regular".into(),
+            feed: "iex".into(),
+            delay_minutes: 0,
+            as_of: Some("2026-09-10T15:00:00Z".into()),
+            next_transition_at: None,
+            poll_interval_ms: None,
+            history_feed: "iex".into(),
+            history_delay_minutes: 0,
+        }
+    }
+
+    fn split_snapshot(shares: f64, price: f64) -> Snapshot {
+        let mut snapshot: Snapshot =
+            serde_json::from_str(include_str!("../../src/data/fixtures/native-finance.json"))
+                .unwrap();
+        let holding = snapshot
+            .holdings
+            .iter_mut()
+            .find(|holding| holding.ticker == "TEST")
+            .unwrap();
+        holding.shares = Some(shares);
+        holding.price = Some(price);
+        holding.value = Some(shares * price);
+        snapshot
+    }
+
+    /// One share became ten on the quote's day.
+    fn ten_for_one() -> Vec<providers::CorporateAction> {
+        vec![providers::CorporateAction::Split {
+            symbol: "TEST".into(),
+            ex_date: chrono::NaiveDate::from_ymd_opt(2026, 9, 10).unwrap(),
+            old_rate: 1.0,
+            new_rate: 10.0,
+        }]
+    }
+
+    #[test]
+    fn a_split_leaves_stale_shares_at_their_committed_value() {
+        let settings = crate::settings::FinanceSettings::default();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 10).unwrap();
+        let value = |snapshot: &Snapshot, price: f64| {
+            let quotes = live_market(&split_market(price, 1_000.0), snapshot, &ten_for_one());
+            project(snapshot, &settings, &quotes.snapshots, false, today)
+                .unwrap()
+                .holdings
+                .into_iter()
+                .find(|holding| holding.ticker == "TEST")
+                .unwrap()
+                .value
+        };
+        // The broker still reports ten shares at the old price: the quote waits for a refresh.
+        assert_eq!(value(&split_snapshot(10.0, 1_000.0), 100.0), Some(10_000.0));
+        // Once the shares are a hundred at the new price, the quote applies.
+        assert_eq!(value(&split_snapshot(100.0, 100.0), 101.0), Some(10_100.0));
+    }
+
+    #[test]
+    fn a_split_day_change_uses_the_adjusted_previous_close() {
+        let quotes = live_market(
+            &split_market(101.0, 1_000.0),
+            &split_snapshot(100.0, 100.0),
+            &ten_for_one(),
+        );
+        let quote = &quotes.snapshots["TEST"];
+        assert!((quote.previous_close - 100.0).abs() < 1e-9);
+        assert!((quote.day_change_pct().unwrap() - 1.0).abs() < 1e-9);
     }
 
     #[test]
