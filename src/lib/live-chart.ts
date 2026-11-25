@@ -90,6 +90,8 @@ const round2 = (value: number) => (Math.sign(value) * Math.round(Math.abs(value)
  * Rust measured reads the same figure it settles on. Only a moving chart's readout uses it.
  */
 export function chartChangeAt(points: LivelinePoint[], windowSeconds: number, now: number) {
+  // shortcut: the interface repeats Rust's range_change for frames between measured days; move
+  // it behind a Rust call if a scroll ever needs a figure Rust didn't already settle on.
   const drawn = points.filter((point) => point.time <= now)
   const first = drawn[0]
   const last = drawn.at(-1)

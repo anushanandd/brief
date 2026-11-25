@@ -884,6 +884,8 @@ export function LineChange({
     <ChartReadout
       waitingAt={waitingAt}
       read={(time) => {
+        // shortcut: a scrolling chart's change is measured here from its points, not by Rust;
+        // the figure Rust saved takes over once the scroll settles on a day.
         const moved = chartChangeAt(data, seconds, time)
         return <ChartChange still amount={moved?.change ?? null} percent={moved?.percent ?? null} />
       }}
