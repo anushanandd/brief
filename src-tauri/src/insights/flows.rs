@@ -46,18 +46,18 @@ pub struct Totals {
 }
 
 /// Each day's and each month's spending and income, by the date each transaction carries.
-/// Transfers and credits are neither; income, interest, and dividends are income; what native
-/// policy counts as spending is spent.
+/// Credits are neither; income, interest, and dividends are income; what native policy counts
+/// as spending is spent, a payment to a person included.
 pub fn calendar_totals(snapshot: &Snapshot) -> (Vec<Totals>, Vec<Totals>) {
     let mut days = std::collections::BTreeMap::<NaiveDate, (i64, i64)>::new();
     for transaction in &snapshot.transactions {
         let (Some(classification), Some(date)) = (
             transaction.classification.as_ref(),
-            calendar::transaction_date(&transaction.date),
+            calendar::Basis::Made.day(transaction),
         ) else {
             continue;
         };
-        if classification.mark == Mark::Transfer || classification.credit {
+        if classification.credit {
             continue;
         }
         let amount = minor_units(transaction.amount);

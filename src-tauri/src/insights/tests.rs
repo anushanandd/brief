@@ -948,6 +948,53 @@ fn card_payments_due_within_a_week_need_attention_until_paid() {
 }
 
 #[test]
+fn a_payment_to_a_person_is_spent_on_the_calendar() {
+    let mut friend = txn(
+        "friend",
+        "2026-09-02",
+        "Example Friend",
+        crate::transaction_policy::PEOPLE_CATEGORY,
+        -50.0,
+        Kind::Expense,
+    );
+    friend.classification.as_mut().unwrap().mark = Mark::Transfer;
+    let mut snapshot: Snapshot = serde_json::from_value(json!({
+        "updatedAt": "2026-09-16T12:00:00Z", "netWorth": 0,
+        "accounts": [account("plaid:checking", "cash", 1_000.0)],
+        "holdings": [], "netWorthHistory": [], "spending": { "monthTotal": 0, "categories": [] },
+        "transactions": [
+            friend,
+            txn("lunch", "2026-09-03", "Corner Cafe", "Food And Drink", -20.0, Kind::Expense),
+        ],
+    }))
+    .unwrap();
+    let insights = derive(
+        &mut snapshot,
+        &FinanceSettings::default(),
+        now(),
+        &NamedZone::Utc,
+    )
+    .unwrap();
+    let spending = insights
+        .spending
+        .iter()
+        .find(|scope| scope.scope == "all" && scope.owner == spending::Owner::Me)
+        .unwrap()
+        .months
+        .iter()
+        .find(|month| month.month == "2026-09")
+        .unwrap()
+        .total;
+    let calendar = insights
+        .activity_months
+        .iter()
+        .find(|month| month.period == "2026-09")
+        .unwrap()
+        .spent;
+    assert_eq!((spending, calendar), (70.0, 70.0));
+}
+
+#[test]
 fn the_statement_closes_on_the_local_day() {
     let card: Account = serde_json::from_value(json!({
         "id": "plaid:card", "name": "Card", "institution": "Bank", "type": "credit",
