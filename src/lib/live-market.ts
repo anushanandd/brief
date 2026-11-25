@@ -159,6 +159,8 @@ export type LiveMarketState = {
    */
   pendingChanges?: ChartChanges
   settled?: boolean
+  /** Whether the stream's last frame was live; unset until its first frame. */
+  live?: boolean
   error?: string
 }
 
@@ -166,9 +168,9 @@ export type LiveMarketState = {
  * The state for the committed snapshot and its symbols, seeded from the saved startup frame
  * (`saved`, already checked against the snapshot) while it holds no lines.
  *
- * Another set of symbols starts over. A new snapshot of the same symbols drops the stream's
- * frame, changes, and error, since they were valued from the old snapshot, but keeps the lines'
- * shape: the restarted stream's first frame and history redraw every timestamp they cover, and
+ * Another set of symbols starts over. A new snapshot of the same symbols (a refresh, or an edit
+ * Rust recomputed) drops the stream's frame, changes, and error, since they were valued from the
+ * old one, but keeps whether the stream is live and the lines' shape: the restarted stream's first frame and history redraw every timestamp they cover, and
  * Rust's points replace the held ones there, so a line drawn at the old quantities lasts only
  * until those arrive. Only a tick or two the old stream added after its last bar can outlive
  * that, and the next tick in their five minutes replaces them.
@@ -181,7 +183,8 @@ export function forSnapshot(
 ): LiveMarketState {
   let next = current
   if (current.symbolKey !== symbolKey) next = { symbolKey, snapshot, series: {} }
-  else if (current.snapshot !== snapshot) next = { symbolKey, snapshot, series: current.series }
+  else if (current.snapshot !== snapshot)
+    next = { symbolKey, snapshot, series: current.series, live: current.live }
   const savedSeries = saved?.chartSeries
   if (!Object.keys(next.series).length && savedSeries && Object.keys(savedSeries).length)
     next = { ...next, series: liveMarketSeries({}, saved) }
@@ -205,6 +208,7 @@ export function withMarketFrame(
     snapshot: same ? current.snapshot : undefined,
     series: liveMarketSeries(same ? current.series : {}, market),
     settled,
+    live: Boolean(market.pollIntervalMs && !market.cached),
     ...(settled
       ? { changes: market.chartChanges ?? shown }
       : {

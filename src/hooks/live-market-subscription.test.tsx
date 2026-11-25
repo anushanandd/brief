@@ -15,7 +15,8 @@ vi.mock('../lib/live-market', async (actual) => ({
   ...(await actual<typeof import('../lib/live-market')>()),
   subscribeLiveMarket: vi.fn(() => () => undefined),
 }))
-vi.mock('./use-finance', () => ({
+vi.mock('./use-finance', async (actual) => ({
+  ...(await actual<typeof import('./use-finance')>()),
   useFinance: () => ({
     data: { ...emptySnapshot(), revision: finance.revision },
     marketSymbols: finance.symbols,

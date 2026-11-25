@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import type { LivelinePoint } from 'liveline'
 import { useCallback, useEffect, useMemo, useState, type PropsWithChildren } from 'react'
 
@@ -15,7 +15,7 @@ import {
 } from '../lib/live-market'
 import { appendRuntimeLog } from '../lib/runtime-log'
 import type { ChartChanges, MarketHistory, MarketSnapshots } from '../lib/schema'
-import { useFinance } from './use-finance'
+import { snapshotKey, useFinance } from './use-finance'
 import { LiveFinanceContext } from './use-live-finance'
 
 // How often quotes redraw, in seconds.
@@ -65,13 +65,13 @@ function useLiveMarketState() {
       acceptHistory,
     )
   }, [enabled, symbolKey, acceptMarket, rejectMarket, acceptHistory])
+  // Keyed on the view Rust computed, so an edit re-reads a frame projected at its settings.
+  const viewKey = snapshotKey(base.data)
   const saved = useQuery({
-    queryKey: ['startup-market', base.data?.revision, base.data?.updatedAt],
+    queryKey: ['startup-market', ...viewKey],
     queryFn: getSavedMarket,
     enabled: Boolean(base.data && base.liveMarketEnabled && isTauri()),
     staleTime: Infinity,
-    // Keep showing the last frame while the next loads; the check below ignores its values.
-    placeholderData: keepPreviousData,
   })
   const [startupFinished, setStartupFinished] = useState(false)
   const startupPending =
@@ -86,12 +86,7 @@ function useLiveMarketState() {
       : undefined
   const savedMarket = compatible(saved.data)
   // Settled during render, so no frame paints between a snapshot change and its lines.
-  const current = forSnapshot(
-    state,
-    symbolKey,
-    `${base.data?.revision ?? 0}:${base.data?.updatedAt ?? ''}`,
-    savedMarket,
-  )
+  const current = forSnapshot(state, symbolKey, viewKey.join(':'), savedMarket)
   if (current !== state) setState(current)
   const market = compatible(current.market) ?? savedMarket
   const data = useMemo(
@@ -100,7 +95,7 @@ function useLiveMarketState() {
   )
   const analysisReady =
     !base.integrationStatusLoading &&
-    (!base.liveMarketEnabled || !symbolKey || !!current.market || !!current.error)
+    (!base.liveMarketEnabled || !symbolKey || current.live !== undefined || !!current.error)
   // Built once per change to the snapshot, the stream, or the saved frame, so a provider
   // render with nothing new keeps every consumer's value (and their memos) as they were.
   return useMemo(() => {
@@ -138,12 +133,13 @@ function useLiveMarketState() {
       marketFeedLabel,
       marketDelayMinutes: market?.delayMinutes,
       marketNextTransitionAt: market?.nextTransitionAt ?? undefined,
+      // Loading only until the stream's first frame, so an edit with the market closed settles.
       marketPriceState:
         enabled && current.error
           ? ('error' as const)
-          : enabled && (!market || market.cached)
+          : enabled && current.live === undefined
             ? ('loading' as const)
-            : market?.pollIntervalMs && !market.cached
+            : current.live
               ? ('active' as const)
               : ('idle' as const),
       marketPriceMessage: enabled && current.error ? current.error : undefined,
