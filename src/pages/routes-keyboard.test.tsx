@@ -40,7 +40,7 @@ vi.mock('../lib/api', async (importOriginal) => {
 })
 
 // jsdom has no top layer; opening and closing set the attribute. As in a browser, Escape that
-// nothing handled cancels the open modal (below).
+// nothing prevented cancels the open modal, even when a handler stopped it (in `press`).
 function showModal(this: HTMLDialogElement) {
   this.setAttribute('open', '')
 }
@@ -74,10 +74,6 @@ beforeAll(() => {
   }
   HTMLDialogElement.prototype.showModal = showModal
   HTMLDialogElement.prototype.close = close
-  window.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
-    document.querySelector('dialog[open]')?.dispatchEvent(new Event('cancel', { cancelable: true }))
-  })
 })
 
 // Every test here mounts the whole app; in a full parallel run that outlasts the default five
@@ -138,7 +134,12 @@ async function mount(path: string, region: string) {
 async function press(key: string) {
   const target = document.activeElement ?? document.body
   await act(async () => {
-    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    target.dispatchEvent(event)
+    if (key === 'Escape' && !event.defaultPrevented)
+      document
+        .querySelector('dialog[open]')
+        ?.dispatchEvent(new Event('cancel', { cancelable: true }))
   })
   await settle()
 }
@@ -172,6 +173,29 @@ it.each([
   await press('Escape')
   expect(document.querySelector('dialog[open]')).toBeNull()
   expect(document.activeElement).toBe(row)
+  await unmount()
+})
+
+it('Escape in a note being typed drops the draft and keeps the inspector open', async () => {
+  const { rows, unmount } = await mount('/activities', 'Activity entries')
+  await stepToSecondRow(rows())
+  await press('Enter')
+  await press('n')
+  const note = document.activeElement
+  if (!(note instanceof HTMLTextAreaElement)) throw new Error('N focuses the note field')
+  const saved = note.value
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+      note,
+      `${saved}draft`,
+    )
+    note.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(note.value).toBe(`${saved}draft`)
+
+  await press('Escape')
+  expect(document.querySelector('dialog[open]')).not.toBeNull()
+  expect(note.value).toBe(saved)
   await unmount()
 })
 

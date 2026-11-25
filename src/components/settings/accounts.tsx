@@ -32,6 +32,7 @@ import { FilterSelect } from '../filter-select'
 import { Link2, Plus, Search, Trash2, Unlink } from '../icons'
 import { SettingsLink } from '../settings-dialog'
 import {
+  CommittedInput,
   SettingsBlock,
   SettingsCard,
   SettingsResetButton,
@@ -40,37 +41,6 @@ import {
 } from '../settings-ui'
 import { StatementImports } from '../statement-imports'
 import { Button, EmptyState } from '../ui'
-
-/** A text field that saves once, on blur or Return, instead of on every keystroke. */
-function CommittedTextInput({
-  value,
-  onCommit,
-  ...props
-}: Omit<React.ComponentProps<'input'>, 'value' | 'onChange'> & {
-  value: string
-  onCommit: (value: string) => void
-}) {
-  const [draft, setDraft] = useState<string>()
-  const commit = () => {
-    if (draft !== undefined && draft.trim() !== value) onCommit(draft.trim())
-    setDraft(undefined)
-  }
-  return (
-    <input
-      {...props}
-      value={draft ?? value}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') commit()
-        if (event.key === 'Escape' && draft !== undefined) {
-          event.stopPropagation()
-          setDraft(undefined)
-        }
-      }}
-    />
-  )
-}
 
 export function AccountsSection() {
   const query = useFinance()
@@ -917,7 +887,7 @@ function AccountDetails({ data, settings, save }: SectionProps) {
                     </span>
                   </th>
                   <td data-label="Display name">
-                    <CommittedTextInput
+                    <CommittedInput
                       type="text"
                       maxLength={80}
                       value={accountDisplayNames[account.id] ?? ''}
@@ -928,7 +898,7 @@ function AccountDetails({ data, settings, save }: SectionProps) {
                   </td>
                   <td data-label="Start date">
                     {/* WebKit reports each valid date while the year is typed, so save on blur. */}
-                    <CommittedTextInput
+                    <CommittedInput
                       type="date"
                       max={snapshotToday(data)}
                       value={accountStartDate(data, account.id, accountStartDates) ?? ''}
@@ -937,7 +907,7 @@ function AccountDetails({ data, settings, save }: SectionProps) {
                     />
                   </td>
                   <td data-label="Closed">
-                    <CommittedTextInput
+                    <CommittedInput
                       type="date"
                       max={snapshotToday(data)}
                       value={closedDates[account.id] ?? ''}
@@ -946,7 +916,7 @@ function AccountDetails({ data, settings, save }: SectionProps) {
                     />
                   </td>
                   <td data-label="Website">
-                    <CommittedTextInput
+                    <CommittedInput
                       type="url"
                       maxLength={500}
                       value={details[account.id]?.website ?? ''}
@@ -958,7 +928,7 @@ function AccountDetails({ data, settings, save }: SectionProps) {
                     />
                   </td>
                   <td data-label="APY %">
-                    <CommittedTextInput
+                    <CommittedInput
                       type="text"
                       inputMode="decimal"
                       maxLength={8}

@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { useFinance } from '../../hooks/use-finance'
@@ -12,6 +11,7 @@ import { parseAmount, taxTreatmentLabels } from '../../lib/taxes'
 import { AccountMark } from '../account-mark'
 import { FilterSelect } from '../filter-select'
 import {
+  CommittedInput,
   SettingsBlock,
   SettingsCard,
   SettingsResetButton,
@@ -33,39 +33,6 @@ const filingStatuses: { value: FilingStatus; label: string }[] = [
   { value: 'marriedSeparate', label: 'Married filing separately' },
   { value: 'headOfHousehold', label: 'Head of household' },
 ]
-
-/** A number field that saves once, on blur or Return; an invalid entry is discarded. */
-function CommittedNumberInput({
-  value,
-  onCommit,
-  ...props
-}: Omit<React.ComponentProps<'input'>, 'value' | 'onChange'> & {
-  value: string
-  onCommit: (text: string) => void
-}) {
-  const [draft, setDraft] = useState<string>()
-  const commit = () => {
-    if (draft !== undefined && draft.trim() !== value) onCommit(draft.trim())
-    setDraft(undefined)
-  }
-  return (
-    <input
-      {...props}
-      type="text"
-      inputMode="decimal"
-      value={draft ?? value}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') commit()
-        if (event.key === 'Escape' && draft !== undefined) {
-          event.stopPropagation()
-          setDraft(undefined)
-        }
-      }}
-    />
-  )
-}
 
 export function TaxesSection() {
   const query = useFinance()
@@ -146,7 +113,9 @@ export function TaxesSection() {
           title="Other taxable income"
           description="After deductions. Start from last year’s Form 1040, line 15."
         >
-          <CommittedNumberInput
+          <CommittedInput
+            type="text"
+            inputMode="decimal"
             className="settings-number-input"
             disabled={!profile}
             value={profile ? formatProseCurrency(profile.taxableIncome) : ''}
@@ -164,7 +133,9 @@ export function TaxesSection() {
           title="State income tax"
           description="Flat rate. Optional."
         >
-          <CommittedNumberInput
+          <CommittedInput
+            type="text"
+            inputMode="decimal"
             className="settings-number-input"
             disabled={!profile}
             value={profile?.stateRate != null ? `${profile.stateRate}%` : ''}
@@ -251,7 +222,9 @@ export function TaxesSection() {
           title="Birth year"
           description="Raises contribution limits from 50."
         >
-          <CommittedNumberInput
+          <CommittedInput
+            type="text"
+            inputMode="decimal"
             className="settings-number-input"
             value={retirement.birthYear?.toString() ?? ''}
             placeholder="Not set"
@@ -270,7 +243,9 @@ export function TaxesSection() {
           title="Costs you’ll add"
           description="Monthly, on top of today’s spending: rent once you move out, health coverage."
         >
-          <CommittedNumberInput
+          <CommittedInput
+            type="text"
+            inputMode="decimal"
             className="settings-number-input"
             value={
               retirement.plannedMonthly != null
@@ -306,7 +281,9 @@ export function TaxesSection() {
                       <strong>{name}</strong>
                       <small>{since ? `Before ${formatShortDay(since)}` : 'No activity yet'}</small>
                     </span>
-                    <CommittedNumberInput
+                    <CommittedInput
+                      type="text"
+                      inputMode="decimal"
                       className="settings-number-input"
                       value={earlier != null ? formatProseCurrency(earlier) : ''}
                       placeholder="Not set"

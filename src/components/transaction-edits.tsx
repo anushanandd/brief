@@ -564,6 +564,7 @@ export function TransactionEdits({
                   commitNote()
                 }
                 if (event.key === 'Escape' && note !== undefined) {
+                  event.preventDefault()
                   event.stopPropagation()
                   setNote(undefined)
                 }

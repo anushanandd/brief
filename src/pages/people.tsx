@@ -8,6 +8,7 @@ import { Plane, Plus, Search, X } from '../components/icons'
 import { Keys } from '../components/keys'
 import { ContactLinker, PeoplePicker, useContactsAccess } from '../components/people-picker'
 import { PersonAvatar } from '../components/person-avatar'
+import { CommittedInput } from '../components/settings-ui'
 import { SortHeadings } from '../components/sort-headings'
 import { TransactionDialog } from '../components/transaction-dialog'
 import {
@@ -1056,7 +1057,6 @@ function PersonDetails({ person, onRemoved }: { person: Person; onRemoved: () =>
   const { updateSettings } = useFinanceEdits()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string>()
-  const [name, setName] = useState<string>()
   const [matchName, setMatchName] = useState('')
   const [confirming, setConfirming] = useState(false)
   const matchNames = person.matchNames ?? []
@@ -1076,12 +1076,6 @@ function PersonDetails({ person, onRemoved }: { person: Person; onRemoved: () =>
   }
   const update = (patch: Partial<Person>) =>
     save((settings) => withPerson(settings, { ...person, ...patch }))
-  const commitName = () => {
-    if (name === undefined) return
-    const next = name.trim()
-    setName(undefined)
-    if (next && next !== person.name) void update({ name: next })
-  }
   return (
     <section
       className="transaction-edits people-details"
@@ -1091,20 +1085,14 @@ function PersonDetails({ person, onRemoved }: { person: Person; onRemoved: () =>
       <div className="transaction-edit-row">
         <span>Name</span>
         <div>
-          <input
+          <CommittedInput
             className="transaction-tag-input people-name-input"
             aria-label="Name"
             maxLength={80}
-            value={name ?? person.name}
+            value={person.name}
             disabled={pending}
-            onChange={(event) => setName(event.target.value)}
-            onBlur={commitName}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') commitName()
-              if (event.key === 'Escape' && name !== undefined) {
-                event.stopPropagation()
-                setName(undefined)
-              }
+            onCommit={(next) => {
+              if (next) void update({ name: next })
             }}
           />
         </div>

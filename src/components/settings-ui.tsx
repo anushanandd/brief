@@ -177,6 +177,41 @@ export function SettingsSwitch({
   )
 }
 
+/**
+ * A text field that saves once, on blur or Return, instead of on every keystroke. Escape drops
+ * a draft and keeps the dialog around it open.
+ */
+export function CommittedInput({
+  value,
+  onCommit,
+  ...props
+}: Omit<ComponentPropsWithoutRef<'input'>, 'value' | 'onChange'> & {
+  value: string
+  onCommit: (value: string) => void
+}) {
+  const [draft, setDraft] = useState<string>()
+  const commit = () => {
+    if (draft !== undefined && draft.trim() !== value) onCommit(draft.trim())
+    setDraft(undefined)
+  }
+  return (
+    <input
+      {...props}
+      value={draft ?? value}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') commit()
+        if (event.key === 'Escape' && draft !== undefined) {
+          event.preventDefault()
+          event.stopPropagation()
+          setDraft(undefined)
+        }
+      }}
+    />
+  )
+}
+
 /** Section-scoped reset with an in-app confirmation (window.confirm cancels in WebKit). */
 export function SettingsResetButton({
   section,
