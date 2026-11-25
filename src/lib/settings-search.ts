@@ -62,11 +62,6 @@ export const settingsSections: readonly SettingsSection[] = [
         keywords: 'card benefits catalog credits rules download github open',
       },
       {
-        id: 'plaid-live-balances',
-        title: 'Live bank balances',
-        keywords: 'plaid real-time balance refresh now billed cost',
-      },
-      {
         id: 'plaid-statement-details',
         title: 'Card statement details',
         keywords: 'plaid liabilities statement due date minimum payment apr credit card billed',

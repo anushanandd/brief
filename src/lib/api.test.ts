@@ -103,14 +103,8 @@ describe('refresh process', () => {
 
     expect(result.snapshot.revision).toBe(7)
     expect(result.warnings).toEqual(['Cached source'])
-    expect(mockedInvoke).toHaveBeenCalledWith('refresh_finance_snapshot', { liveBalances: false })
+    expect(mockedInvoke).toHaveBeenCalledWith('refresh_finance_snapshot')
     expect(mockedInvoke).toHaveBeenCalledTimes(1)
-  })
-
-  it('requests billed real-time balances only when asked', async () => {
-    mockedInvoke.mockResolvedValue({ ...empty, revision: 8 })
-    await refreshFinanceSnapshot({ liveBalances: true })
-    expect(mockedInvoke).toHaveBeenCalledWith('refresh_finance_snapshot', { liveBalances: true })
   })
 
   it('never exposes an uncommitted snapshot when native refresh fails', async () => {

@@ -88,7 +88,6 @@ export function useGlobalActions(controls: ShellControls): AppAction[] {
   const isRefreshing = useFinanceRefreshState()
   const { undo, undoLabel } = useUndo()
   const recovering = Boolean(finance.data?.recovery)
-  const plaidConnected = finance.integrationStatus.plaid
   const data = finance.data
   const hasLots = Boolean(data?.insights?.lots.some((position) => position.lots.length))
   const {
@@ -273,24 +272,6 @@ export function useGlobalActions(controls: ShellControls): AppAction[] {
         run: () => refresh(),
       },
       {
-        id: 'finance.refresh-live',
-        title: 'Refresh with live bank balances',
-        search: 'refresh live real-time balances plaid billed',
-        detail: 'Plaid bills each real-time balance request.',
-        group: 'Actions',
-        icon: RefreshCw,
-        scope: 'app',
-        disabled: isRefreshing || recovering || !plaidConnected,
-        disabledReason: recovering
-          ? 'Resolve local data recovery first'
-          : !plaidConnected
-            ? 'Connect Plaid first'
-            : isRefreshing
-              ? 'A refresh is already running'
-              : undefined,
-        run: () => refresh({ liveBalances: true }),
-      },
-      {
         id: 'privacy.toggle-values',
         title: valuesHidden ? 'Show sensitive values' : 'Hide sensitive values',
         search: 'privacy mask hide show balances amounts',
@@ -403,7 +384,6 @@ export function useGlobalActions(controls: ShellControls): AppAction[] {
       findPlaces,
       placesDone,
       placesTotal,
-      plaidConnected,
       recovering,
       refresh,
       openSettings,

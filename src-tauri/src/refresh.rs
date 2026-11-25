@@ -151,7 +151,6 @@ fn fail_staged(state: &AppState, sync_id: &str, code: &str, error: impl Into<Str
 pub(crate) async fn refresh_finance_snapshot(
     app: AppHandle,
     state: State<'_, AppState>,
-    live_balances: Option<bool>,
 ) -> Result<Value, String> {
     let _refresh = state
         .refresh
@@ -164,13 +163,7 @@ pub(crate) async fn refresh_finance_snapshot(
     let fetching = Instant::now();
     let (prepared, usage) = providers::http::counted(tokio::time::timeout_at(
         deadline,
-        prepare_refresh(
-            &app,
-            &state,
-            &started_at,
-            &run_id,
-            live_balances.unwrap_or(false),
-        ),
+        prepare_refresh(&app, &state, &started_at, &run_id),
     ))
     .await;
     let fetch_ms = crate::database::millis(fetching.elapsed());
@@ -266,14 +259,11 @@ pub(crate) fn save_account_link(
         .save_account_link(plaid_account_id, snaptrade_account_id)
 }
 
-/// What a refresh asks of Plaid: the billed products the user turned on in settings, and live
-/// balances only when this refresh asked for them.
+/// What a refresh asks of Plaid: the optional products the user turned on in settings.
 pub(crate) fn plaid_options(
     settings: &crate::settings::FinanceSettings,
-    live_balances: bool,
 ) -> providers::PlaidSyncOptions {
     providers::PlaidSyncOptions {
-        live_balances,
         liabilities: settings.plaid_liabilities,
         investment_transactions: settings.plaid_investment_transactions,
         recurring: settings.plaid_recurring,
@@ -285,7 +275,6 @@ async fn prepare_refresh(
     state: &AppState,
     started_at: &str,
     run_id: &str,
-    live_balances: bool,
 ) -> Result<Prepared, PrepareFailure> {
     state.storage()?.ensure_writable()?;
     state.providers.unlock_credentials()?;
@@ -299,7 +288,7 @@ async fn prepare_refresh(
             storage.data.provider_data.clone(),
             storage.data.revision,
             storage.data.snapshot.clone(),
-            plaid_options(settings, live_balances),
+            plaid_options(settings),
             settings.apple_wallet,
         )
     };

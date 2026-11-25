@@ -1,7 +1,7 @@
 //! One refresh of every Plaid Item. Connections sync concurrently and independently; each
 //! Item's rows merge by account, so a connection that fails keeps the accounts it synced
-//! last time while the others update. Billed products (live balances, Liabilities, Recurring,
-//! Investments Transactions) are requested only when `PlaidSyncOptions` asks for them.
+//! last time while the others update. Billed products (Liabilities, Recurring, Investments
+//! Transactions) are requested only when `PlaidSyncOptions` asks for them.
 
 use super::*;
 
@@ -14,10 +14,8 @@ const SYNC_PAGES: usize = 100;
 const SYNC_ATTEMPTS: usize = 3;
 const MUTATED_DURING_PAGINATION: &str = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION";
 
-/// Cached balances, free with Transactions.
-pub(super) const CACHED_BALANCES: &str = "/accounts/get";
-/// Real-time balances, billed per call.
-pub(super) const LIVE_BALANCES: &str = "/accounts/balance/get";
+/// Balances as of Plaid's last bank sync, part of Transactions.
+pub(super) const BALANCES: &str = "/accounts/get";
 /// Recurring Transactions, a subscription per Item.
 pub(super) const RECURRING: &str = "/transactions/recurring/get";
 /// Liabilities, billed per Item.
@@ -29,7 +27,6 @@ pub(super) const INVESTMENT_TRANSACTIONS: &str = "/investments/transactions/get"
 /// billed request below is gated on this set, so it is the one place that decides.
 pub(super) fn billed_endpoints(options: PlaidSyncOptions) -> BTreeSet<&'static str> {
     [
-        (options.live_balances, LIVE_BALANCES),
         (options.recurring, RECURRING),
         (options.liabilities, LIABILITIES),
         (options.investment_transactions, INVESTMENT_TRANSACTIONS),
@@ -37,15 +34,6 @@ pub(super) fn billed_endpoints(options: PlaidSyncOptions) -> BTreeSet<&'static s
     .into_iter()
     .filter_map(|(asked, endpoint)| asked.then_some(endpoint))
     .collect()
-}
-
-/// Where a refresh with `options` reads balances.
-pub(super) fn balance_endpoint(options: PlaidSyncOptions) -> &'static str {
-    if billed_endpoints(options).contains(LIVE_BALANCES) {
-        LIVE_BALANCES
-    } else {
-        CACHED_BALANCES
-    }
 }
 
 impl Providers {
@@ -297,8 +285,7 @@ impl ItemSync<'_> {
         }
         let ((), (balances, fetched_at)) =
             tokio::try_join!(self.sync_transactions(cache), self.fetch_balances())?;
-        let accounts = required_array(&balances, "accounts")
-            .map_err(|_| self.invalid(self.balance_endpoint()))?;
+        let accounts = required_array(&balances, "accounts").map_err(|_| self.invalid(BALANCES))?;
         let cash = self.cash_accounts(accounts, website.as_deref(), &fetched_at);
         let mut data = PlaidData {
             transactions: cache
@@ -422,24 +409,11 @@ impl ItemSync<'_> {
         .await
     }
 
-    /// Cached balances come free with Transactions and update when Plaid syncs the bank; a
-    /// real-time Balance request is billed per call and only made when asked for. Returns the
-    /// response with the time it was fetched.
+    /// Balances as of Plaid's last bank sync, with the time they were fetched.
     async fn fetch_balances(&self) -> Result<(Value, String), ProviderError> {
-        let mut request = json!({ "access_token": self.item.access_token });
-        if self.balance_endpoint() == LIVE_BALANCES {
-            request["options"] = json!({
-                "min_last_updated_datetime": (Utc::now() - Duration::minutes(15)).to_rfc3339()
-            });
-        }
-        let balances = self
-            .measured("balances", self.balance_endpoint(), request)
-            .await?;
+        let request = json!({ "access_token": self.item.access_token });
+        let balances = self.measured("balances", BALANCES, request).await?;
         Ok((balances, Utc::now().to_rfc3339()))
-    }
-
-    fn balance_endpoint(&self) -> &'static str {
-        balance_endpoint(self.options)
     }
 
     /// Whether this refresh may call the billed `endpoint`.
@@ -454,17 +428,12 @@ impl ItemSync<'_> {
         website: Option<&str>,
         fetched_at: &str,
     ) -> CashAccounts {
-        let balance_mode = if self.options.live_balances {
-            "live"
-        } else {
-            "cached"
-        };
         let mut cash = CashAccounts::default();
         for mut account in accounts {
             if !allowed_plaid_account(&account) {
                 continue;
             }
-            self.describe_account(&mut account, website, fetched_at, Some(balance_mode));
+            self.describe_account(&mut account, website, fetched_at, Some("cached"));
             if let Some(id) = account_id(&account) {
                 if account.get("type").and_then(Value::as_str) == Some("credit") {
                     cash.credit_ids.push(id.clone());

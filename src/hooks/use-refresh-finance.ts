@@ -26,36 +26,20 @@ export function useFinanceRefreshState() {
   return useIsFetching({ queryKey: refreshQueryKey }) > 0
 }
 
-const refreshKey = (live: boolean) => [...refreshQueryKey, live ? 'live' : 'saved'] as const
-const startRefresh = (client: QueryClient, live: boolean) =>
-  client.fetchQuery({
-    queryKey: refreshKey(live),
-    queryFn: () => refreshFinanceSnapshot({ liveBalances: live }),
+/** Runs one refresh at a time: asking while one runs joins it. */
+export function refreshOnce(client: QueryClient) {
+  return client.fetchQuery({
+    queryKey: refreshQueryKey,
+    queryFn: () => refreshFinanceSnapshot(),
     staleTime: 0,
   })
-
-/**
- * Runs one refresh at a time. Asking while one runs joins it, except a live-balance refresh
- * asked for during an ordinary one: that waits for it to finish, then runs live, so what was
- * asked for happens. An ordinary request joins a live one already running, which is fresher.
- * Live balances are billed, so only an explicit `live` request ever fetches them.
- */
-export async function refreshOnce(client: QueryClient, live: boolean) {
-  const running = (mode: boolean) => client.isFetching({ queryKey: refreshKey(mode), exact: true })
-  if (running(true)) return startRefresh(client, true)
-  if (!live || !running(false)) return startRefresh(client, live)
-  await startRefresh(client, false).catch(() => undefined)
-  return refreshOnce(client, true)
 }
 
 export function useRefreshFinance() {
   const queryClient = useQueryClient()
 
   return useCallback(
-    async ({
-      silent = false,
-      liveBalances = false,
-    }: { silent?: boolean; liveBalances?: boolean } = {}) => {
+    async ({ silent = false }: { silent?: boolean } = {}) => {
       const startedAt = Date.now()
       const tasks = new Map<string, RefreshProgressTask>()
       const description = (detail?: string, finished = false) =>
@@ -89,7 +73,7 @@ export function useRefreshFinance() {
       }
 
       try {
-        const { snapshot, warnings } = await refreshOnce(queryClient, liveBalances)
+        const { snapshot, warnings } = await refreshOnce(queryClient)
         setFinanceSnapshot(queryClient, snapshot)
         if (!silent && warnings.length) {
           toast.warning('Refresh completed with notices', {

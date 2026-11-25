@@ -1,8 +1,8 @@
 //! Plaid: bank, card, and investment connections (Items), their accounts and transactions.
 //!
-//! Balances come from Plaid's cached `/accounts/get`; the billed `/accounts/balance/get` runs
-//! only on an explicit live-balance refresh. `sync::billed_endpoints` decides every billed
-//! call, and default options and the background refresh make none, which a test holds.
+//! Balances come from Plaid's `/accounts/get`, as of its last bank sync. `sync::billed_endpoints`
+//! decides every optional product's call, and default options and the background refresh make
+//! none, which a test holds.
 //!
 //! Transactions are requested with the institution's original descriptor, in Plaid's v2
 //! taxonomy; a cache saved in another format (`PLAID_TRANSACTION_FORMAT`) is rebuilt once from

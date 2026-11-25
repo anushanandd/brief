@@ -431,13 +431,7 @@ export async function getDataHealth(): Promise<HealthReport> {
   return invoke<HealthReport>('get_data_health')
 }
 
-/**
- * Ordinary refreshes use Plaid's cached balances. `liveBalances` requests real-time bank
- * balances, which Plaid bills per request.
- */
-export async function refreshFinanceSnapshot({
-  liveBalances = false,
-}: { liveBalances?: boolean } = {}): Promise<{
+export async function refreshFinanceSnapshot(): Promise<{
   snapshot: FinanceSnapshot
   warnings: string[]
 }> {
@@ -448,7 +442,7 @@ export async function refreshFinanceSnapshot({
     }
   }
 
-  const snapshot = await invoke<FinanceSnapshot>('refresh_finance_snapshot', { liveBalances })
+  const snapshot = await invoke<FinanceSnapshot>('refresh_finance_snapshot')
   return { snapshot, warnings: snapshot.syncWarnings }
 }
 

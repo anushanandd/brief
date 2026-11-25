@@ -190,7 +190,7 @@ pub fn sync_tray(app: &AppHandle, enabled: bool) {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<AppState>();
-                        if crate::refresh::refresh_finance_snapshot(app.clone(), state, Some(false))
+                        if crate::refresh::refresh_finance_snapshot(app.clone(), state)
                             .await
                             .is_ok()
                         {

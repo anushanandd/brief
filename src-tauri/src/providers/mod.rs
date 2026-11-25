@@ -315,11 +315,10 @@ pub struct PlaidData {
     pub diagnostics: Vec<ProviderDiagnostic>,
 }
 
-/// Per-refresh Plaid choices. Live balances and Liabilities are billed per call or per
-/// Item, so both stay explicit rather than implied by an ordinary refresh.
+/// Per-refresh Plaid choices. Liabilities is billed per Item, so it stays explicit rather
+/// than implied by an ordinary refresh.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlaidSyncOptions {
-    pub live_balances: bool,
     pub liabilities: bool,
     /// Plaid Investments Transactions: a separate subscription per investment Item.
     pub investment_transactions: bool,

@@ -45,38 +45,17 @@ const result = (name: string): Result => ({
 })
 
 describe('one refresh at a time', () => {
-  it('runs a live refresh asked for during an ordinary one, after it, never alongside', async () => {
+  it('joins a refresh already running, and starts a new one after it ends', async () => {
     const finish = pendingRefreshes()
     const client = new QueryClient()
-    const automatic = refreshOnce(client, false)
-    const manual = refreshOnce(client, true)
-    await Promise.resolve()
-    expect(vi.mocked(refreshFinanceSnapshot).mock.calls).toEqual([[{ liveBalances: false }]])
+    const first = refreshOnce(client)
+    const second = refreshOnce(client)
+    settle(finish, 0, result('first'))
+    await expect(Promise.all([first, second])).resolves.toEqual([result('first'), result('first')])
 
-    settle(finish, 0, result('saved'))
-    await expect(automatic).resolves.toEqual(result('saved'))
-    await vi.waitFor(() => expect(finish).toHaveLength(2))
-    expect(vi.mocked(refreshFinanceSnapshot).mock.calls[1]).toEqual([{ liveBalances: true }])
-    settle(finish, 1, result('live'))
-    await expect(manual).resolves.toEqual(result('live'))
-  })
-
-  it('joins a refresh of the same kind, and an ordinary request joins a live one', async () => {
-    const finish = pendingRefreshes()
-    const client = new QueryClient()
-    const first = refreshOnce(client, false)
-    const second = refreshOnce(client, false)
-    settle(finish, 0, result('saved'))
-    await expect(Promise.all([first, second])).resolves.toEqual([result('saved'), result('saved')])
-
-    const live = refreshOnce(client, true)
-    const automatic = refreshOnce(client, false)
-    settle(finish, 1, result('live'))
-    await expect(Promise.all([live, automatic])).resolves.toEqual([result('live'), result('live')])
-    // Only the explicit request ever asked Rust for live balances.
-    expect(vi.mocked(refreshFinanceSnapshot).mock.calls).toEqual([
-      [{ liveBalances: false }],
-      [{ liveBalances: true }],
-    ])
+    const third = refreshOnce(client)
+    settle(finish, 1, result('second'))
+    await expect(third).resolves.toEqual(result('second'))
+    expect(vi.mocked(refreshFinanceSnapshot)).toHaveBeenCalledTimes(2)
   })
 })

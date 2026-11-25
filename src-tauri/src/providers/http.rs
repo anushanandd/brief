@@ -360,7 +360,8 @@ pub(super) fn safe_metadata(value: Option<&Value>) -> Option<String> {
 
 fn safe_endpoint(path: &str) -> String {
     let path = path.split('?').next().unwrap_or_default();
-    if path.starts_with("/accounts/") && !path.starts_with("/accounts/balance/") {
+    // SnapTrade's account paths carry an id; Plaid's `/accounts/get` does not.
+    if path.starts_with("/accounts/") && path != "/accounts/get" {
         return redact_path_segment(path, 2, ":id");
     }
     if path.starts_with("/v2/stocks/") {
@@ -481,14 +482,10 @@ mod tests {
             .send()
             .await
             .unwrap();
-        let error = ProviderError::from_response(
-            "Plaid",
-            "/accounts/balance/get?access_token=secret",
-            response,
-            1,
-        )
-        .await
-        .unwrap_err();
+        let error =
+            ProviderError::from_response("Plaid", "/accounts/get?access_token=secret", response, 1)
+                .await
+                .unwrap_err();
         server.join().unwrap();
 
         let diagnostic = error.diagnostic();
@@ -497,7 +494,7 @@ mod tests {
             Some("INSTITUTION_RATE_LIMIT")
         );
         assert_eq!(diagnostic.http_status, Some(429));
-        assert_eq!(diagnostic.endpoint, "/accounts/balance/get");
+        assert_eq!(diagnostic.endpoint, "/accounts/get");
         assert_eq!(diagnostic.request_ref.as_deref().map(str::len), Some(12));
         assert!(!serde_json::to_string(&diagnostic)
             .unwrap()

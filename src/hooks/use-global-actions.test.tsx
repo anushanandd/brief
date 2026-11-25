@@ -71,14 +71,14 @@ it('keeps the same action list across renders that change nothing it reads', () 
   expect(seen[0]?.some(({ id }) => id === 'settings.open')).toBe(true)
 })
 
-it('says recovery is why a live refresh is unavailable', () => {
+it('says recovery is why a refresh is unavailable', () => {
   finance.current = {
     data: { recovery: {}, accounts: [], transactions: [] },
     integrationStatus: { plaid: true },
   }
   act(() => root.render(<Probe />))
   finance.current = { data: undefined, integrationStatus: { plaid: false } }
-  const live = seen.at(-1)?.find(({ id }) => id === 'finance.refresh-live')
-  expect(live?.disabled).toBe(true)
-  expect(live?.disabledReason).toBe('Resolve local data recovery first')
+  const refresh = seen.at(-1)?.find(({ id }) => id === 'finance.refresh')
+  expect(refresh?.disabled).toBe(true)
+  expect(refresh?.disabledReason).toBe('Resolve local data recovery first')
 })

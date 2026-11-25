@@ -224,7 +224,7 @@ pub struct Account {
     pub positions_as_of: Option<String>,
     #[serde(default)]
     pub activity_as_of: Option<String>,
-    /// `live` for a real-time Plaid Balance request, `cached` for Plaid's last bank sync.
+    /// Unused: always `cached` (Plaid's last bank sync) since live balances were removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub balance_mode: Option<String>,

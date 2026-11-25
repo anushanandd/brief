@@ -643,12 +643,10 @@ function KeychainCredentials({
   )
 }
 
-/** Billed Plaid products stay explicit: one-off live balances and opt-in subscriptions. */
+/** Billed Plaid products stay explicit: opt-in subscriptions. */
 function PlaidOptions({ configured }: { configured: boolean }) {
   const finance = useFinance()
-  const refresh = useRefreshFinance()
   const { updateSettings } = useFinanceEdits()
-  const [refreshing, setRefreshing] = useState(false)
   const settings = financeSettings(finance.data)
   const enabled = settings.plaidLiabilities
   const unavailable = !configured || !isTauri() || Boolean(finance.data?.recovery)
@@ -661,26 +659,6 @@ function PlaidOptions({ configured }: { configured: boolean }) {
       )
   return (
     <SettingsCard>
-      <SettingsRow
-        id="plaid-live-balances"
-        title="Live bank balances"
-        description="Asks each bank now. Plaid bills each request."
-      >
-        <Button
-          icon={RefreshCw}
-          size="compact"
-          disabled={unavailable || refreshing}
-          aria-busy={refreshing || undefined}
-          onClick={() => {
-            setRefreshing(true)
-            void refresh({ liveBalances: true })
-              .catch(() => undefined)
-              .finally(() => setRefreshing(false))
-          }}
-        >
-          {refreshing ? 'Refreshing…' : 'Refresh live balances'}
-        </Button>
-      </SettingsRow>
       <SettingsRow
         id="plaid-statement-details"
         title="Card statement details"

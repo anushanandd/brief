@@ -1,32 +1,23 @@
 use super::sync::{
-    absorb, allowed_plaid_account, balance_endpoint, billed_endpoints, merge_plaid_data,
-    plaid_history_start, validate_plaid_page, ItemResult, CACHED_BALANCES, INVESTMENT_TRANSACTIONS,
-    LIABILITIES, LIVE_BALANCES, RECURRING,
+    absorb, allowed_plaid_account, billed_endpoints, merge_plaid_data, plaid_history_start,
+    validate_plaid_page, ItemResult, BALANCES, INVESTMENT_TRANSACTIONS, LIABILITIES, RECURRING,
 };
 use super::*;
 use crate::providers::tests::serve_locally;
 
-/// AGENTS.md: never call billed Plaid endpoints on an ordinary or background refresh. The
-/// background refresh asks for no live balances, and default settings turn on no product.
+/// AGENTS.md: never call billed Plaid endpoints on an ordinary or background refresh. Default
+/// settings turn on no product.
 #[test]
 fn an_ordinary_or_background_refresh_calls_no_billed_plaid_endpoint() {
     let settings = crate::settings::FinanceSettings::default();
     for options in [
         PlaidSyncOptions::default(),
-        crate::refresh::plaid_options(&settings, false),
+        crate::refresh::plaid_options(&settings),
     ] {
         assert!(billed_endpoints(options).is_empty(), "{options:?}");
-        assert_eq!(balance_endpoint(options), CACHED_BALANCES);
     }
     // Each billed product turns on its own endpoint and no other.
     for (options, endpoint) in [
-        (
-            PlaidSyncOptions {
-                live_balances: true,
-                ..Default::default()
-            },
-            LIVE_BALANCES,
-        ),
         (
             PlaidSyncOptions {
                 recurring: true,
@@ -51,13 +42,6 @@ fn an_ordinary_or_background_refresh_calls_no_billed_plaid_endpoint() {
     ] {
         assert_eq!(billed_endpoints(options), BTreeSet::from([endpoint]));
     }
-    assert_eq!(
-        balance_endpoint(PlaidSyncOptions {
-            live_balances: true,
-            ..Default::default()
-        }),
-        LIVE_BALANCES
-    );
 }
 
 #[test]
@@ -663,14 +647,14 @@ async fn one_failed_item_keeps_its_saved_accounts() {
         "broken".into(),
         saved("cursor-broken", vec![account("broken-card", "credit")]),
     );
-    let (results, _) = sync_locally(
+    let (results, asked) = sync_locally(
         vec![bank("good"), bank("broken")],
         &cache,
         PlaidSyncOptions::default(),
         |path, body| match (path, body["access_token"].as_str()) {
             (_, Some("access-broken")) => refused("ITEM_LOGIN_REQUIRED"),
             ("/transactions/sync", _) => synced("cursor-good", vec![]),
-            ("/accounts/get", _) => (
+            (BALANCES, _) => (
                 200,
                 json!({ "accounts": [account("good-checking", "depository")] }),
             ),
@@ -694,4 +678,11 @@ async fn one_failed_item_keeps_its_saved_accounts() {
         Some("cursor-broken")
     );
     assert_eq!(data.warnings.len(), 1);
+    // An ordinary refresh asks only for the ledger and the balances Transactions includes.
+    assert!(
+        asked
+            .iter()
+            .all(|path| ["/transactions/sync", BALANCES].contains(&path.as_str())),
+        "{asked:?}"
+    );
 }
