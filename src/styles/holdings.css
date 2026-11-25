@@ -803,7 +803,7 @@
   font-size: var(--type-meta);
   font-weight: 500;
 }
-.retirement-inflow {
+.coming-up-row.retirement-inflow {
   grid-template-columns: 44px var(--mark-size) minmax(0, 1fr) auto auto;
 }
 .retirement-metrics > .metric {
