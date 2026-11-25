@@ -528,12 +528,19 @@ fn store_path() -> Result<PathBuf, String> {
 
 /// Whether Wallet has written since `read_at`. Unknown counts as changed.
 pub fn changed_since(read_at: Option<&str>) -> bool {
+    store_path().map_or(true, |path| store_changed_since(&path, read_at))
+}
+
+/// Whether the store at `path`, or its write-ahead file when SQLite keeps one, was written
+/// since `read_at`. Unknown counts as changed.
+fn store_changed_since(path: &Path, read_at: Option<&str>) -> bool {
     let read_at = read_at.and_then(|value| DateTime::parse_from_rfc3339(value).ok());
-    let modified = store_path()
-        .ok()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .and_then(|metadata| metadata.modified().ok())
-        .map(DateTime::<Utc>::from);
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let modified_at = |path: &Path| std::fs::metadata(path).ok()?.modified().ok();
+    let modified = modified_at(path).map(|store| {
+        DateTime::<Utc>::from(modified_at(Path::new(&wal)).map_or(store, |wal| wal.max(store)))
+    });
     match (read_at, modified) {
         (Some(read_at), Some(modified)) => modified > read_at,
         _ => true,

@@ -554,6 +554,30 @@ fn a_later_read_of_the_same_records_is_nothing_new() {
 }
 
 #[test]
+fn a_write_to_the_wal_counts_as_changed() {
+    let folder = std::env::temp_dir().join(format!("wallet-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("passes23.sqlite");
+    let written = |path: &Path, day: u32| {
+        let at = Utc.with_ymd_and_hms(2026, 10, day, 12, 0, 0).unwrap();
+        std::fs::File::create(path)
+            .unwrap()
+            .set_modified(at.into())
+            .unwrap();
+    };
+    let read_at = Utc
+        .with_ymd_and_hms(2026, 10, 15, 12, 0, 0)
+        .unwrap()
+        .to_rfc3339();
+    written(&path, 1);
+    // No write-ahead file is fine.
+    assert!(!store_changed_since(&path, Some(&read_at)));
+    written(&folder.join("passes23.sqlite-wal"), 20);
+    assert!(store_changed_since(&path, Some(&read_at)));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn amounts_round_to_cents_halves_away_from_zero() {
     // Wallet stores four decimal places.
     assert_eq!(dollars(123_450), 12.35);
