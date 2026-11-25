@@ -96,23 +96,34 @@ fn word(text: &str, terms: &[&str]) -> bool {
 /// What a transaction is. `cards` are the card products whose issuer statement credits are
 /// known, since those credits are told apart by their descriptors.
 pub fn classify(t: &Transaction, cards: &crate::insights::benefits::Catalog) -> Classification {
-    if t.amount > 0.0 && cards.is_issuer_credit(&t.descriptors()) {
-        // A card statement credit repays benefit spending, whatever Plaid's category says.
-        return Classification {
-            mark: Mark::Refund,
-            kind: Kind::Reimbursement,
-            spending: false,
-            credit: true,
-            zelle: false,
-            others_spending: false,
-        };
-    }
-    classify_by_code(t).unwrap_or_else(|| classify_by_name(t))
+    issuer_credit(t, cards)
+        .or_else(|| classify_by_code(t))
+        .unwrap_or_else(|| classify_by_name(t, false))
+}
+
+/// What a transaction is under a category chosen by hand, by rule or by suggestion: that
+/// category's name decides, since Plaid's code and the merchant's words describe Plaid's.
+fn classify_chosen(t: &Transaction, cards: &crate::insights::benefits::Catalog) -> Classification {
+    issuer_credit(t, cards).unwrap_or_else(|| classify_by_name(t, true))
+}
+
+/// A card statement credit repays benefit spending, whatever Plaid's category says.
+fn issuer_credit(
+    t: &Transaction,
+    cards: &crate::insights::benefits::Catalog,
+) -> Option<Classification> {
+    (t.amount > 0.0 && cards.is_issuer_credit(&t.descriptors())).then_some(Classification {
+        mark: Mark::Refund,
+        kind: Kind::Reimbursement,
+        spending: false,
+        credit: true,
+        zelle: false,
+        others_spending: false,
+    })
 }
 
 /// Plaid's detailed code decides the meaning of a provider-categorized transaction. Refunds
-/// and credits in spending categories, unknown codes, and manual or rule categories (whose
-/// detail is cleared before classification) use the name and text policy below.
+/// and credits in spending categories and unknown codes use the name and text policy below.
 fn classify_by_code(t: &Transaction) -> Option<Classification> {
     let code = t.category_detail.as_deref()?;
     let kind = crate::financial_engine::categories::kind_for(code)?;
@@ -146,13 +157,18 @@ fn classify_by_code(t: &Transaction) -> Option<Classification> {
     })
 }
 
-fn classify_by_name(t: &Transaction) -> Classification {
+/// The name and text policy. A `chosen` category is read alone; a provider's is read with the
+/// merchant, its code and its description.
+fn classify_by_name(t: &Transaction, chosen: bool) -> Classification {
     let category = t.category.to_lowercase();
-    let merchant = t.merchant.to_lowercase();
-    let text = format!("{category} {merchant}");
+    let text = if chosen {
+        category.clone()
+    } else {
+        format!("{category} {}", t.merchant.to_lowercase())
+    };
     let zelle = mentions_zelle(t);
     let to_person = category == PEOPLE_CATEGORY.to_lowercase();
-    let spending =
+    let purchase =
         t.amount < 0.0 && (to_person || !contains(&text, &["income", "transfer", "payment"]));
     // Plaid's v2 taxonomy reports loan proceeds separately; they are borrowed money moving
     // between accounts, never income or spending.
@@ -213,15 +229,19 @@ fn classify_by_name(t: &Transaction) -> Classification {
         Mark::Initial
     };
     let category = category.trim();
-    let detail = format!(
-        "{text} {} {}",
-        t.category_detail.as_deref().unwrap_or(""),
-        t.description.as_deref().unwrap_or("")
-    )
-    .to_lowercase();
+    let detail = if chosen {
+        text.clone()
+    } else {
+        format!(
+            "{text} {} {}",
+            t.category_detail.as_deref().unwrap_or(""),
+            t.description.as_deref().unwrap_or("")
+        )
+        .to_lowercase()
+    };
     let kind = if tax_refund {
         Kind::Tax
-    } else if to_person && spending {
+    } else if to_person && purchase {
         Kind::Expense
     } else if category == "reimbursement" {
         Kind::Reimbursement
@@ -255,10 +275,12 @@ fn classify_by_name(t: &Transaction) -> Classification {
             Mark::Interest => Kind::Interest,
             Mark::Fee => Kind::Fee,
             Mark::Transfer | Mark::Payment => Kind::Transfer,
-            _ if spending => Kind::Expense,
+            _ if purchase => Kind::Expense,
             _ => Kind::Other,
         }
     };
+    // Decided by the kind, so a row is never both a transfer and spending.
+    let spending = t.amount < 0.0 && matches!(kind, Kind::Expense | Kind::Fee | Kind::Tax);
     let credit =
         t.amount > 0.0 && !tax_refund && (mark == Mark::Refund || word(&text, &["credit"]));
     Classification {
@@ -473,10 +495,7 @@ pub fn suggest_categories(
         }
         let t = &mut transactions[index];
         let provider = std::mem::replace(&mut t.category, category);
-        // A chosen category is classified by its name, as a manual one is.
-        let detail = t.category_detail.take();
-        let classification = classify(t, cards);
-        t.category_detail = detail;
+        let classification = classify_chosen(t, cards);
         // A suggestion only moves a purchase between spending categories. One that made it a
         // transfer or income would need pairing and refunds read again, so it isn't made.
         if classification.kind != Kind::Expense {
@@ -660,12 +679,8 @@ pub fn apply<'a>(
         if let Some(purchase) = linked {
             refunds.push((index, purchase.clone()));
         }
-        // A category chosen by hand or rule is classified by its name, not Plaid's code.
         let mut classification = if edited {
-            let detail = t.category_detail.take();
-            let classification = classify(t, cards);
-            t.category_detail = detail;
-            classification
+            classify_chosen(t, cards)
         } else {
             classify(t, cards)
         };

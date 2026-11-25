@@ -164,6 +164,88 @@ fn financial_policy_handles_overrides_signs_and_reimbursements() {
 }
 
 #[test]
+fn a_chosen_category_decides_spending_whatever_the_merchant_is_called() {
+    let mut values = [
+        ("rent", "Online Payment To Example Landlord", "Rent"),
+        ("phone", "Example Wireless Autopay", "Utilities"),
+        ("gym", "ACH Debit Example Gym", "Personal Care"),
+        ("sent", "Example Wire Transfer", "Transfer"),
+    ]
+    .map(|(id, merchant, _)| {
+        let mut value = serde_json::to_value(transaction(merchant, "Other", -100.0)).unwrap();
+        value["id"] = id.into();
+        value
+    })
+    .to_vec();
+    let annotations = [
+        ("rent", "Rent"),
+        ("phone", "Utilities"),
+        ("gym", "Personal Care"),
+        ("sent", "Transfer"),
+    ]
+    .into_iter()
+    .map(|(id, category)| (id.to_owned(), chose(category)))
+    .collect();
+    apply(&mut values, &[], &annotations).unwrap();
+    for value in &values[..3] {
+        assert_eq!(
+            value["classification"]["kind"], "expense",
+            "{}",
+            value["id"]
+        );
+        assert_eq!(value["classification"]["spending"], true, "{}", value["id"]);
+    }
+    assert_eq!(values[3]["classification"]["kind"], "transfer");
+    assert_eq!(values[3]["classification"]["spending"], false);
+
+    // A suggestion is chosen for you, so it too is read by its own name.
+    let mut transactions = ["a", "b", "c"].map(|id| {
+        let mut t = purchase(id, "Example Autopay", "Shopping", "2026-09-01");
+        t.category_detail = Some("GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE".into());
+        t
+    });
+    let result = suggest(
+        &mut transactions,
+        &[("a", "Utilities"), ("b", "Utilities")],
+        &[],
+        None,
+    );
+    assert_eq!(
+        result[2],
+        ("c".into(), "Utilities".into(), CategorySource::Suggested)
+    );
+    assert!(transactions[2].classification.as_ref().unwrap().spending);
+}
+
+#[test]
+fn spending_is_never_a_transfer() {
+    let mut values = [
+        ("ach", "ACH Debit Example", "Other"),
+        ("wire", "Wire Out Example", "Other"),
+        ("autopay", "Example Wireless Autopay", "Utilities"),
+        ("chosen", "Example Store", "Shopping"),
+    ]
+    .map(|(id, merchant, category)| {
+        let mut value = serde_json::to_value(transaction(merchant, category, -100.0)).unwrap();
+        value["id"] = id.into();
+        value
+    })
+    .to_vec();
+    let annotations = BTreeMap::from([("chosen".to_owned(), chose("Credit Card Payment"))]);
+    apply(&mut values, &[], &annotations).unwrap();
+    for value in &values {
+        let classification = &value["classification"];
+        assert!(
+            !(classification["spending"] == true && classification["kind"] == "transfer"),
+            "{}",
+            value["id"]
+        );
+    }
+    assert_eq!(values[0]["classification"]["kind"], "transfer");
+    assert_eq!(values[3]["classification"]["kind"], "transfer");
+}
+
+#[test]
 fn payment_app_outflows_are_spending_unless_recategorized() {
     // The engine already files Plaid's payment-app outflows under the people category;
     // a Zelle payment Plaid calls an account transfer is converted here.
