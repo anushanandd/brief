@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { Command } from 'cmdk'
 import {
@@ -98,7 +98,7 @@ function useObjectHits(
     queryKey: ['object-search', text, lookup.kinds, limit],
     queryFn: () => searchObjects({ text, kinds: lookup.kinds, limit }),
     enabled: asks,
-    placeholderData: keepPreviousData,
+    // No earlier query's hits stand in while this one runs: Return would act on them.
     staleTime: 30_000,
     retry: false,
   })
