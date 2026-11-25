@@ -520,6 +520,11 @@ pub fn attribute(
     let days = days(&total.points)?;
     let days = window(&days, Some(start))?;
     let (first, last) = (days.first()?, days.last()?);
+    let trades = trades
+        .iter()
+        .filter(|trade| accounts.contains(&trade.account_id))
+        .cloned()
+        .collect::<Vec<_>>();
     let mut unpriced = Vec::new();
     let mut priced: Vec<Priced> = Vec::new();
     for (ticker, (shares, _)) in held(holdings, &accounts) {
@@ -527,7 +532,7 @@ pub fn attribute(
             continue;
         }
         let series = closes.get(&ticker).map(Vec::as_slice);
-        let rebuilt = Shares::rebuild(&ticker, shares, trades, first.date);
+        let rebuilt = Shares::rebuild(&ticker, shares, &trades, first.date);
         match (series, rebuilt) {
             (Some(series), Some(rebuilt))
                 if rebuilt.at(first.date) <= 0.0 || close_on(series, first.date).is_some() =>

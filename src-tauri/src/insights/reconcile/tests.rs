@@ -309,6 +309,33 @@ fn carino_contributions_sum_to_the_period_return_and_dollars_to_the_gain() {
 }
 
 #[test]
+fn attribution_reads_only_the_trades_of_the_accounts_it_covers() {
+    let (performance, holdings, closes) = priced();
+    let mine = vec![trade("BUY", "2026-09-03", "BBB", 5.0, -255.0, None)];
+    let mut everyone = mine.clone();
+    let mut elsewhere = trade("BUY", "2026-09-02", "AAA", 30.0, -3_150.0, None);
+    elsewhere.account_id = "manual:ira".into();
+    everyone.push(elsewhere);
+    let report = |trades: &[Trade]| {
+        attribute(
+            &performance,
+            &holdings,
+            trades,
+            &closes,
+            day("2026-09-01"),
+            None,
+        )
+        .unwrap()
+    };
+    let report_all = report(&everyone);
+    assert!(report_all.unpriced.is_empty());
+    assert_eq!(
+        serde_json::to_value(report_all).unwrap(),
+        serde_json::to_value(report(&mine)).unwrap()
+    );
+}
+
+#[test]
 fn a_holding_whose_trades_dont_explain_its_shares_is_unpriced_not_guessed() {
     let (performance, holdings, mut closes) = priced();
     // A sale with no share count can't rebuild the history.
