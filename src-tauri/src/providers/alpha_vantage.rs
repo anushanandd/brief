@@ -56,15 +56,18 @@ impl Providers {
         credentials: &AlphaVantageCredentials,
     ) -> Result<Vec<EarningsEvent>, String> {
         let generation = self.credential_generation.load(Ordering::SeqCst);
-        // Serialize earnings requests to deduplicate misses and preserve the daily budget.
-        let mut cache = self.news_cache().await?;
         let now = Utc::now().timestamp();
-        if symbol.is_none() {
-            if let Some(body) = cache.earnings(now, FRESH_EARNINGS)? {
-                return parse_earnings_csv(&body);
+        {
+            let mut cache = self.news_cache().await?;
+            if symbol.is_none() {
+                if let Some(body) = cache.earnings(now, FRESH_EARNINGS)? {
+                    return parse_earnings_csv(&body);
+                }
             }
+            // The reservation keeps the daily budget; the cache isn't held across the request,
+            // so stories, closes and summaries never wait on Alpha Vantage.
+            cache.reserve(now)?;
         }
-        cache.reserve(now)?;
         let mut request = self.http.get("https://www.alphavantage.co/query").query(&[
             ("function", "EARNINGS_CALENDAR"),
             ("horizon", "3month"),
@@ -83,7 +86,9 @@ impl Providers {
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse().ok());
-            cache.provider_throttle(retry_after, now)?;
+            self.news_cache()
+                .await?
+                .provider_throttle(retry_after, now)?;
         }
         if !response.status().is_success() {
             return Err(format!("Alpha Vantage returned {}", response.status()));
@@ -94,6 +99,7 @@ impl Providers {
                 .map_err(|_| "Could not read Alpha Vantage earnings")?,
         )
         .map_err(|_| "Could not read Alpha Vantage earnings")?;
+        let mut cache = self.news_cache().await?;
         if let Ok(payload) = serde_json::from_str::<Value>(&body) {
             cache.provider_limit(&payload, now)?;
             return Err("Earnings unavailable: quota reached".into());
