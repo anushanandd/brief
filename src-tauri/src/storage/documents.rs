@@ -13,8 +13,9 @@ use crate::documents::{
     Document, Field, Kind,
 };
 
-/// A change to one document. Fields replace the document's own, carrying `edited` for values
-/// the user typed.
+/// A change to one document. `field` replaces the document's field with its key, carrying
+/// `edited` for values the user typed; one field at a time, so two quick edits can't undo
+/// each other.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct DocumentChange {
@@ -28,7 +29,7 @@ pub struct DocumentChange {
     pub person: Option<String>,
     pub corrected: Option<bool>,
     pub reviewed: Option<bool>,
-    pub fields: Option<Vec<Field>>,
+    pub field: Option<Field>,
 }
 
 impl Storage {
@@ -131,8 +132,15 @@ impl Storage {
         if let Some(reviewed) = change.reviewed {
             document.reviewed = reviewed;
         }
-        if let Some(fields) = change.fields {
-            document.fields = fields;
+        if let Some(field) = change.field {
+            match document
+                .fields
+                .iter_mut()
+                .find(|saved| saved.key == field.key)
+            {
+                Some(saved) => *saved = field,
+                None => document.fields.push(field),
+            }
         }
         self.commit_documents(next)?;
         self.snapshot()

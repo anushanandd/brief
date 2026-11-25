@@ -66,8 +66,14 @@ export function DocumentDetails({
             aria-label="Tax year"
             defaultValue={document.taxYear ?? ''}
             onBlur={(event) => {
-              const year = Number(event.target.value)
-              if (event.target.value && year !== document.taxYear) onChange({ taxYear: year })
+              const text = event.target.value.trim()
+              if (!text || Number(text) === document.taxYear) return
+              if (!/^\d{4}$/.test(text)) {
+                event.target.value = String(document.taxYear ?? '')
+                toast.error('Enter a year such as 2026')
+                return
+              }
+              onChange({ taxYear: Number(text) })
             }}
           />
         </label>
@@ -130,11 +136,7 @@ export function DocumentFigures({
             key={field.key}
             field={field}
             payslip={payslip}
-            onChange={(next) =>
-              onChange({
-                fields: document.fields.map((item) => (item.key === next.key ? next : item)),
-              })
-            }
+            onChange={(next) => onChange({ field: next })}
           />
         ))}
       </ul>

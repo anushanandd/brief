@@ -254,7 +254,8 @@ export type DocumentChange = {
   person?: string
   corrected?: boolean
   reviewed?: boolean
-  fields?: DocumentField[]
+  /** Replaces the field with its key, so two quick edits each keep theirs. */
+  field?: DocumentField
 }
 
 export async function updateDocument(id: string, change: DocumentChange): Promise<FinanceSnapshot> {

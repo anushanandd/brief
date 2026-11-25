@@ -69,13 +69,13 @@ fn documents_are_sealed_kept_with_edits_and_removed_with_their_originals() {
             &id,
             DocumentChange {
                 reviewed: Some(true),
-                fields: Some(vec![Field {
+                field: Some(Field {
                     key: "box1".into(),
                     label: "Wages".into(),
                     amount: Some(1_200.0),
                     edited: true,
                     ..Field::default()
-                }]),
+                }),
                 ..DocumentChange::default()
             },
         )
@@ -246,6 +246,48 @@ fn a_backup_carries_documents_and_opens_them_on_another_mac_with_its_passphrase(
     assert_eq!(third.data.documents.len(), 1);
     assert!(third.document_contents(&id, &there).is_err());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_field_change_leaves_other_fields_edits() {
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    let key = DocumentKey::generate();
+    let contents = b"synthetic form".to_vec();
+    let mut saved = document(&contents);
+    saved.fields.push(Field {
+        key: "box2".into(),
+        label: "Federal tax withheld".into(),
+        amount: Some(100.0),
+        ..Field::default()
+    });
+    let id = saved.id.clone();
+    let original = saved.fields.clone();
+    storage
+        .add_documents(vec![(saved, key.seal(&id, &contents).unwrap())], &key)
+        .unwrap();
+    // Two quick edits, each made from the fields as they were before either.
+    for (index, amount) in [(0, 1_200.0), (1, 120.0)] {
+        storage
+            .update_document(
+                &id,
+                DocumentChange {
+                    field: Some(Field {
+                        amount: Some(amount),
+                        edited: true,
+                        ..original[index].clone()
+                    }),
+                    ..DocumentChange::default()
+                },
+            )
+            .unwrap();
+    }
+    let kept = &storage.data.documents[0];
+    assert_eq!(kept.amount("box1"), Some(1_200.0));
+    assert_eq!(kept.amount("box2"), Some(120.0));
+    assert_eq!(kept.fields.len(), 2);
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
