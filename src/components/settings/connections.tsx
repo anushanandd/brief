@@ -578,7 +578,6 @@ function KeychainCredentials({
     },
     onSuccess: (status) => {
       queryClient.setQueryData(['integration-status'], status)
-      if (provider.id === 'plaid') queryClient.setQueryData(['provider-connections'], [])
       if (provider.id === 'snaptrade')
         queryClient.removeQueries({ queryKey: ['snaptrade-connections'] })
       void queryClient.invalidateQueries({ queryKey: ['provider-connections'] })
