@@ -36,6 +36,7 @@ pub(super) struct Imported {
 /// Activity each provider already reports, by projected account id.
 fn activity_from(
     plaid_transactions: &[PlaidTransaction],
+    plaid_investments: &[PlaidInvestmentTransaction],
     snap_activities: &BTreeMap<String, Vec<SnapActivity>>,
 ) -> BTreeMap<String, Vec<ProviderActivity>> {
     let mut activity = BTreeMap::<String, Vec<ProviderActivity>>::new();
@@ -60,6 +61,21 @@ fn activity_from(
                     .clone()
                     .or_else(|| transaction.name.clone())
                     .unwrap_or_default(),
+            });
+    }
+    for record in plaid_investments {
+        let Some(date) = calendar::parse_date(&record.date) else {
+            continue;
+        };
+        activity
+            .entry(format!("plaid:{}", record.account_id))
+            .or_default()
+            .push(ProviderActivity {
+                id: format!("plaid-investment:{}", record.investment_transaction_id),
+                date,
+                // Plaid's amount is positive when cash leaves the account.
+                amount: -record.amount,
+                description: record.name.clone().unwrap_or_default(),
             });
     }
     for (account, activities) in snap_activities {
@@ -89,6 +105,7 @@ pub(crate) fn provider_activity(
     let mut ignored = Vec::new();
     let transactions =
         parse_records::<PlaidTransaction>(&plaid.transactions, "Plaid transaction", &mut ignored);
+    let investments = plaid_investment_transactions(&plaid.investment_transactions, &mut ignored);
     let activities = snaptrade
         .activities
         .iter()
@@ -99,7 +116,7 @@ pub(crate) fn provider_activity(
             )
         })
         .collect();
-    activity_from(&transactions, &activities)
+    activity_from(&transactions, &investments, &activities)
 }
 
 /// Plaid's category for an activity type that names its meaning outright. Other rows have
@@ -310,6 +327,7 @@ pub(super) fn project_imported(
     files: &[StatementFile],
     accounts: &[Account],
     plaid_transactions: &[PlaidTransaction],
+    plaid_investments: &[PlaidInvestmentTransaction],
     snap_activities: &BTreeMap<String, Vec<SnapActivity>>,
     warnings: &mut Vec<String>,
 ) -> Imported {
@@ -326,7 +344,7 @@ pub(super) fn project_imported(
     if files.is_empty() {
         return imported;
     }
-    let activity = activity_from(plaid_transactions, snap_activities);
+    let activity = activity_from(plaid_transactions, plaid_investments, snap_activities);
     let mut by_account = BTreeMap::<&str, Vec<(&StatementFile, statements::Parsed)>>::new();
     for file in files {
         match statements::parse(&file.contents) {

@@ -604,39 +604,26 @@ fn cash_activity(
 
 /// Maps Plaid's investment transaction types to trades and to the dividend, interest, fee,
 /// tax, and transfer rows SnapTrade activity produces. Plaid's amount is positive when cash
-/// leaves the account; Brief's is positive when it arrives. Cancelled and cancelling records,
-/// non-USD records, and in-kind transfers are left out.
+/// leaves the account; Brief's is positive when it arrives. Non-USD records and in-kind
+/// transfers are left out, and `records` hold no cancelled ones.
 pub(super) fn plaid_investment_activity(
-    plaid: &crate::providers::PlaidData,
+    records: &[PlaidInvestmentTransaction],
     included: &BTreeSet<&str>,
     securities: &BTreeMap<String, PlaidSecurity>,
     accounts: &[&PlaidAccount],
-    warnings: &mut Vec<String>,
 ) -> InvestmentActivity {
-    let records = parse_records::<PlaidInvestmentTransaction>(
-        &plaid.investment_transactions,
-        "Plaid investment transaction",
-        warnings,
-    );
-    let cancelled = records
-        .iter()
-        .filter_map(|record| record.cancel_transaction_id.as_deref())
-        .collect::<BTreeSet<_>>();
     let mut activity = InvestmentActivity {
         trades: Vec::new(),
         transactions: Vec::new(),
     };
-    for record in &records {
+    for record in records {
         let kind = record.kind.to_ascii_lowercase();
         let subtype = record
             .subtype
             .as_deref()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if !included.contains(record.account_id.as_str())
-            || kind == "cancel"
-            || cancelled.contains(record.investment_transaction_id.as_str())
-        {
+        if !included.contains(record.account_id.as_str()) {
             continue;
         }
         let account = accounts

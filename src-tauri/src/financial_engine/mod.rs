@@ -112,6 +112,7 @@ pub fn project(
         &sync.statements,
         &accounts,
         &plaid_transactions,
+        &parsed.plaid_investment_transactions,
         &parsed.snap_activities,
         &mut warnings,
     );
@@ -164,11 +165,10 @@ pub fn project(
     transactions.extend(imported_transactions);
     trades.extend(imported_trades);
     let plaid_investment_activity = plaid_investment_activity(
-        &sync.plaid,
+        &parsed.plaid_investment_transactions,
         &included_plaid_ids,
         &parsed.plaid_securities,
         &included_plaid_investments,
-        &mut warnings,
     );
     trades.extend(plaid_investment_activity.trades);
     transactions.extend(plaid_investment_activity.transactions);

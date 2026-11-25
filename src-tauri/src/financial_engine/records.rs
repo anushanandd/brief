@@ -683,11 +683,33 @@ pub(super) fn normalized(value: Option<&str>) -> String {
         .collect()
 }
 
+/// Plaid's investment transactions, without cancelled records and the records cancelling them.
+pub(super) fn plaid_investment_transactions(
+    values: &[Value],
+    warnings: &mut Vec<String>,
+) -> Vec<PlaidInvestmentTransaction> {
+    let mut records = parse_records::<PlaidInvestmentTransaction>(
+        values,
+        "Plaid investment transaction",
+        warnings,
+    );
+    let cancelled = records
+        .iter()
+        .filter_map(|record| record.cancel_transaction_id.clone())
+        .collect::<BTreeSet<_>>();
+    records.retain(|record| {
+        !record.kind.eq_ignore_ascii_case("cancel")
+            && !cancelled.contains(&record.investment_transaction_id)
+    });
+    records
+}
+
 /// Every provider record parsed once; a malformed record is skipped with a warning.
 pub(super) struct Parsed {
     pub plaid_accounts: Vec<PlaidAccount>,
     pub plaid_investment_accounts: Vec<PlaidAccount>,
     pub plaid_transactions: Vec<PlaidTransaction>,
+    pub plaid_investment_transactions: Vec<PlaidInvestmentTransaction>,
     pub plaid_holdings: Vec<PlaidHolding>,
     pub plaid_securities: BTreeMap<String, PlaidSecurity>,
     pub liabilities: BTreeMap<String, PlaidCreditLiability>,
@@ -712,6 +734,8 @@ impl Parsed {
             "Plaid transaction",
             warnings,
         );
+        let plaid_investment_transactions =
+            plaid_investment_transactions(&sync.plaid.investment_transactions, warnings);
         let plaid_holdings =
             parse_records::<PlaidHolding>(&sync.plaid.holdings, "Plaid holding", warnings);
         let plaid_securities =
@@ -777,6 +801,7 @@ impl Parsed {
             plaid_accounts,
             plaid_investment_accounts,
             plaid_transactions,
+            plaid_investment_transactions,
             plaid_holdings,
             plaid_securities,
             liabilities,

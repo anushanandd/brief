@@ -686,6 +686,51 @@ fn an_old_statement_trade_keeps_the_rebuilt_history() {
 }
 
 #[test]
+fn a_statement_row_plaid_investments_reports_counts_once() {
+    let mut input = sync();
+    input.plaid.investment_accounts.push(json!({
+        "account_id": "plan", "name": "Stock Plan", "institution_name": "Broker", "type": "investment",
+        "subtype": "stock plan", "balances": { "current": "400", "iso_currency_code": "USD" }
+    }));
+    input.plaid.securities.push(json!({
+        "security_id": "fund", "ticker_symbol": "FUND", "name": "Synthetic Fund", "type": "etf",
+        "iso_currency_code": "USD"
+    }));
+    input.plaid.investment_transactions = vec![
+        json!({ "investment_transaction_id": "fund-buy", "account_id": "plan", "security_id": "fund",
+                "date": "2026-08-03", "name": "BUY FUND", "quantity": 2, "amount": 80, "price": 40,
+                "type": "buy", "subtype": "buy", "iso_currency_code": "USD" }),
+        json!({ "investment_transaction_id": "fund-dividend", "account_id": "plan", "security_id": "fund",
+                "date": "2026-09-01", "name": "FUND DIVIDEND", "amount": -3, "type": "cash",
+                "subtype": "dividend", "iso_currency_code": "USD" }),
+    ];
+    input.statements = vec![statement_file(
+        "plaid:plan",
+        "Activity/Trade Date,Activity Type,Description,Symbol,Quantity #,Price $,Amount $,Commission\n\
+         09/01/2026,Dividend,SYNTHETIC FUND,FUND,,,3.00,0\n\
+         08/03/2026,Bought,SYNTHETIC FUND,FUND,2,40.00,-80.00,0\n\
+         07/01/2026,Dividend,SYNTHETIC FUND,FUND,,,1.00,0\n",
+    )];
+    let value = project_json(&input, &BTreeMap::new(), projection_time()).unwrap();
+    let buys = value["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|trade| trade["accountId"] == "plaid:plan")
+        .count();
+    assert_eq!(buys, 1);
+    let dividends = value["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["accountId"] == "plaid:plan" && row["category"] == "Dividend")
+        .map(|row| row["date"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    // Plaid reports from August; the July dividend only the statement has.
+    assert_eq!(dividends, ["2026-09-01", "2026-07-01"]);
+}
+
+#[test]
 fn investment_statements_add_trades_and_hide_rows_for_missing_accounts() {
     let mut input = sync();
     input.statements = vec![
