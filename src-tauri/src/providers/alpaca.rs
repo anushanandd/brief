@@ -813,12 +813,14 @@ pub(super) fn quote_midpoint(value: &Value) -> Option<f64> {
     (bid.is_finite() && ask.is_finite() && bid > 0.0 && ask > 0.0).then_some((bid + ask) / 2.0)
 }
 
-/// Whether a trade sets the last sale price, by the conditions Alpaca's own bars leave out of a
-/// close. Extended-hours (`T`) and odd-lot (`I`) trades count: they are most of what IEX prints
-/// outside the session. `B` is an average-price trade only on tapes A and B.
+/// Whether a trade sets the last sale price, by the conditions that never update a minute bar's
+/// close in Alpaca's table (Market Data FAQ, "How are bars aggregated?"); the strictest of a
+/// trade's conditions wins. Extended-hours trades (`T`) count, as they do for a minute bar; odd
+/// lots (`I`) don't, and Alpaca's latest-trade endpoint leaves them out too. `B` is an
+/// average-price trade only on tapes A and B.
 pub(super) fn updates_last(trade: &Value) -> bool {
-    const SKIPPED: [&str; 15] = [
-        "C", "G", "H", "M", "N", "P", "Q", "R", "U", "V", "W", "Z", "4", "7", "9",
+    const SKIPPED: [&str; 16] = [
+        "C", "G", "H", "I", "M", "N", "P", "Q", "R", "U", "V", "W", "Z", "4", "7", "9",
     ];
     let tape = trade["z"].as_str();
     !trade["c"]

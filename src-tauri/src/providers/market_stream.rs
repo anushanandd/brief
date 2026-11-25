@@ -1122,10 +1122,9 @@ mod tests {
                 "t": "2026-09-18T14:00:02Z"})
         };
         assert_eq!(stream_price(&trade(&["@", "W"], "C"), "sip"), None);
-        assert_eq!(
-            stream_price(&trade(&["@", "T", "I"], "C"), "sip"),
-            Some(90.0)
-        );
+        // An extended-hours trade sets a minute's last sale; an odd lot never does.
+        assert_eq!(stream_price(&trade(&["@", "T"], "C"), "sip"), Some(90.0));
+        assert_eq!(stream_price(&trade(&["@", "T", "I"], "C"), "sip"), None);
         assert_eq!(stream_price(&trade(&["B"], "A"), "sip"), None);
         assert_eq!(stream_price(&trade(&["B"], "C"), "sip"), Some(90.0));
         // A snapshot's latest trade that doesn't set the last sale gives way to the minute bar.
