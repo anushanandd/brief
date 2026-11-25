@@ -401,7 +401,9 @@ it('shows an estimate as a range while dividends are unclassified', async () => 
   }
   const html = (await renderRoute('/taxes')).replaceAll('<!-- -->', '')
   expect(html).toContain('$1,170.00 – $1,510.00')
-  expect(html).toContain('27% on interest, 20% on')
+  expect(html).toContain(
+    '<span class="sensitive-value">27%</span> on interest, <span class="sensitive-value">20%</span> on',
+  )
   expect(html).toContain('A range until dividends are classified.')
   expect(html).not.toContain('Add tax profile')
   // Without a pay statement this year, the typed income is the only basis.

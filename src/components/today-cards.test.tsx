@@ -415,7 +415,10 @@ it('puts gains, the next long-term date, and lots in the Taxes inspector', async
   expect(html).toContain('Long')
   expect(html).toContain('Short · long Aug 31, 2027')
   expect(html).toContain('Unavailable')
-  expect(html).toContain('243 shares untracked; figures cover the rest.')
+  // The count is personal, so screen privacy blurs it.
+  expect(html).toContain(
+    '<span class="sensitive-value">243</span> shares untracked; figures cover the rest.',
+  )
   expect(html).toContain('your broker may differ')
   expect(await render((data) => <SecurityTaxes data={data} ticker="AAPL" />, { lots })).toContain(
     'Needs this holding’s purchases in your activity.',

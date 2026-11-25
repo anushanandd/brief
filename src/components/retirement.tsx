@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { useSettingsSave } from '../hooks/use-finance-edits'
 import { accountDisplayName } from '../lib/account-names'
 import { financeSettings } from '../lib/finance-settings'
-import { formatCurrency, formatProsePercent, formatShortDay } from '../lib/format'
+import { amountsHidden, formatCurrency, formatProsePercent, formatShortDay } from '../lib/format'
 import type { FinanceSnapshot, Retirement } from '../lib/schema'
 import { AccountMark } from './account-mark'
 import { FilterSelect } from './filter-select'
@@ -42,7 +42,10 @@ function LimitRow({
           ) : null}
         </span>
       </span>
-      {limit != null ? (
+      {limit != null && amountsHidden() ? (
+        // The fill against a public limit would give the amount away.
+        <span className="retirement-limit-track" />
+      ) : limit != null ? (
         <span
           className="retirement-limit-track"
           role="meter"

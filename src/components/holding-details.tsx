@@ -485,7 +485,10 @@ export function SecurityTaxes({ data, ticker }: { data: FinanceSnapshot; ticker:
                 </tbody>
               </table>
               {position.coverage === 'partial' ? (
-                <small>{`${formatShares(position.untrackedUnits)} shares untracked; figures cover the rest.`}</small>
+                <small>
+                  <span className="sensitive-value">{formatShares(position.untrackedUnits)}</span>{' '}
+                  shares untracked; figures cover the rest.
+                </small>
               ) : null}
             </section>
           )

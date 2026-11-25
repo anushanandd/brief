@@ -52,6 +52,7 @@ import { documentKindNames as kindNames, documentTitle as title } from '../lib/d
 import { errorMessage } from '../lib/errors'
 import { financeSettings } from '../lib/finance-settings'
 import {
+  amountsHidden,
   countOf,
   formatCalendarDate,
   formatCurrency,
@@ -1061,7 +1062,10 @@ function DocumentPanel({
       ) : null}
       {document.summary ? (
         <section className="documents-summary-note" aria-label="Summary">
-          <p>{document.summary}</p>
+          {/* A summary's figures are prose no formatter masks. */}
+          <p>
+            {amountsHidden() ? 'The summary is hidden while values are hidden.' : document.summary}
+          </p>
           <small>
             <Sparkles size={12} aria-hidden="true" />
             Apple Intelligence, on this Mac · figures from the document

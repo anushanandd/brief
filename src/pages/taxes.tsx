@@ -344,7 +344,9 @@ function EstimateCard({
       {estimate ? (
         <>
           <p className="taxes-copy">
-            Next dollar: {estimate.marginalRate}% on interest, {estimate.capitalGainsRate}% on
+            {/* The rates give away the income bracket. */}
+            Next dollar: <span className="sensitive-value">{estimate.marginalRate}%</span> on
+            interest, <span className="sensitive-value">{estimate.capitalGainsRate}%</span> on
             long-term gains.
             {'low' in range! ? ' A range until dividends are classified.' : ''} Stacked on the
             taxable income you typed in your tax profile.
