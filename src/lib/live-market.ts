@@ -147,10 +147,7 @@ export function withMarketHistory(
  * A stream start's minutes joined to the lines at once, each replacing the point held in its
  * minute, as one live point would.
  */
-function withMarketBackfillSeries(
-  current: Record<string, LivelinePoint[]>,
-  points: MarketHistory,
-) {
+function withMarketBackfillSeries(current: Record<string, LivelinePoint[]>, points: MarketHistory) {
   const next = { ...current }
   for (const [id, incoming] of Object.entries(points)) {
     const byMinute = new Map((current[id] ?? []).map((point) => [minute(point.time), point]))

@@ -577,6 +577,15 @@ export async function saveIntegrationCredentials(
   })
 }
 
+/** The chart changes a stream message carries, if any. */
+function changesOf(payload: object) {
+  return 'chartChanges' in payload &&
+    payload.chartChanges &&
+    typeof payload.chartChanges === 'object'
+    ? fromRust<ChartChanges>(payload.chartChanges)
+    : undefined
+}
+
 export async function startMarketStream(
   symbols: string[],
   updateIntervalSeconds: number,
@@ -586,10 +595,6 @@ export async function startMarketStream(
   onHistory: (series: MarketHistory, changes?: ChartChanges) => void = () => undefined,
   onBackfill: (points: MarketHistory, changes?: ChartChanges) => void = () => undefined,
 ): Promise<void> {
-  const changesOf = (payload: object) =>
-    'chartChanges' in payload && payload.chartChanges && typeof payload.chartChanges === 'object'
-      ? fromRust<ChartChanges>(payload.chartChanges)
-      : undefined
   const updates = new Channel<unknown>((payload) => {
     if (!payload || typeof payload !== 'object') return
     if ('kind' in payload && payload.kind === 'update' && 'market' in payload) {
