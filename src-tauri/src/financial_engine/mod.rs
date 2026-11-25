@@ -61,7 +61,7 @@ const SPENDING_COLORS: [&str; 6] = [
 ];
 pub(crate) use gains::{long_term_on, replay, OpenLot, Replay, Sale, WASH_DAYS};
 pub(crate) use imported::{card, provider_activity, reconciles};
-pub(crate) const CALCULATION_VERSION: u32 = 47;
+pub(crate) const CALCULATION_VERSION: u32 = 48;
 /// Daily history is bounded; anything that starts further back starts here.
 const MAX_HISTORY_DAYS: i64 = 366 * 15;
 

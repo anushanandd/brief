@@ -168,8 +168,13 @@ fn classify_by_name(t: &Transaction, chosen: bool) -> Classification {
     };
     let zelle = mentions_zelle(t);
     let to_person = category == PEOPLE_CATEGORY.to_lowercase();
-    let purchase =
-        t.amount < 0.0 && (to_person || !contains(&text, &["income", "transfer", "payment"]));
+    // These words name how money moved, not what it paid for: money out by them is spending,
+    // unless pairing finds its other leg on one of your accounts.
+    let by_rail = t.amount < 0.0
+        && (contains(&text, &["autopay", "bill payment"]) || word(&text, &["wire", "ach"]))
+        && !contains(&text, &["transfer", "credit card payment", "loan payment"]);
+    let purchase = t.amount < 0.0
+        && (to_person || by_rail || !contains(&text, &["income", "transfer", "payment"]));
     // Plaid's v2 taxonomy reports loan proceeds separately; they are borrowed money moving
     // between accounts, never income or spending.
     let loan_disbursement = category == "loan disbursements";
@@ -208,6 +213,8 @@ fn classify_by_name(t: &Transaction, chosen: bool) -> Classification {
         Mark::Fee
     } else if text.contains("cash withdrawal") || word(&text, &["atm"]) {
         Mark::Cash
+    } else if by_rail {
+        Mark::Initial
     } else if contains(
         &text,
         &[

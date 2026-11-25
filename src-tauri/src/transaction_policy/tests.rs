@@ -245,8 +245,77 @@ fn spending_is_never_a_transfer() {
             value["id"]
         );
     }
-    assert_eq!(values[0]["classification"]["kind"], "transfer");
+    assert_eq!(values[0]["classification"]["kind"], "expense");
     assert_eq!(values[3]["classification"]["kind"], "transfer");
+}
+
+#[test]
+fn an_unpaired_ach_debit_is_spending() {
+    let read = |merchant: &str, amount: f64| {
+        let mut values =
+            vec![serde_json::to_value(transaction(merchant, "Other", amount)).unwrap()];
+        values[0]["accountId"] = "plaid:checking".into();
+        apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+        let classification = &values[0]["classification"];
+        (
+            classification["kind"].as_str().unwrap().to_owned(),
+            classification["spending"].as_bool().unwrap(),
+        )
+    };
+    // These words say how the money moved, not what it paid for.
+    for merchant in [
+        "ACH DEBIT EXAMPLE ELECTRIC",
+        "Wire Out Example",
+        "Example Wireless Autopay",
+        "Example Water Bill Payment",
+    ] {
+        assert_eq!(
+            read(merchant, -100.0),
+            ("expense".into(), true),
+            "{merchant}"
+        );
+    }
+    // These say what it was.
+    for merchant in [
+        "Online Transfer To Example",
+        "Credit Card Payment Example",
+        "Loan Payment Example",
+    ] {
+        assert_eq!(
+            read(merchant, -100.0),
+            ("transfer".into(), false),
+            "{merchant}"
+        );
+    }
+    // Money in by ACH is a transfer, as it was.
+    assert_eq!(
+        read("ACH CREDIT EXAMPLE", 100.0),
+        ("transfer".into(), false)
+    );
+}
+
+#[test]
+fn an_ach_debit_that_meets_its_other_leg_is_a_transfer() {
+    let mut values = vec![
+        filed("sent", "plaid:checking", "2026-09-01", -300.0, "Other", ""),
+        filed("arrived", "plaid:savings", "2026-09-02", 300.0, "Other", ""),
+    ];
+    values[0]["merchant"] = "ACH DEBIT EXAMPLE SAVINGS".into();
+    values[1]["merchant"] = "ACH CREDIT EXAMPLE CHECKING".into();
+    apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+    for value in &values {
+        assert_eq!(
+            value["classification"]["kind"], "transfer",
+            "{}",
+            value["id"]
+        );
+        assert_eq!(
+            value["classification"]["spending"], false,
+            "{}",
+            value["id"]
+        );
+    }
+    assert_eq!(values[0]["transferPairId"], "arrived");
 }
 
 #[test]
