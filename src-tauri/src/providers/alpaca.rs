@@ -25,7 +25,7 @@ impl Providers {
         let now = Utc::now();
         let snapshot_request = async {
             let schedule = self.market_schedule(&credentials, now).await?;
-            let (sip, boats) = self.market_access(&symbols[0]).await?;
+            let (sip, boats) = self.market_access(&symbols).await?;
             let feed = holding_market::valuation_feed(schedule.session, sip, boats);
             let snapshots = self.snapshots_for(&credentials, &symbols, feed).await?;
             Ok::<_, String>((schedule, snapshots, feed))
@@ -654,11 +654,11 @@ impl Providers {
 }
 
 /// A failed Alpaca request: what to say, and the status Alpaca answered with, if it answered.
-type Failure = (String, Option<u16>);
+pub(super) type Failure = (String, Option<u16>);
 
 /// Whether Alpaca turned a request down for something in it, such as an invalid symbol, rather
 /// than for the keys, the plan, the rate, or itself.
-fn rejected_for_its_contents(status: Option<u16>) -> bool {
+pub(super) fn rejected_for_its_contents(status: Option<u16>) -> bool {
     status.is_some_and(|status| (400..500).contains(&status) && !matches!(status, 401 | 403 | 429))
 }
 

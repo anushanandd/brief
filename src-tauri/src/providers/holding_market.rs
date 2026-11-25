@@ -373,7 +373,9 @@ impl Providers {
         }
     }
 
-    pub(super) async fn market_access(&self, symbol: &str) -> Result<(bool, bool), String> {
+    /// Which realtime feeds the keys may read, asked with the first of `symbols` Alpaca accepts:
+    /// a symbol rejected for itself says nothing about the keys, so the next one is asked.
+    pub(super) async fn market_access(&self, symbols: &[String]) -> Result<(bool, bool), String> {
         let generation = self.credential_generation.load(Ordering::SeqCst);
         if let Some(access) = *self
             .market_access
@@ -387,10 +389,20 @@ impl Providers {
             }
         }
         let credentials = self.alpaca_credentials()?;
-        let (sip, boats) = tokio::try_join!(
-            self.holding_feed_realtime(&credentials, symbol, "sip"),
-            self.holding_feed_realtime(&credentials, symbol, "boats"),
-        )?;
+        let mut checked = Err("Could not verify market-data access".to_string());
+        for symbol in symbols {
+            match tokio::try_join!(
+                self.holding_feed_realtime(&credentials, symbol, "sip"),
+                self.holding_feed_realtime(&credentials, symbol, "boats"),
+            ) {
+                Err((_, status)) if super::alpaca::rejected_for_its_contents(status) => continue,
+                result => {
+                    checked = result.map_err(|(error, _)| error);
+                    break;
+                }
+            }
+        }
+        let (sip, boats) = checked?;
         *self
             .market_access
             .lock()
@@ -419,7 +431,7 @@ impl Providers {
             let history = match self.fresh_chart(symbol, range) {
                 Some(history) => history,
                 None => {
-                    let (sip, boats) = self.market_access(symbol).await?;
+                    let (sip, boats) = self.market_access(symbols).await?;
                     let history = self
                         .chart_history(&credentials, symbol, range, sip && boats, None)
                         .await?;
@@ -435,7 +447,7 @@ impl Providers {
     }
 
     pub(super) async fn canonical_stream_feed(&self, symbol: &str) -> Result<String, String> {
-        let (sip, boats) = self.market_access(symbol).await?;
+        let (sip, boats) = self.market_access(&[symbol.to_owned()]).await?;
         let schedule = self
             .market_schedule(&self.alpaca_credentials()?, Utc::now())
             .await?;
@@ -473,21 +485,21 @@ impl Providers {
     }
     // Probe actual permissions, not the presence of credentials or the user's plan
     // name. Only a forbidden response means delayed access; outages remain errors.
+    /// Whether the keys may read `feed`, asked with `symbol`'s last minute: a 403 says no.
     async fn holding_feed_realtime(
         &self,
         credentials: &AlpacaCredentials,
         symbol: &str,
         feed: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, super::alpaca::Failure> {
         let end = Utc::now() - Duration::seconds(2);
         let start = (end - Duration::minutes(1)).to_rfc3339();
         let end = end.to_rfc3339();
+        let failed = |status| ("Could not verify market-data access".to_string(), status);
         super::pace::ALPACA.take().await;
         let response = self
             .http
-            .get(format!(
-                "https://data.alpaca.markets/v2/stocks/{symbol}/bars"
-            ))
+            .get(format!("{}/v2/stocks/{symbol}/bars", self.alpaca_base))
             .header("APCA-API-KEY-ID", &credentials.key_id)
             .header("APCA-API-SECRET-KEY", &credentials.secret_key)
             .query(&[
@@ -499,14 +511,12 @@ impl Providers {
             ])
             .send()
             .await
-            .map_err(|_| "Could not verify market-data access")?;
-        if response.status() == reqwest::StatusCode::FORBIDDEN {
-            return Ok(false);
+            .map_err(|_| failed(None))?;
+        match response.status().as_u16() {
+            403 => Ok(false),
+            status if !response.status().is_success() => Err(failed(Some(status))),
+            _ => Ok(true),
         }
-        if !response.status().is_success() {
-            return Err("Could not verify market-data access".into());
-        }
-        Ok(true)
     }
 
     async fn chart_history(

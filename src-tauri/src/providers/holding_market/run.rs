@@ -142,7 +142,7 @@ impl Providers {
         let initial = selection.borrow().clone();
         let symbol = stock_symbol(&initial.symbol)?;
         let credentials = self.alpaca_credentials()?;
-        let (sip, boats) = self.market_access(&symbol).await?;
+        let (sip, boats) = self.market_access(std::slice::from_ref(&symbol)).await?;
         let run = ChartRun {
             providers: self,
             cache,

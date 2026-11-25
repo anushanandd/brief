@@ -400,6 +400,54 @@ async fn one_bad_symbol_costs_only_its_own_quote() {
     assert!(!snapshots.contains_key("BAD"));
 }
 
+#[tokio::test]
+async fn a_rejected_first_symbol_does_not_end_live_quotes() {
+    // BAD comes first alphabetically, so the feed check asks about it first.
+    let (base, asked) = crate::providers::tests::serve_queries(|path, query, _| {
+        let symbols = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("symbols="))
+            .unwrap_or_default()
+            .replace("%2C", ",");
+        match path {
+            "/v2/stocks/BAD/bars" => (400, json!({ "message": "invalid symbol: BAD" })),
+            "/v2/stocks/snapshots" if symbols.split(',').any(|symbol| symbol == "BAD") => {
+                (400, json!({ "message": "invalid symbol: BAD" }))
+            }
+            "/v2/stocks/snapshots" => (
+                200,
+                json!({ symbols: { "latestTrade": { "p": 100.0, "t": "2026-09-01T15:00:00Z" } } }),
+            ),
+            _ => (200, json!({ "bars": {}, "next_page_token": null })),
+        }
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.alpaca_base = base;
+    *providers.alpaca_cache.lock().unwrap() = Some((
+        0,
+        AlpacaCredentials {
+            key_id: "test".into(),
+            secret_key: "test".into(),
+        },
+    ));
+    *providers.market_schedule.lock().unwrap() = Some(AlpacaMarketSchedule {
+        session: AlpacaMarketSession::Closed,
+        next_transition_at: Utc::now() + Duration::hours(6),
+    });
+    let quotes = providers
+        .market_snapshots(vec!["BAD".into(), "TEST00".into()])
+        .await
+        .unwrap();
+    assert_eq!(quotes.snapshots["TEST00"].price, 100.0);
+    assert!(!quotes.snapshots.contains_key("BAD"));
+    // The feed check went on to the next symbol.
+    assert!(asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path == "/v2/stocks/TEST00/bars"));
+}
+
 #[test]
 fn history_covers_every_symbol_a_brokerage_held_or_traded() {
     let plaid = PlaidData {
