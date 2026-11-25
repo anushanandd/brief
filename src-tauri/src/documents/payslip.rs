@@ -100,7 +100,8 @@ pub(super) fn read(reading: &Reading) -> Read {
     };
     let mut lines = BTreeMap::<String, Amounts>::new();
     let mut seen = Vec::<(String, Option<i64>, Option<i64>)>::new();
-    let mut signed = false;
+    // Tax and deduction figures printed negative, and printed positive.
+    let (mut negative, mut positive) = (0, 0);
     for page in &reading.pages {
         let rows = rows(&page.lines);
         let header = rows
@@ -287,13 +288,14 @@ pub(super) fn read(reading: &Reading) -> Read {
                 continue;
             }
             seen.push(fingerprint);
-            if matches!(kind, "tax" | "deduction")
-                && [current, ytd]
-                    .into_iter()
-                    .flatten()
-                    .any(|value| value < 0.0)
-            {
-                signed = true;
+            if matches!(kind, "tax" | "deduction") {
+                for value in [current, ytd].into_iter().flatten() {
+                    if value < 0.0 {
+                        negative += 1;
+                    } else if value > 0.0 {
+                        positive += 1;
+                    }
+                }
             }
             let amounts = lines.entry(key).or_insert_with(|| Amounts {
                 label: name,
@@ -309,9 +311,10 @@ pub(super) fn read(reading: &Reading) -> Read {
             amounts.uncertain |= uncertain || row.iter().any(|line| line.confidence < 0.9);
         }
     }
-    // Taxes and deductions as what was taken out. A statement that prints them negative marks
-    // a refund by leaving the minus off; one that prints them all positive took every one.
-    let taken = |value: f64| if signed { -value } else { value.abs() };
+    // Taxes and deductions as what was taken out. Most figures carry the statement's sign for
+    // money taken, so one figure against it is a refund.
+    let signed = negative > positive;
+    let taken = |value: f64| if signed { -value } else { value };
     for (key, amounts) in &lines {
         let deducted = matches!(amounts.kind.as_str(), "tax" | "deduction");
         read.fields.push(Field {
