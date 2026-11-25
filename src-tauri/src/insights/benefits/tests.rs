@@ -907,6 +907,8 @@ fn the_fee_year_expects_the_credits_its_periods_plan_before_it_ends() {
     let period = |planned: Vec<PlannedCredit>| BenefitPeriod {
         start: day("2026-10-01"),
         end: day("2026-12-31"),
+        first_month: 9,
+        last_month: 11,
         label: "Q4".into(),
         cap: 50.0,
         credited: 0.0,
@@ -1366,6 +1368,8 @@ fn each_year_sums_the_benefits_shown_and_what_went_to_others() {
     let period = |start: &str, credited: f64, ids: &[&str]| BenefitPeriod {
         start: day(start),
         end: day(start),
+        first_month: day(start).month0(),
+        last_month: day(start).month0(),
         label: start.into(),
         cap: 100.0,
         credited,
@@ -1573,6 +1577,31 @@ fn an_anniversary_benefit_runs_from_the_day_its_annual_fee_posted() {
     assert_eq!(
         (spa.window_start, spa.window_end),
         (day("2026-03-15"), day("2026-09-14"))
+    );
+    // Each period's columns in its start year's row; one that runs into next year ends in
+    // December.
+    let columns = history(&card, &transactions, "2026-06-01")
+        .into_iter()
+        .find(|benefit| benefit.id == "spa")
+        .unwrap()
+        .periods
+        .iter()
+        .map(|period| {
+            (
+                period.start,
+                period.end,
+                period.first_month,
+                period.last_month,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        columns,
+        [
+            (day("2025-09-15"), day("2026-03-14"), 8, 11),
+            (day("2026-03-15"), day("2026-09-14"), 2, 8),
+            (day("2026-09-15"), day("2026-12-31"), 8, 11),
+        ]
     );
 }
 

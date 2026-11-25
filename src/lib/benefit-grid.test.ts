@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 
-import { benefitYearTotals, cardYearTotals } from './benefit-grid'
-import type { BenefitHistory, CardBenefits } from './schema'
+import { benefitYearTotals, cardYearTotals, gridCells } from './benefit-grid'
+import type { BenefitHistory, BenefitPeriod, CardBenefits } from './schema'
 
 const year = {
   year: 2026,
@@ -25,6 +25,32 @@ it("reads a benefit's year as Rust summed it, and none for a year Rust didn't su
   expect(benefitYearTotals(dining, 2026)).toBe(year)
   expect(benefitYearTotals(dining, 2025)).toBeUndefined()
   expect(benefitYearTotals(undefined, 2026)).toBeUndefined()
+})
+
+it('draws a cardmember half-year that crosses the year end within its row', () => {
+  // Rust's columns: the second half runs into next year, so through December.
+  const half = (start: string, end: string, firstMonth: number, lastMonth: number) =>
+    ({
+      start,
+      end,
+      firstMonth,
+      lastMonth,
+      label: start,
+      cap: 50,
+      credited: 0,
+      state: 'open',
+      activityIds: [],
+      plannedTotal: 0,
+    }) satisfies BenefitPeriod
+  const cells = gridCells([
+    half('2026-03-15', '2026-09-14', 2, 8),
+    half('2026-09-15', '2027-03-14', 8, 11),
+  ])
+  expect(cells.map(({ kind, span }) => [kind, span])).toEqual([
+    ['gap', 2],
+    ['period', 7],
+    ['period', 3],
+  ])
 })
 
 it("reads the card's year over the benefits shown, with what went to someone else", () => {

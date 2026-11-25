@@ -20,16 +20,19 @@ export type BenefitGridCell =
   | { kind: 'period'; period: BenefitPeriod; span: number }
   | { kind: 'gap'; span: number }
 
-/** A row's twelve month columns: each period spans its months, and gaps fill the rest. */
+/**
+ * A row's twelve month columns: each period spans the columns Rust gave it, and gaps fill the
+ * rest. A period that starts in a month the one before ended in takes the next column.
+ */
 export function gridCells(periods: BenefitPeriod[]): BenefitGridCell[] {
   const cells: BenefitGridCell[] = []
   let month = 0
   for (const period of periods.toSorted((left, right) => left.start.localeCompare(right.start))) {
-    const first = Number(period.start.slice(5, 7)) - 1
-    const last = Number(period.end.slice(5, 7)) - 1
+    const first = Math.max(period.firstMonth, month)
+    if (period.lastMonth < first) continue
     if (first > month) cells.push({ kind: 'gap', span: first - month })
-    cells.push({ kind: 'period', period, span: last - first + 1 })
-    month = last + 1
+    cells.push({ kind: 'period', period, span: period.lastMonth - first + 1 })
+    month = period.lastMonth + 1
   }
   if (month < 12) cells.push({ kind: 'gap', span: 12 - month })
   return cells

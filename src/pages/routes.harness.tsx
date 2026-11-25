@@ -40,6 +40,12 @@ const scenarioPeriod = (
 ): ScenarioPeriod => ({
   start: range.windowStart,
   end: range.windowEnd,
+  // Rust's columns in the start year's row.
+  firstMonth: Number(range.windowStart.slice(5, 7)) - 1,
+  lastMonth:
+    range.windowEnd.slice(0, 4) > range.windowStart.slice(0, 4)
+      ? 11
+      : Number(range.windowEnd.slice(5, 7)) - 1,
   label,
   cap,
   credited: 0,

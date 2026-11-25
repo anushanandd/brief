@@ -36,6 +36,10 @@ pub enum PeriodState {
 pub struct BenefitPeriod {
     pub start: NaiveDate,
     pub end: NaiveDate,
+    /// The month columns it spans in its start year's row, January as 0; one that ends in a
+    /// later year runs through December.
+    pub first_month: u32,
+    pub last_month: u32,
     /// "Jan", "Q3", "Jul – Dec", "2026", or the dates of a period cut short.
     pub label: String,
     pub cap: f64,
@@ -508,6 +512,12 @@ impl RuleSet {
         BenefitPeriod {
             start: period.start,
             end: period.end,
+            first_month: period.start.month0(),
+            last_month: if period.end.year() > period.start.year() {
+                11
+            } else {
+                period.end.month0()
+            },
             label: label(period),
             cap: period.cap,
             credited,
