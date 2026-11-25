@@ -87,13 +87,14 @@ function FinancialBackup() {
 
   const exportBackup = () =>
     runTask(setBusy, 'export', 'Could not save backup', async () => {
-      await authenticateSensitiveAction()
       const date = localDateKey(Date.now() / 1000)
       const path = await save({
         defaultPath: `Brief ${date}.briefbackup`,
         filters: [{ name: 'Brief backup', extensions: ['briefbackup'] }],
       })
       if (!path) return
+      // After the panel, so the authorization can't run out while a name is chosen.
+      await authenticateSensitiveAction()
       await exportFinanceBackup(path, passphrase)
       setPassphrase('')
       toast.success('Financial backup saved')

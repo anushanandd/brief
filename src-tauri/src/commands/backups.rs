@@ -7,6 +7,18 @@ use tauri::{AppHandle, Manager, State};
 use super::require_sensitive_authorization;
 use crate::{documents::crypto, storage, AppState};
 
+/// Runs `work` with the app's state on a blocking thread: copying, validating, and vacuuming a
+/// whole database takes long, and an async worker must not wait on it.
+async fn blocking<T: Send + 'static>(
+    app: &AppHandle,
+    work: impl FnOnce(&AppState) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || work(&app.state::<AppState>()))
+        .await
+        .map_err(|_| "The backup stopped unexpectedly".to_string())?
+}
+
 #[tauri::command]
 pub(crate) async fn recover_finance_state(
     restore: bool,
@@ -14,7 +26,7 @@ pub(crate) async fn recover_finance_state(
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     let _refresh = state.refresh.lock().await;
-    let snapshot = state.storage()?.recover(restore)?;
+    let snapshot = blocking(&app, move |state| state.storage()?.recover(restore)).await?;
     super::finance::settings_replaced(&app);
     Ok(snapshot)
 }
@@ -33,29 +45,32 @@ fn document_passphrase(passphrase: Option<String>) -> Result<Option<String>, Str
 pub(crate) async fn export_finance_backup(
     path: String,
     passphrase: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let passphrase = document_passphrase(passphrase)?;
     require_sensitive_authorization(&state)?;
-    let key = tauri::async_runtime::spawn_blocking(|| crypto::keychain_key(false))
-        .await
-        .map_err(|_| "Could not read the document key")??;
-    state
-        .storage()?
-        .export_backup(&PathBuf::from(path), key.as_ref(), passphrase.as_deref())
+    blocking(&app, move |state| {
+        let key = crypto::keychain_key(false)?;
+        state
+            .storage()?
+            .export_backup(&PathBuf::from(path), key.as_ref(), passphrase.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) async fn inspect_finance_backup(
     path: String,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<storage::BackupInfo, String> {
-    let key = tauri::async_runtime::spawn_blocking(|| crypto::keychain_key(false))
-        .await
-        .map_err(|_| "Could not read the document key")??;
-    state
-        .storage()?
-        .inspect_backup(&PathBuf::from(path), key.as_ref())
+    blocking(&app, move |state| {
+        let key = crypto::keychain_key(false)?;
+        state
+            .storage()?
+            .inspect_backup(&PathBuf::from(path), key.as_ref())
+    })
+    .await
 }
 
 /// The data a restore installed, and how many of its documents' originals only another Mac's
@@ -78,11 +93,9 @@ pub(crate) async fn restore_finance_backup(
 ) -> Result<Restored, String> {
     let _refresh = state.refresh.lock().await;
     require_sensitive_authorization(&state)?;
-    // A Mac without a document key gets one, so documents from the backup can be sealed again.
-    let key = tauri::async_runtime::spawn_blocking(|| crypto::keychain_key(true))
-        .await
-        .map_err(|_| "Could not read the document key")??;
-    let restored = {
+    let restored = blocking(&app, move |state| {
+        // A Mac without a document key gets one, so the backup's documents can be sealed again.
+        let key = crypto::keychain_key(true)?;
         let mut storage = state.storage()?;
         let locked_documents = storage.import_backup(
             &PathBuf::from(path),
@@ -91,11 +104,12 @@ pub(crate) async fn restore_finance_backup(
                 .as_deref()
                 .filter(|passphrase| !passphrase.is_empty()),
         )?;
-        Restored {
+        Ok(Restored {
             snapshot: storage.snapshot()?,
             locked_documents,
-        }
-    };
+        })
+    })
+    .await?;
     super::finance::settings_replaced(&app);
     Ok(restored)
 }
