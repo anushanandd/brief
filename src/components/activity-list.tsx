@@ -568,10 +568,6 @@ type GroupedActivityListProps = {
   checkedIds?: ReadonlySet<string>
 }
 
-export function GroupedActivityList(props: GroupedActivityListProps) {
-  return <ProgressiveActivityList {...props} />
-}
-
 const activityPageSize = 60
 
 /** The nearest ancestor that scrolls, which the list's windowing and paging measure against. */
@@ -735,7 +731,7 @@ export function PagedActivityList({
   )
 }
 
-function ProgressiveActivityList({
+export function GroupedActivityList({
   activities,
   sizingActivities,
   referenceIso,
