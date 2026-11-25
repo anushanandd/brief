@@ -29,7 +29,7 @@ import { useDialogActions } from '../components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip'
 import { WorkspaceHeader } from '../components/workspace-header'
 import { setFinanceSnapshot, useFinance } from '../hooks/use-finance'
-import { useFinanceEdits } from '../hooks/use-finance-edits'
+import { useSettingsSave } from '../hooks/use-finance-edits'
 import { useGraphAccountShortcuts } from '../hooks/use-graph-window-shortcuts'
 import { useSearchShortcuts } from '../hooks/use-search-shortcuts'
 import { accountName as namedAccount } from '../lib/account-names'
@@ -943,14 +943,16 @@ function DocumentPanel({
     try {
       const snapshot = await task()
       if (snapshot) commit(snapshot)
+      return true
     } catch (error) {
       toast.error(`Could not ${what}`, { description: errorMessage(error) })
+      return false
     } finally {
       setBusy(undefined)
     }
   }
   const change = (next: DocumentChange) =>
-    void run('save the document', () => updateDocument(document.id, next))
+    run('save the document', () => updateDocument(document.id, next))
   const open = toCheck(document)
   const lead = headlineField(document)
   // What the document is and whose it is: tucked away once read, open while it has no account.
@@ -977,7 +979,7 @@ function DocumentPanel({
           scope: 'page',
           // Shift arrives in the key itself, so ⇧⌘C is Meta+C.
           bindings: [{ sequence: ['Meta+C'], label: '⇧⌘C' }],
-          run: () => change({ reviewed: !document.reviewed }),
+          run: () => void change({ reviewed: !document.reviewed }),
         },
         {
           id: 'documents.reread',
@@ -1093,7 +1095,7 @@ function DocumentPanel({
           aria-pressed={document.reviewed ?? false}
           aria-keyshortcuts="Meta+Shift+C"
           data-command="documents.reviewed"
-          onClick={() => change({ reviewed: !document.reviewed })}
+          onClick={() => void change({ reviewed: !document.reviewed })}
         >
           {document.reviewed ? 'Checked' : 'Mark checked'}
         </Button>
@@ -1318,7 +1320,7 @@ function YearSummary({
   documents: BriefDocument[]
   insight?: YearInsight
 }) {
-  const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not update the tax profile')
   const profile = financeSettings(data).taxProfile
   const income = insight?.income
   return (
@@ -1375,16 +1377,12 @@ function YearSummary({
                 size="compact"
                 data-command="documents.use-income"
                 onClick={() =>
-                  void updateSettings((current) => ({
+                  void save((current) => ({
                     ...current,
                     taxProfile: current.taxProfile
                       ? { ...current.taxProfile, taxableIncome: income.taxableIncome ?? 0 }
                       : current.taxProfile,
-                  })).catch((error) =>
-                    toast.error('Could not update the tax profile', {
-                      description: errorMessage(error),
-                    }),
-                  )
+                  }))
                 }
               >
                 Use in tax estimate

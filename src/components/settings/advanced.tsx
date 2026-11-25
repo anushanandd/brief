@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { toast } from 'sonner'
 
 import { useFinance } from '../../hooks/use-finance'
-import { useFinanceEdits } from '../../hooks/use-finance-edits'
+import { useSettingsSave } from '../../hooks/use-finance-edits'
 import { getAppVersion, getLoginItem, isTauri, setLoginItem } from '../../lib/api'
 import { errorMessage } from '../../lib/errors'
 import { financeSettings } from '../../lib/finance-settings'
@@ -22,7 +22,8 @@ import { CalendarSyncCard } from './calendar'
 /** Data stays current without the window open: a daily refresh by this Mac, no server. */
 function BackgroundRefreshCard() {
   const finance = useFinance()
-  const { updateSettings } = useFinanceEdits()
+  const saveRefresh = useSettingsSave('Could not save background refresh')
+  const saveNotifications = useSettingsSave('Could not save notifications')
   const loginItem = useQuery({ queryKey: ['login-item'], queryFn: getLoginItem })
   const queryClient = useQueryClient()
   const enabled = financeSettings(finance.data).backgroundRefresh
@@ -48,12 +49,7 @@ function BackgroundRefreshCard() {
           checked={enabled}
           disabled={unavailable}
           onCheckedChange={(checked) =>
-            void updateSettings((current) => ({ ...current, backgroundRefresh: checked })).catch(
-              (error) =>
-                toast.error('Could not save background refresh', {
-                  description: errorMessage(error),
-                }),
-            )
+            void saveRefresh((current) => ({ ...current, backgroundRefresh: checked }))
           }
         />
       </SettingsRow>
@@ -68,12 +64,7 @@ function BackgroundRefreshCard() {
           checked={financeSettings(finance.data).notifications}
           disabled={unavailable || !enabled}
           onCheckedChange={(checked) =>
-            void updateSettings((current) => ({ ...current, notifications: checked })).catch(
-              (error) =>
-                toast.error('Could not save notifications', {
-                  description: errorMessage(error),
-                }),
-            )
+            void saveNotifications((current) => ({ ...current, notifications: checked }))
           }
         />
       </SettingsRow>

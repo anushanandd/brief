@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { snapshotKey, useFinance } from '../../hooks/use-finance'
-import { useFinanceEdits } from '../../hooks/use-finance-edits'
+import { useSettingsSave } from '../../hooks/use-finance-edits'
 import {
   linkProviderNames,
   useProviderLink,
@@ -321,7 +321,7 @@ export function ConnectionsSection() {
 /** The open card benefits catalog, downloaded whole so the request names no card. */
 function CardCatalogOption() {
   const finance = useFinance()
-  const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not save the catalog setting')
   const settings = financeSettings(finance.data)
   return (
     <SettingsCard>
@@ -336,12 +336,7 @@ function CardCatalogOption() {
           checked={!settings.cardCatalogOff}
           disabled={!isTauri() || Boolean(finance.data?.recovery)}
           onCheckedChange={(checked) =>
-            void updateSettings((current) => ({ ...current, cardCatalogOff: !checked })).catch(
-              (error) =>
-                toast.error('Could not save the catalog setting', {
-                  description: errorMessage(error),
-                }),
-            )
+            void save((current) => ({ ...current, cardCatalogOff: !checked }))
           }
         />
       </SettingsRow>
@@ -648,7 +643,8 @@ function KeychainCredentials({
  */
 function PlaidOptions({ configured }: { configured: boolean }) {
   const finance = useFinance()
-  const { updateSettings } = useFinanceEdits()
+  const saveDetails = useSettingsSave('Could not save statement details')
+  const saveActivity = useSettingsSave('Could not save investment activity')
   const settings = financeSettings(finance.data)
   const enabled = settings.plaidLiabilities
   const unavailable = !configured || !isTauri() || Boolean(finance.data?.recovery)
@@ -665,12 +661,7 @@ function PlaidOptions({ configured }: { configured: boolean }) {
           checked={enabled}
           disabled={unavailable}
           onCheckedChange={(checked) =>
-            void updateSettings((current) => ({ ...current, plaidLiabilities: checked })).catch(
-              (error) =>
-                toast.error('Could not save statement details', {
-                  description: errorMessage(error),
-                }),
-            )
+            void saveDetails((current) => ({ ...current, plaidLiabilities: checked }))
           }
         />
       </SettingsRow>
@@ -686,14 +677,7 @@ function PlaidOptions({ configured }: { configured: boolean }) {
           checked={settings.plaidInvestmentTransactions}
           disabled={unavailable}
           onCheckedChange={(checked) =>
-            void updateSettings((current) => ({
-              ...current,
-              plaidInvestmentTransactions: checked,
-            })).catch((error) =>
-              toast.error('Could not save investment activity', {
-                description: errorMessage(error),
-              }),
-            )
+            void saveActivity((current) => ({ ...current, plaidInvestmentTransactions: checked }))
           }
         />
       </SettingsRow>

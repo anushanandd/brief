@@ -1,9 +1,8 @@
 import { toast } from 'sonner'
 
 import { useFinance } from '../../hooks/use-finance'
-import { useFinanceEdits } from '../../hooks/use-finance-edits'
+import { useFinanceEdits, useSettingsSave } from '../../hooks/use-finance-edits'
 import { accountDisplayName } from '../../lib/account-names'
-import { errorMessage } from '../../lib/errors'
 import { financeSettings } from '../../lib/finance-settings'
 import { formatProseCurrency, formatShortDay } from '../../lib/format'
 import type { FinanceSettings } from '../../lib/schema'
@@ -37,12 +36,9 @@ const filingStatuses: { value: FilingStatus; label: string }[] = [
 export function TaxesSection() {
   const query = useFinance()
   const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not save tax settings')
   const settings = financeSettings(query.data)
   const profile = settings.taxProfile
-  const save = (change: (current: FinanceSettings) => FinanceSettings) =>
-    void updateSettings(change).catch((error) =>
-      toast.error('Could not save tax settings', { description: errorMessage(error) }),
-    )
   const updateProfile = (change: Partial<NonNullable<FinanceSettings['taxProfile']>>) =>
     save((current) =>
       current.taxProfile
@@ -123,8 +119,9 @@ export function TaxesSection() {
             aria-label="Other taxable income"
             onCommit={(text) => {
               const amount = parseAmount(text)
-              if (amount === undefined) toast.error('Enter an amount in dollars')
-              else updateProfile({ taxableIncome: amount })
+              if (amount !== undefined) return updateProfile({ taxableIncome: amount })
+              toast.error('Enter an amount in dollars')
+              return undefined
             }}
           />
         </SettingsRow>
@@ -143,8 +140,10 @@ export function TaxesSection() {
             aria-label="State income tax rate"
             onCommit={(text) => {
               const rate = parseAmount(text)
-              if (text && (rate === undefined || rate > 20)) toast.error('Enter a rate up to 20%')
-              else updateProfile({ stateRate: rate })
+              if (!text || (rate !== undefined && rate <= 20))
+                return updateProfile({ stateRate: rate })
+              toast.error('Enter a rate up to 20%')
+              return undefined
             }}
           />
         </SettingsRow>
@@ -231,10 +230,13 @@ export function TaxesSection() {
             aria-label="Birth year"
             onCommit={(text) => {
               const year = Number(text)
-              if (text && !(Number.isInteger(year) && year >= 1900 && year <= 2200))
-                toast.error('Enter a year, such as 2004')
-              else
-                updateRetirement((current) => ({ ...current, birthYear: text ? year : undefined }))
+              if (!text || (Number.isInteger(year) && year >= 1900 && year <= 2200))
+                return updateRetirement((current) => ({
+                  ...current,
+                  birthYear: text ? year : undefined,
+                }))
+              toast.error('Enter a year, such as 2004')
+              return undefined
             }}
           />
         </SettingsRow>
@@ -256,8 +258,10 @@ export function TaxesSection() {
             aria-label="Monthly costs you’ll add"
             onCommit={(text) => {
               const amount = parseAmount(text)
-              if (text && amount === undefined) toast.error('Enter an amount in dollars')
-              else updateRetirement((current) => ({ ...current, plannedMonthly: amount }))
+              if (!text || amount !== undefined)
+                return updateRetirement((current) => ({ ...current, plannedMonthly: amount }))
+              toast.error('Enter an amount in dollars')
+              return undefined
             }}
           />
         </SettingsRow>
@@ -290,9 +294,8 @@ export function TaxesSection() {
                       aria-label={`Contributions to ${name} before its history`}
                       onCommit={(text) => {
                         const amount = parseAmount(text)
-                        if (text && amount === undefined) toast.error('Enter an amount in dollars')
-                        else
-                          updateRetirement(({ earlierContributions = {}, ...current }) => {
+                        if (!text || amount !== undefined)
+                          return updateRetirement(({ earlierContributions = {}, ...current }) => {
                             const { [accountId]: _removed, ...rest } = earlierContributions
                             return {
                               ...current,
@@ -300,6 +303,8 @@ export function TaxesSection() {
                                 amount === undefined ? rest : { ...rest, [accountId]: amount },
                             }
                           })
+                        toast.error('Enter an amount in dollars')
+                        return undefined
                       }}
                     />
                   </li>

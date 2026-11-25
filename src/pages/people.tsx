@@ -1096,9 +1096,7 @@ function PersonDetails({ person, onRemoved }: { person: Person; onRemoved: () =>
             maxLength={80}
             value={person.name}
             disabled={pending}
-            onCommit={(next) => {
-              if (next) void update({ name: next })
-            }}
+            onCommit={(next) => (next ? update({ name: next }) : undefined)}
           />
         </div>
       </div>

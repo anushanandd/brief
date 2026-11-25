@@ -32,7 +32,8 @@ import { FilterSelect } from './filter-select'
 import { Check, RefreshCw, Search, X } from './icons'
 import { Button, EmptyState } from './ui'
 
-type Save = (change: (current: FinanceSettings) => FinanceSettings) => unknown
+/** Says whether the save landed; a failure has already been reported. */
+type Save = (change: (current: FinanceSettings) => FinanceSettings) => Promise<boolean>
 
 const sourceLabels = {
   catalog: 'Catalog',
@@ -227,12 +228,8 @@ export function CardDraftReview({
   )
   const approve = useCallback(async () => {
     if (!draft) return
-    try {
-      await save((current) => savedRules(current, reviewedRules(draft, edits, opened), accountId))
-      onDone()
-    } catch (caught) {
-      setError(errorMessage(caught))
-    }
+    const rules = reviewedRules(draft, edits, opened)
+    if (await save((current) => savedRules(current, rules, accountId))) onDone()
   }, [accountId, draft, edits, onDone, save, opened])
   const latest = useRef(approve)
   latest.current = approve
@@ -478,22 +475,18 @@ export function CardRulesChanges({ save }: { save: Save }) {
   }, [])
   const apply = async (change: CardRulesChange) => {
     const today = localDateKey(Date.now() / 1000)
-    try {
-      await save((current) => {
-        const saved = (current.cardRules ?? []).find(({ product }) => product === change.product)
-        const next = saved ? appliedChange(saved, change.draft.rules, today) : change.draft.rules
-        return {
-          ...current,
-          cardRules: [
-            ...(current.cardRules ?? []).filter(({ product }) => product !== change.product),
-            next,
-          ],
-        }
-      })
-      setChanges((current) => current?.filter((item) => item !== change))
-    } catch (caught) {
-      setError(errorMessage(caught))
-    }
+    const saved = await save((current) => {
+      const rules = (current.cardRules ?? []).find(({ product }) => product === change.product)
+      const next = rules ? appliedChange(rules, change.draft.rules, today) : change.draft.rules
+      return {
+        ...current,
+        cardRules: [
+          ...(current.cardRules ?? []).filter(({ product }) => product !== change.product),
+          next,
+        ],
+      }
+    })
+    if (saved) setChanges((current) => current?.filter((item) => item !== change))
   }
   const latest = useRef(check)
   latest.current = check

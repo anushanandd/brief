@@ -1,8 +1,21 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { benefitDraft, cardDraft, termCheck } from '../data/fixtures/card-drafts'
-import { ChangeList, ConfidenceChip, DraftTable, UnmatchedCredits } from './card-rules-draft'
+import {
+  CardDraftReview,
+  ChangeList,
+  ConfidenceChip,
+  DraftTable,
+  UnmatchedCredits,
+} from './card-rules-draft'
+
+const api = vi.hoisted(() => ({ draftCardRules: vi.fn() }))
+vi.mock('../lib/api', () => ({ ...api, recheckCardRules: vi.fn(), searchCardCatalog: vi.fn() }))
 
 const drafted = cardDraft([
   benefitDraft('streaming', [
@@ -66,6 +79,35 @@ it('lists a change’s terms before and after', () => {
   )
   expect(html).toContain('<del>$10</del>')
   expect(html).toContain('<ins>$15</ins>')
+})
+
+it('a rejected save keeps the review open', async () => {
+  api.draftCardRules.mockResolvedValue(drafted)
+  const save = vi.fn(async () => false)
+  const onDone = vi.fn()
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () =>
+    root.render(
+      <CardDraftReview accountId="card" accountName="Card" save={save} onDone={onDone} />,
+    ),
+  )
+  const pattern = document.querySelector<HTMLInputElement>(
+    '[aria-label="streaming credit wording"]',
+  )
+  await act(async () => {
+    Reflect.set(HTMLInputElement.prototype, 'value', 'typed credit', pattern)
+    pattern?.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const saveButton = [...document.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Save rules',
+  )
+  await act(async () => saveButton?.click())
+  expect(save).toHaveBeenCalledOnce()
+  expect(onDone).not.toHaveBeenCalled()
+  expect(
+    document.querySelector<HTMLInputElement>('[aria-label="streaming credit wording"]')?.value,
+  ).toBe('typed credit')
+  await act(async () => root.unmount())
 })
 
 it('never relies on color alone for confidence', () => {

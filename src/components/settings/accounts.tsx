@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { setFinanceSnapshot, useFinance } from '../../hooks/use-finance'
-import { useFinanceEdits } from '../../hooks/use-finance-edits'
+import { useFinanceEdits, useSettingsSave } from '../../hooks/use-finance-edits'
 import { useRefreshFinance } from '../../hooks/use-refresh-finance'
 import { percent, secureWebsite } from '../../lib/account-details'
 import { accountDisplayName } from '../../lib/account-names'
@@ -45,12 +45,9 @@ import { Button, EmptyState } from '../ui'
 export function AccountsSection() {
   const query = useFinance()
   const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not save account settings')
   const settings = financeSettings(query.data)
   const accountDisplayNames = settings.accountNames
-  const save: SaveSettings = (change) =>
-    void updateSettings(change).catch((error) =>
-      toast.error('Could not save account settings', { description: errorMessage(error) }),
-    )
 
   const reset = (
     <SettingsResetButton
@@ -95,7 +92,7 @@ export function AccountsSection() {
   )
 }
 
-type SaveSettings = (change: (current: Settings) => FinanceSettings) => void
+type SaveSettings = (change: (current: Settings) => FinanceSettings) => Promise<boolean>
 type SectionProps = { data: FinanceSnapshot; settings: Settings; save: SaveSettings }
 
 /** Where a product's rules came from, as its row says it. */
@@ -226,14 +223,14 @@ function CardRulesList({ data, settings, save }: SectionProps) {
       })
       if (!path) return
       const imported = await readCardRules(path)
-      save((current) => ({
+      const saved = await save((current) => ({
         ...current,
         cardRules: [
           ...(current.cardRules ?? []).filter(({ product }) => product !== imported.product),
           imported,
         ],
       }))
-      toast.success(`Imported ${imported.name}`)
+      if (saved) toast.success(`Imported ${imported.name}`)
     } catch (error) {
       toast.error('Could not import card rules', { description: errorMessage(error) })
     } finally {
@@ -446,7 +443,7 @@ function CardPreferences({ data, settings, save }: SectionProps) {
                       aria-label={`${name} is a spending card`}
                       onChange={(event) => {
                         const checked = event.target.checked
-                        save((current) => {
+                        void save((current) => {
                           const others = (current.spendingCards ?? []).filter(
                             (id) => id !== account.id,
                           )
@@ -508,7 +505,7 @@ function CardPreferences({ data, settings, save }: SectionProps) {
                   checked={!hiddenBenefits.includes(benefit.id)}
                   onChange={(event) => {
                     const visible = event.target.checked
-                    save((current) => ({
+                    void save((current) => ({
                       ...current,
                       hiddenBenefitIds: visible
                         ? current.hiddenBenefitIds.filter((id) => id !== benefit.id)
@@ -569,10 +566,10 @@ function ManualAccounts({ data, settings, save }: SectionProps) {
   const accounts = settings.manualAccounts
   // A balance is optional: an account left blank is valued by the statements imported into it.
   const draftValue = draft.value.trim() ? parseAmount(draft.value) : null
-  const addAccount = () => {
+  const addAccount = async () => {
     const name = draft.name.trim()
     if (!name || draftValue === undefined || !draft.date) return
-    save((current) => ({
+    const saved = await save((current) => ({
       ...current,
       manualAccounts: [
         ...current.manualAccounts,
@@ -584,15 +581,16 @@ function ManualAccounts({ data, settings, save }: SectionProps) {
         },
       ],
     }))
+    if (!saved) return
     setDraft({ name: '', kind: 'cash', value: '', date: today })
     setAdding(false)
   }
-  const addEntry = () => {
+  const addEntry = async () => {
     if (!updating) return
     const value = parseAmount(updating.value)
     if (value === undefined || !updating.date) return
     const { id, date } = updating
-    save((current) => ({
+    const saved = await save((current) => ({
       ...current,
       manualAccounts: current.manualAccounts.map((account) =>
         account.id === id
@@ -606,7 +604,7 @@ function ManualAccounts({ data, settings, save }: SectionProps) {
           : account,
       ),
     }))
-    setUpdating(undefined)
+    if (saved) setUpdating(undefined)
   }
   const remove = (id: string) =>
     save((current) => ({
@@ -663,7 +661,7 @@ function ManualAccounts({ data, settings, save }: SectionProps) {
                     className="manual-account-form"
                     onSubmit={(event) => {
                       event.preventDefault()
-                      addEntry()
+                      void addEntry()
                     }}
                   >
                     {field(
@@ -711,7 +709,7 @@ function ManualAccounts({ data, settings, save }: SectionProps) {
                           aria-label={`Estimate ${account.name} from the S&P 500`}
                           onChange={(event) => {
                             const tracksSp500 = event.target.checked
-                            save((current) => ({
+                            void save((current) => ({
                               ...current,
                               manualAccounts: current.manualAccounts.map((manual) =>
                                 manual.id === account.id ? { ...manual, tracksSp500 } : manual,
@@ -752,7 +750,7 @@ function ManualAccounts({ data, settings, save }: SectionProps) {
           aria-label="New manual account"
           onSubmit={(event) => {
             event.preventDefault()
-            addAccount()
+            void addAccount()
           }}
         >
           {field(

@@ -178,8 +178,9 @@ export function SettingsSwitch({
 }
 
 /**
- * A text field that saves once, on blur or Return, instead of on every keystroke. Escape drops
- * a draft and keeps the dialog around it open.
+ * A text field that saves once, on blur or Return, instead of on every keystroke. What was
+ * typed stays until a save that returns a promise lands, so a failed save loses nothing.
+ * Escape drops a draft and keeps the dialog around it open.
  */
 export function CommittedInput({
   value,
@@ -187,12 +188,20 @@ export function CommittedInput({
   ...props
 }: Omit<ComponentPropsWithoutRef<'input'>, 'value' | 'onChange'> & {
   value: string
-  onCommit: (value: string) => void
+  onCommit: (value: string) => Promise<boolean> | void
 }) {
   const [draft, setDraft] = useState<string>()
+  // The draft being saved, so Return and the blur after it save once.
+  const saving = useRef<string>(undefined)
   const commit = () => {
-    if (draft !== undefined && draft.trim() !== value) onCommit(draft.trim())
-    setDraft(undefined)
+    if (draft === undefined || draft === saving.current) return
+    const saved = draft.trim() === value ? undefined : onCommit(draft.trim())
+    if (!saved) return setDraft(undefined)
+    saving.current = draft
+    void saved.then((landed) => {
+      saving.current = undefined
+      if (landed) setDraft((current) => (current === draft ? undefined : current))
+    })
   }
   return (
     <input

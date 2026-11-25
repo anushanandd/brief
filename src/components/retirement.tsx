@@ -1,9 +1,7 @@
 import type { ReactNode } from 'react'
-import { toast } from 'sonner'
 
-import { useFinanceEdits } from '../hooks/use-finance-edits'
+import { useSettingsSave } from '../hooks/use-finance-edits'
 import { accountDisplayName } from '../lib/account-names'
-import { errorMessage } from '../lib/errors'
 import { financeSettings } from '../lib/finance-settings'
 import { formatCurrency, formatProsePercent, formatShortDay } from '../lib/format'
 import type { FinanceSnapshot, Retirement } from '../lib/schema'
@@ -145,10 +143,10 @@ const flowLabels: Record<string, string> = {
  * changed, and Automatic hands it back to Brief.
  */
 function Deposits({ retirement, name }: { retirement: Retirement; name: Names }) {
-  const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not save the contribution')
   if (!retirement.deposits.length) return null
   const place = (transactionId: string, choice: string) =>
-    void updateSettings(({ retirement: profile = {}, ...current }) => {
+    void save(({ retirement: profile = {}, ...current }) => {
       const { [transactionId]: _previous, ...choices } = profile.contributionYears ?? {}
       return {
         ...current,
@@ -160,9 +158,7 @@ function Deposits({ retirement, name }: { retirement: Retirement; name: Names })
               : { ...choices, [transactionId]: choice === 'none' ? null : Number(choice) },
         },
       }
-    }).catch((error) =>
-      toast.error('Could not save the contribution', { description: errorMessage(error) }),
-    )
+    })
   return (
     <>
       <h3 className="retirement-subheading">IRA deposits</h3>

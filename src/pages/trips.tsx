@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { useCallback, useMemo, useRef, useState, type RefObject } from 'react'
-import { toast } from 'sonner'
 
 import { ActivityList } from '../components/activity-list'
 import { CarFront, House, Plane, Plus } from '../components/icons'
@@ -22,7 +21,7 @@ import {
   SectionHeading,
 } from '../components/ui'
 import { useContactPhotos } from '../hooks/use-contact-photos'
-import { useFinanceEdits } from '../hooks/use-finance-edits'
+import { useFinanceEdits, useSettingsSave } from '../hooks/use-finance-edits'
 import { useRegisterActions, type AppAction } from '../lib/action-system'
 import type { ActivityItem } from '../lib/activity'
 import { isTauri } from '../lib/api'
@@ -34,7 +33,6 @@ import {
   eventTime,
 } from '../lib/calendar'
 import { addDays, snapshotToday } from '../lib/dates'
-import { errorMessage } from '../lib/errors'
 import { countOf, formatCalendarDate, formatCurrency, formatShortDay } from '../lib/format'
 import { peopleById, withTripCompanion, withTripCompanions } from '../lib/people'
 import { countryFlag, countryName } from '../lib/places'
@@ -576,7 +574,7 @@ function TripView({
  * was invited and isn't listed as going yet. Shown only once Brief may read Calendar.
  */
 function TripCalendar({ data, trip }: { data: FinanceSnapshot; trip: Trip }) {
-  const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not save who went')
   const native = typeof window !== 'undefined' && isTauri()
   const status = useQuery({
     queryKey: ['calendar-status'],
@@ -623,13 +621,7 @@ function TripCalendar({ data, trip }: { data: FinanceSnapshot; trip: Trip }) {
               size="compact"
               variant="ghost"
               icon={Plus}
-              onClick={() =>
-                void updateSettings((settings) =>
-                  withTripCompanion(settings, trip, person.id),
-                ).catch((error) =>
-                  toast.error('Could not save who went', { description: errorMessage(error) }),
-                )
-              }
+              onClick={() => void save((settings) => withTripCompanion(settings, trip, person.id))}
             >
               {`${person.name} went`}
             </Button>

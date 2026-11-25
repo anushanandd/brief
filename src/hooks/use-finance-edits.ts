@@ -1,5 +1,6 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
+import { toast } from 'sonner'
 
 import {
   restoreTransactionAnnotations,
@@ -7,6 +8,7 @@ import {
   type TransactionAnnotationChanges,
   type TransactionAnnotations,
 } from '../lib/annotations'
+import { errorMessage } from '../lib/errors'
 import { completeSettings, saveFinanceSettings, type Settings } from '../lib/finance-settings'
 import type { FinanceSettings, FinanceSnapshot } from '../lib/schema'
 import { rememberEdit, takeLastEdit, useUndoStack } from '../lib/undo'
@@ -106,6 +108,25 @@ export function useFinanceEdits() {
     }
   }, [restore])
   return { updateSettings, annotate, restore, undo }
+}
+
+/**
+ * A settings save that says whether it landed and never rejects: a failure toasts `failure`
+ * with the reason, so a caller closes, clears, or announces only on `true`.
+ */
+export function useSettingsSave(failure: string) {
+  const { updateSettings } = useFinanceEdits()
+  return useCallback(
+    (change: (current: Settings) => FinanceSettings) =>
+      updateSettings(change).then(
+        () => true,
+        (error: unknown) => {
+          toast.error(failure, { description: errorMessage(error) })
+          return false
+        },
+      ),
+    [failure, updateSettings],
+  )
 }
 
 /** Undo and what ⌘Z would undo, or nothing; only this re-renders when the undo stack changes. */

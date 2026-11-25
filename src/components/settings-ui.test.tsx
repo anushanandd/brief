@@ -7,6 +7,7 @@ import { expect, it } from 'vitest'
 
 import { searchSettings } from '../lib/settings-search'
 import {
+  CommittedInput,
   InlineConfirm,
   SettingsCard,
   SettingsRow,
@@ -84,6 +85,42 @@ it('returns focus to a confirmation’s trigger even when the trigger was replac
     ),
   )
   expect(document.activeElement?.textContent).toBe('Erase…')
+  await act(async () => root.unmount())
+  document.body.replaceChildren()
+})
+
+it('a committed input keeps what was typed until its save lands, and saves it once', async () => {
+  const saves: Array<(saved: boolean) => void> = []
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () =>
+    root.render(
+      <CommittedInput
+        aria-label="Name"
+        value="Old"
+        onCommit={() => new Promise<boolean>((resolve) => saves.push(resolve))}
+      />,
+    ),
+  )
+  const input = document.querySelector('input')!
+  await act(async () => {
+    input.focus()
+    Reflect.set(HTMLInputElement.prototype, 'value', 'New', input)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    input.blur()
+  })
+  expect(saves).toHaveLength(1)
+  await act(async () => saves[0]?.(false))
+  expect(input.value).toBe('New')
+  await act(async () => {
+    input.focus()
+    input.blur()
+  })
+  expect(saves).toHaveLength(2)
+  await act(async () => saves[1]?.(true))
+  expect(input.value).toBe('Old')
   await act(async () => root.unmount())
   document.body.replaceChildren()
 })
