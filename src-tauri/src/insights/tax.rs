@@ -58,14 +58,15 @@ struct AdditionalMedicare {
 const NET_EARNINGS: f64 = 0.9235;
 
 /// Self-employment tax: 15.3% of net earnings, the Social Security part only up to what the
-/// year's Social Security wages left of the wage base; none under $400.
-pub fn self_employment_tax(year: i32, self_employment: f64, social_wages: f64) -> f64 {
+/// year's Social Security wages left of the wage base; none under $400. Unknown in a year
+/// whose wage base isn't in the tables.
+pub fn self_employment_tax(year: i32, self_employment: f64, social_wages: f64) -> Option<f64> {
     let net = self_employment * NET_EARNINGS;
     if net < 400.0 {
-        return 0.0;
+        return Some(0.0);
     }
-    let room = social_security_wage_base(year).map_or(net, |base| (base - social_wages).max(0.0));
-    round2(net.min(room) * 0.124 + net * 0.029)
+    let room = (social_security_wage_base(year)? - social_wages).max(0.0);
+    Some(round2(net.min(room) * 0.124 + net * 0.029))
 }
 
 /// The Additional Medicare Tax on Medicare wages and net self-employment earnings together
@@ -854,7 +855,7 @@ struct Earnings {
     wages: f64,
     medicare_wages: f64,
     self_employment: f64,
-    self_employment_tax: f64,
+    self_employment_tax: Option<f64>,
 }
 
 /// What `Withholding` describes, for `today`'s year: `projections` from its pay statements
@@ -936,13 +937,14 @@ pub fn withholding(
     let tax_in = |year: i32, earnings: &Earnings, income: &Income| {
         let status = filing_status?;
         let tables = TABLES.years.get(&year)?;
+        let self_employment_tax = earnings.self_employment_tax?;
         // Below zero, the deduction wages leave carries to investment income.
         let taxable = earnings.wages + earnings.self_employment
-            - earnings.self_employment_tax / 2.0
+            - self_employment_tax / 2.0
             - tables.standard_deduction.get(status)?;
         Some(round2(
             federal_tax(tables, status, taxable, income)?
-                + earnings.self_employment_tax
+                + self_employment_tax
                 + additional_medicare(status, earnings.medicare_wages, earnings.self_employment)?,
         ))
     };
@@ -974,7 +976,7 @@ pub fn withholding(
         .zip(filing_status)
         .and_then(|((earnings, income), status)| {
             Some(
-                earnings.wages + earnings.self_employment - earnings.self_employment_tax / 2.0
+                earnings.wages + earnings.self_employment - earnings.self_employment_tax? / 2.0
                     + investment_agi(income, status)?,
             )
         });
@@ -2054,7 +2056,7 @@ mod tests {
             uncounted_employers: Vec::new(),
             self_employment: 0.0,
             self_employment_later: 0.0,
-            self_employment_tax: 0.0,
+            self_employment_tax: Some(0.0),
             taxable_income: None,
         }
     }
@@ -2194,7 +2196,7 @@ mod tests {
         assert!(!unknown.from_last_year);
         let so_far_only = 5_800.0 + 2_000.0 * 0.22;
         let contractor = |pay: f64| {
-            let tax = self_employment_tax(2026, pay, 66_500.0);
+            let tax = self_employment_tax(2026, pay, 66_500.0).unwrap();
             tax + (pay - tax / 2.0) * 0.22
         };
         assert!((unknown.projected_tax.unwrap() - so_far_only - contractor(500.0)).abs() < 0.02);
@@ -2297,6 +2299,14 @@ mod tests {
     }
 
     #[test]
+    fn a_year_without_a_wage_base_has_no_self_employment_tax() {
+        assert_eq!(self_employment_tax(2030, 10_000.0, 0.0), None);
+        // Under $400 of net earnings owes none whatever the year.
+        assert_eq!(self_employment_tax(2030, 400.0, 0.0), Some(0.0));
+        assert_eq!(self_employment_tax(2026, 10_000.0, 0.0), Some(1_412.96));
+    }
+
+    #[test]
     fn wages_over_the_line_and_contractor_pay_add_medicare_and_self_employment_tax() {
         let pay = |medicare_wages: f64| super::super::documents::PayProjection {
             projected_medicare_wages: medicare_wages,
@@ -2356,7 +2366,8 @@ mod tests {
             .tax
             .unwrap()
         };
-        let added = prior.self_employment_tax + (10_000.0 - prior.self_employment_tax / 2.0) * 0.24;
+        let tax = prior.self_employment_tax.unwrap();
+        let added = tax + (10_000.0 - tax / 2.0) * 0.24;
         assert!((with(&prior) - with(&w2(150_000.0)) - added).abs() < 0.02);
     }
 

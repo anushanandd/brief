@@ -1370,7 +1370,11 @@ function YearSummary({
                 <div>
                   <dt>
                     Self-employment tax
-                    <small>Nothing withheld</small>
+                    <small>
+                      {income.selfEmploymentTax == null
+                        ? 'This year’s wage base isn’t published'
+                        : 'Nothing withheld'}
+                    </small>
                   </dt>
                   <dd className="sensitive-value negative">
                     {formatCurrency(income.selfEmploymentTax)}

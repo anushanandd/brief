@@ -349,7 +349,7 @@ fn contractor_pay_carries_self_employment_tax_and_a_1099_nec_states_it() {
     // Both payers' deposits, with or without a form: pay under the threshold is still taxable.
     assert_eq!(income.self_employment, 4_000.0);
     // 15.3% of 92.35%.
-    assert_eq!(income.self_employment_tax, 565.18);
+    assert_eq!(income.self_employment_tax, Some(565.18));
     // Less half the tax and the $16,100 standard deduction leaves nothing taxable.
     assert_eq!(income.taxable_income, Some(0.0));
 

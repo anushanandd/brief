@@ -127,7 +127,10 @@ pub struct Income {
     pub self_employment: f64,
     /// For last year, the contractor deposits this year may still bring (`tax::still_to_come`).
     pub self_employment_later: f64,
-    pub self_employment_tax: f64,
+    /// Absent in a year whose Social Security wage base isn't in the tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub self_employment_tax: Option<f64>,
     /// Wages and self-employment less half that tax and the standard deduction; absent
     /// without a filing status or the year's tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -540,7 +543,6 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
             // leave box 1 only.
             let pretax = ytd("hsa") + ytd("pretaxBenefits");
             let box1 = gross - pretax - ytd("pretax401k");
-            let social = (gross - pretax).min(wage_base.unwrap_or(f64::MAX));
             let mut boxes = vec![
                 ("box1", "Wages, tips, other compensation", box1),
                 (
@@ -548,7 +550,6 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
                     "Federal income tax withheld",
                     ytd("federalWithholding"),
                 ),
-                ("box3", "Social Security wages", social),
                 (
                     "box4",
                     "Social Security tax withheld",
@@ -559,6 +560,13 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
                 ("box16", "State wages", box1),
                 ("box17", "State income tax", ytd("stateWithholding")),
             ];
+            // Box 3 stops at the wage base, so it can't be predicted without one.
+            if let Some(base) = wage_base {
+                boxes.insert(
+                    2,
+                    ("box3", "Social Security wages", (gross - pretax).min(base)),
+                );
+            }
             for (key, label, value) in [
                 (
                     "box12:D",
@@ -827,7 +835,8 @@ fn income(
     let taxable_income = filing_status
         .filter(|_| uncounted_employers.is_empty())
         .and_then(|status| super::tax::standard_deduction(year, status))
-        .map(|deduction| {
+        .zip(self_employment_tax)
+        .map(|(deduction, self_employment_tax)| {
             round2((wages + self_employment - self_employment_tax / 2.0 - deduction).max(0.0))
         });
     Some(Income {

@@ -105,6 +105,38 @@ it('lists a year’s documents beside what the year should bring', async () => {
   expect(opened).not.toContain('Wages<small>')
 })
 
+it('leaves self-employment tax unknown in a year without a wage base', async () => {
+  scenario.documents = [
+    document({ taxYear: 2026, summary: 'A pay statement from Example Services for August.' }),
+  ]
+  scenario.insights = {
+    documents: {
+      years: [
+        {
+          year: 2026,
+          predictions: [],
+          income: {
+            wages: 0,
+            medicareWages: 0,
+            wagesFrom: 'payStatements',
+            uncountedEmployers: [],
+            selfEmployment: 1_500,
+            selfEmploymentLater: 0,
+          },
+        },
+      ],
+      pay: [],
+      keep: [],
+      toReview: 0,
+      outdated: [],
+      evidence: [],
+    },
+  }
+  const html = (await renderRoute('/documents')).replaceAll('<!-- -->', '')
+  expect(html).toContain('Self-employment tax<small>This year’s wage base isn’t published</small>')
+  expect(html).not.toContain('Nothing withheld')
+})
+
 it('shows a summary only with its source, and offers to read again what an older reader read', async () => {
   scenario.documents = [
     document({ taxYear: 2026, summary: 'A pay statement from Example Services for August.' }),

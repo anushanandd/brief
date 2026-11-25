@@ -28,7 +28,11 @@ selfEmployment: number,
 /**
  * For last year, the contractor deposits this year may still bring (`tax::still_to_come`).
  */
-selfEmploymentLater: number, selfEmploymentTax: number, 
+selfEmploymentLater: number, 
+/**
+ * Absent in a year whose Social Security wage base isn't in the tables.
+ */
+selfEmploymentTax?: number, 
 /**
  * Wages and self-employment less half that tax and the standard deduction; absent
  * without a filing status or the year's tables.
