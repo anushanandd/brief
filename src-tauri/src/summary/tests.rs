@@ -103,6 +103,37 @@ fn typed(snapshot: &Value) -> Snapshot {
     serde_json::from_value(snapshot.clone()).unwrap()
 }
 
+#[test]
+fn shares_rebuild_from_the_accounts_whose_shares_are_counted() {
+    let holding = |account: &str, shares: Option<f64>| {
+        json!({
+            "ticker": "TEST", "name": "Test", "accountId": account, "shares": shares,
+            "price": 10.0, "value": 100.0, "costBasis": null, "dailyChangePct": null,
+            "totalChangePct": null, "color": "#000000",
+        })
+    };
+    let mut elsewhere = trade("b", "BUY", "2026-09-10", "TEST", -50.0, None);
+    elsewhere.account_id = "unreported".into();
+    let snapshot = typed(&json!({
+        "updatedAt": "2026-09-30T00:00:00Z", "netWorth": 0.0, "accounts": [],
+        "netWorthHistory": [], "spending": { "monthTotal": 0, "categories": [] },
+        "brokeragePerformance": [], "transactions": [],
+        "holdings": [holding("brokerage", Some(10.0)), holding("unreported", None)],
+        "trades": [trade("a", "BUY", "2026-09-05", "TEST", -50.0, None), elsewhere],
+    }));
+    let shares = Ledger::from_snapshot(&snapshot).shares(day("2026-09-01"));
+    // Ten held where shares are reported, five bought there on the 5th; the account that
+    // reports none doesn't count toward the ten, so its trade doesn't either.
+    assert_eq!(shares["TEST"].at(day("2026-09-01")), 5.0);
+    // A closed position's trades still count: it holds none now.
+    let mut closed = trade("c", "SELL", "2026-09-20", "TEST", 50.0, None);
+    closed.account_id = "closed".into();
+    let mut snapshot = snapshot;
+    snapshot.trades.push(closed);
+    let shares = Ledger::from_snapshot(&snapshot).shares(day("2026-09-01"));
+    assert_eq!(shares["TEST"].at(day("2026-09-01")), 10.0);
+}
+
 fn article(headline: &str, at: &str, tags: Vec<NewsTag>, url: &str) -> MarketNewsArticle {
     MarketNewsArticle {
         headline: headline.into(),

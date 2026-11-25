@@ -46,19 +46,7 @@ pub(super) fn build(
         .iter()
         .map(|(ticker, (fund, _))| (ticker.clone(), *fund))
         .collect();
-    let shares: BTreeMap<String, Shares> = ledger
-        .held
-        .iter()
-        .filter_map(|security| {
-            let rebuilt = Shares::rebuild(
-                &security.ticker,
-                security.shares,
-                &ledger.trades,
-                period.start,
-            )?;
-            Some((security.ticker.clone(), rebuilt))
-        })
-        .collect();
+    let shares = ledger.shares(period.start);
     let inputs = sessions::Inputs {
         returns: &prices.returns,
         closes: &prices.closes,
