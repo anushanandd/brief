@@ -649,7 +649,7 @@ fn logged(evidence: &[Evidence], window: Period, per_symbol: usize) -> Vec<Liste
         .iter()
         .map(|holding| holding.ticker.clone())
         .collect();
-    let (closes, volumes, shares) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let (prices, volumes, shares) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let accounts = BTreeSet::new();
     let sources = eventlog::Sources {
         trades: &[],
@@ -658,7 +658,7 @@ fn logged(evidence: &[Evidence], window: Period, per_symbol: usize) -> Vec<Liste
         corporate_actions: &[],
         evidence,
         market_news: &[],
-        closes: &closes,
+        prices: &prices,
         volumes: &volumes,
         shares: &shares,
         held: &held,

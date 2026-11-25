@@ -54,7 +54,7 @@ struct World {
     accounts: BTreeSet<String>,
     actions: Vec<CorporateAction>,
     evidence: Vec<Evidence>,
-    closes: DailyCloses,
+    prices: DailyCloses,
     volumes: BTreeMap<String, BTreeMap<NaiveDate, f64>>,
     shares: BTreeMap<String, Shares>,
     held: BTreeSet<String>,
@@ -69,7 +69,7 @@ impl World {
             corporate_actions: &self.actions,
             evidence: &self.evidence,
             market_news: &[],
-            closes: &self.closes,
+            prices: &self.prices,
             volumes: &self.volumes,
             shares: &self.shares,
             held: &self.held,
@@ -152,7 +152,7 @@ fn world() -> World {
             ],
             own: BTreeMap::from([(day("2026-10-05"), (3.0, 1.0))]),
         }],
-        closes: BTreeMap::from([("TEST".to_string(), closes)]),
+        prices: BTreeMap::from([("TEST".to_string(), closes)]),
         volumes: BTreeMap::from([("TEST".to_string(), volumes)]),
         shares: BTreeMap::from([(
             "TEST".to_string(),
@@ -300,6 +300,19 @@ fn precedence_chains_and_clusters_link_a_fact_reported_twice() {
         .find(|event| event.subtype.as_deref() == Some("explainer"))
         .unwrap();
     assert_eq!(why.source.as_ref().unwrap().input_class, InputClass::Green);
+}
+
+#[test]
+fn a_flat_price_with_a_dividend_makes_no_new_high() {
+    // A fund paying out what it earns: its total return climbs while its price stands still.
+    let mut world = world();
+    let flat = world.prices["TEST"]
+        .iter()
+        .map(|(date, _)| (*date, 100.0))
+        .collect();
+    world.prices.insert("TEST".into(), flat);
+    let events = session_events(day("2026-10-05"), Some(&record(3.0)), &world.sources());
+    assert!(!kinds(&events).contains(&(Family::Statistical, "newHigh")));
 }
 
 #[test]

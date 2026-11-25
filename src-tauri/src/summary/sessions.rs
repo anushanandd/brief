@@ -14,8 +14,9 @@ use crate::numeric::round2;
 /// Fits are refreshed this often across a run of sessions; a week changes a year's fit little.
 const REFIT_SESSIONS: usize = 5;
 /// The method that made a record; one made another way is computed again. Method 2 added the
-/// quiet state and the session's events.
-pub const METHOD: u32 = 2;
+/// quiet state and the session's events; method 3 measures 52-week extremes and drawdowns on
+/// split-only prices.
+pub const METHOD: u32 = 3;
 
 /// One session's layers, as saved.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]

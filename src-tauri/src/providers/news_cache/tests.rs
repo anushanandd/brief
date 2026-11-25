@@ -517,7 +517,10 @@ fn saved_closes_widen_their_coverage_and_an_adjustment_replaces_them() {
     cache
         .save_closes(
             "TEST",
-            &[(first, 100.0, Some(10.0)), (second, 101.0, None)],
+            &[
+                (first, 100.0, Some(10.0), Some(100.0)),
+                (second, 101.0, None, Some(100.0)),
+            ],
             (first, second),
             false,
         )
@@ -526,7 +529,10 @@ fn saved_closes_widen_their_coverage_and_an_adjustment_replaces_them() {
     cache
         .save_closes(
             "TEST",
-            &[(second, 101.0, None), (third, 102.0, Some(12.0))],
+            &[
+                (second, 101.0, None, Some(100.0)),
+                (third, 102.0, Some(12.0), None),
+            ],
             (second, third),
             false,
         )
@@ -534,13 +540,34 @@ fn saved_closes_widen_their_coverage_and_an_adjustment_replaces_them() {
     let (covered, rows) = cache.closes("TEST", first).unwrap();
     assert_eq!(covered, Some((first, third)));
     assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].3, Some(100.0));
     assert_eq!(cache.closes("TEST", second).unwrap().1.len(), 2);
     // A split adjusts the whole history: what was saved goes.
     cache
-        .save_closes("TEST", &[(third, 51.0, None)], (third, third), true)
+        .save_closes("TEST", &[(third, 51.0, None, None)], (third, third), true)
         .unwrap();
     assert_eq!(
         cache.closes("TEST", first).unwrap(),
-        (Some((third, third)), vec![(third, 51.0, None)])
+        (Some((third, third)), vec![(third, 51.0, None, None)])
     );
+}
+
+#[test]
+fn closes_saved_without_prices_are_fetched_again() {
+    let path =
+        std::env::temp_dir().join(format!("brief-old-closes-{}.sqlite3", uuid::Uuid::new_v4()));
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE closes (symbol TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, volume REAL, PRIMARY KEY(symbol, day));
+         CREATE TABLE close_history (symbol TEXT PRIMARY KEY, first TEXT NOT NULL, last TEXT NOT NULL);
+         INSERT INTO closes VALUES ('TEST', '2026-10-01', 100.0, NULL);
+         INSERT INTO close_history VALUES ('TEST', '2026-10-01', '2026-10-01');",
+    )
+    .unwrap();
+    drop(db);
+    let cache = NewsCache::new(Some(&path)).unwrap();
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+    assert_eq!(cache.closes("TEST", day).unwrap(), (None, Vec::new()));
+    drop(cache);
+    std::fs::remove_file(path).unwrap();
 }

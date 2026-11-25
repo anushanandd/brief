@@ -315,6 +315,8 @@ fn holding_period_move(
 #[derive(Default)]
 struct Prices {
     closes: DailyCloses,
+    /// Closes adjusted for splits only (`closes::Closes::prices`).
+    prices: DailyCloses,
     returns: BTreeMap<String, layers::Returns>,
     volumes: BTreeMap<String, BTreeMap<NaiveDate, f64>>,
 }
@@ -562,12 +564,13 @@ async fn history(
         .max(end - Duration::days(MAX_HISTORY_DAYS));
     let closes::Closes {
         series: mut closes,
+        mut prices,
         volumes,
         truncated,
     } = providers
         .daily_closes(normalize_stock_symbols(symbols), from, end)
         .await?;
-    for (symbol, series) in &mut closes {
+    for (symbol, series) in closes.iter_mut().chain(prices.iter_mut()) {
         if let Some(snapshot) = snapshots.get(symbol) {
             closes::overlay_latest(series, snapshot.price, &snapshot.as_of);
         }
@@ -579,6 +582,7 @@ async fn history(
     Ok((
         Prices {
             closes,
+            prices,
             returns,
             volumes,
         },

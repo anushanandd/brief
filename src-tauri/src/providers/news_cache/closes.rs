@@ -4,8 +4,9 @@
 use super::*;
 use chrono::NaiveDate;
 
-/// One saved session: its close and, when Alpaca gave one, its volume.
-pub(crate) type SavedClose = (NaiveDate, f64, Option<f64>);
+/// One saved session: its close, adjusted for splits and dividends, and, when Alpaca gave them,
+/// its volume and its price adjusted for splits only.
+pub(crate) type SavedClose = (NaiveDate, f64, Option<f64>, Option<f64>);
 /// The first and last sessions a symbol's saved history covers, and its closes.
 type SavedHistory = (Option<(NaiveDate, NaiveDate)>, Vec<SavedClose>);
 
@@ -32,7 +33,7 @@ impl NewsCache {
         let mut statement = self
             .0
             .prepare(
-                "SELECT day, close, volume FROM closes WHERE symbol=?1 AND day>=?2 ORDER BY day",
+                "SELECT day, close, volume, price FROM closes WHERE symbol=?1 AND day>=?2 ORDER BY day",
             )
             .map_err(|_| ERROR)?;
         let rows = statement
@@ -41,15 +42,17 @@ impl NewsCache {
                     r.get::<_, String>(0)?,
                     r.get::<_, f64>(1)?,
                     r.get::<_, Option<f64>>(2)?,
+                    r.get::<_, Option<f64>>(3)?,
                 ))
             })
             .map_err(|_| ERROR)?
             .filter_map(Result::ok)
-            .filter_map(|(day, close, volume)| {
+            .filter_map(|(day, close, volume, price)| {
                 Some((
                     NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok()?,
                     close,
                     volume,
+                    price,
                 ))
             })
             .collect();
@@ -76,11 +79,11 @@ impl NewsCache {
                 .execute("DELETE FROM close_history WHERE symbol=?1", [symbol])
                 .map_err(|_| ERROR)?;
         }
-        for (day, close, volume) in rows {
+        for (day, close, volume, price) in rows {
             transaction
                 .execute(
-                    "INSERT OR REPLACE INTO closes VALUES (?1, ?2, ?3, ?4)",
-                    params![symbol, day.to_string(), close, volume],
+                    "INSERT OR REPLACE INTO closes VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![symbol, day.to_string(), close, volume, price],
                 )
                 .map_err(|_| ERROR)?;
         }

@@ -98,7 +98,7 @@ impl NewsCache {
             CREATE TABLE IF NOT EXISTS reported_quarters (symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, saved INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS releases (accession TEXT PRIMARY KEY, symbol TEXT NOT NULL, url TEXT NOT NULL, text TEXT NOT NULL, saved INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS estimates (symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, saved INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS closes (symbol TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, volume REAL, PRIMARY KEY(symbol, day));
+            CREATE TABLE IF NOT EXISTS closes (symbol TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, volume REAL, price REAL, PRIMARY KEY(symbol, day));
             CREATE TABLE IF NOT EXISTS close_history (symbol TEXT PRIMARY KEY, first TEXT NOT NULL, last TEXT NOT NULL);
             DROP TABLE IF EXISTS assessments;
             DROP TABLE IF EXISTS insider_trades;
@@ -129,6 +129,21 @@ impl NewsCache {
             )
             .map_err(|_| "News storage is unavailable")?;
             tx.commit().map_err(|_| "News storage is unavailable")?;
+        }
+        // Closes saved before split-only prices were kept beside them are fetched again whole.
+        let has_price: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('closes') WHERE name='price')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| "News storage is unavailable")?;
+        if !has_price {
+            db.execute_batch(
+                "BEGIN; ALTER TABLE closes ADD COLUMN price REAL; DELETE FROM closes;
+                 DELETE FROM close_history; COMMIT;",
+            )
+            .map_err(|_| "News storage is unavailable")?;
         }
         // Older builds treated a single daily-limit response as a full-day block.
         // Give that state one short retry when Brief has barely used its local budget.

@@ -97,7 +97,7 @@ pub(super) fn build(
         corporate_actions: &corporate_actions,
         evidence: &evidence,
         market_news: &market_news,
-        closes: &prices.closes,
+        prices: &prices.prices,
         volumes: &prices.volumes,
         shares: &shares,
         held: &held,
