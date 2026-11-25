@@ -1007,6 +1007,13 @@ mod tests {
             "after a launch the tables match the log: {}",
             yes(tables == Tables::Current)
         );
+        let mut again = super::super::Storage::new(folder.clone()).unwrap();
+        let _ = again.upgrade_projection();
+        println!(
+            "changesets a second launch appends: {}",
+            again.database.log_summary().unwrap().changesets - after.changesets
+        );
+        drop(again);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
