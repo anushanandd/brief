@@ -1,4 +1,5 @@
-//! How long refresh, derive, a past day, and reports take on five synthetic years. Ignored, so
+//! How long refresh, derive (with and without card rules), recurring keys, an all-time spending
+//! detail, a past day, and reports take on five synthetic years. Ignored, so
 //! `cargo test` stays fast; run `cargo test --release derived_paths_at_scale -- --ignored
 //! --nocapture` to print the timings and hold them to their budgets.
 use std::time::{Duration, Instant};
@@ -83,8 +84,45 @@ fn derived_paths_at_scale() {
             .0
     };
     report("derive_view", median(|| drop(derive())), 1000);
+    // The same with the example card's rules on the synthetic card, so benefits run.
+    let mut carded = state.clone();
+    carded.settings.card_rules = vec![benefits::example_rules()];
+    carded.settings.spending_account_id = Some("plaid:card".into());
+    let with_card = || {
+        crate::storage::derive_view(&carded, None, &Default::default(), now, &zone)
+            .unwrap()
+            .0
+    };
+    assert!(with_card().insights.unwrap().benefits.is_some());
+    report(
+        "derive_view, card rules",
+        median(|| drop(with_card())),
+        1000,
+    );
     let view = derive();
     let today = view.insights.as_ref().unwrap().today;
+    report(
+        "recurring keys, one pass",
+        median(|| {
+            for transaction in &view.snapshot.transactions {
+                std::hint::black_box(crate::insights::forecast::recurring_key(transaction));
+            }
+        }),
+        50,
+    );
+    let all_time = crate::insights::spending::PeriodRequest {
+        scope: crate::insights::spending::ALL_ACCOUNTS.into(),
+        owner: crate::insights::spending::Owner::Me,
+        kind: crate::insights::spending::PeriodKind::All,
+        offset: 0,
+    };
+    report(
+        "spending detail, all time",
+        median(|| {
+            assert!(crate::insights::spending_period(&view, &all_time, &zone).is_some());
+        }),
+        200,
+    );
 
     let past = today - chrono::Duration::days(180);
     report(
