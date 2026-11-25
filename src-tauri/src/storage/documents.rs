@@ -153,6 +153,22 @@ impl Storage {
         self.snapshot()
     }
 
+    /// A database an older build restored still holds the backup's originals and key. Its
+    /// originals move to `documents.sqlite3` as they are, unless one is there already, since
+    /// those locked to another Mac exist nowhere else; then the tables go. A drop that fails is
+    /// tried again at the next launch.
+    pub(super) fn move_restored_originals(&mut self) -> Result<(), String> {
+        if !self.database.has_document_tables()? {
+            return Ok(());
+        }
+        let store = self.document_files()?;
+        DocumentFiles::each_in(&self.path, |id, fingerprint, sealed| {
+            store.put_missing(&id, &fingerprint, &sealed)
+        })?;
+        let _ = self.database.drop_document_tables();
+        Ok(())
+    }
+
     /// Drops originals no document names, such as one deleted or one a restore left out.
     pub fn prune_document_files(&self) -> Result<(), String> {
         if !self.documents_path()?.exists() {

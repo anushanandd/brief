@@ -956,6 +956,10 @@ impl Storage {
         };
         // A failure here is retried before the next write.
         let _ = storage.begin_log();
+        if storage.recovery.is_none() {
+            // A failure leaves the tables for the next launch.
+            let _ = storage.move_restored_originals();
+        }
         Ok(storage)
     }
 

@@ -629,6 +629,19 @@ impl Database {
             .map_err(db_error)
     }
 
+    /// Whether this database holds a backup's document originals or key, as one an older build
+    /// restored does.
+    pub fn has_document_tables(&self) -> Result<bool, String> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                 AND name IN ('document_files', 'document_key'))",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_error)
+    }
+
     /// Drops the documents' originals and key a backup carries, which belong in
     /// `documents.sqlite3`, and vacuums so no page of them is left to copy.
     pub fn drop_document_tables(&mut self) -> Result<(), String> {

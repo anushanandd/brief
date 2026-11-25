@@ -262,6 +262,50 @@ fn tables(path: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
+fn a_database_restored_by_an_older_build_is_cleaned_at_launch_and_keeps_locked_originals() {
+    use crate::documents::files::DocumentFiles;
+
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    let (here, elsewhere) = (DocumentKey::generate(), DocumentKey::generate());
+    let (kept, locked) = (document(b"synthetic one"), document(b"synthetic two"));
+    storage
+        .add_documents(
+            vec![(kept.clone(), here.seal(&kept.id, b"synthetic one").unwrap())],
+            &here,
+        )
+        .unwrap();
+    let finance = storage.database_path().to_owned();
+    drop(storage);
+    // An older build's restore left the backup's originals and key in the finance database.
+    let left = DocumentFiles::open(&finance).unwrap();
+    left.put(&kept.id, &elsewhere.fingerprint(), b"stale")
+        .unwrap();
+    let sealed = elsewhere.seal(&locked.id, b"synthetic two").unwrap();
+    left.put(&locked.id, &elsewhere.fingerprint(), &sealed)
+        .unwrap();
+    drop(left);
+    DocumentFiles::write_backup_key(&finance, &elsewhere.fingerprint(), None).unwrap();
+
+    let storage = Storage::new(directory.clone()).unwrap();
+    let names = tables(&finance);
+    assert!(!names.contains(&"document_files".to_owned()), "{names:?}");
+    assert!(!names.contains(&"document_key".to_owned()), "{names:?}");
+    // The original this Mac opens stays as it was; the locked one is kept as it is.
+    assert_eq!(
+        storage.document_contents(&kept.id, &here).unwrap(),
+        b"synthetic one"
+    );
+    let originals = DocumentFiles::open(&storage.documents_path().unwrap()).unwrap();
+    assert_eq!(
+        originals.get(&locked.id).unwrap(),
+        Some((sealed, elsewhere.fingerprint()))
+    );
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn a_restore_leaves_no_document_tables_in_the_finance_database() {
     let root = directory();
     let mut storage = Storage::new(root.join("store")).unwrap();
