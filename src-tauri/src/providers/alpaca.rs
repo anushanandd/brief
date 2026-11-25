@@ -3,6 +3,7 @@ use super::market_stream::{
     stream_snapshot, update_stream_price, ChartFrames, StreamPacing,
 };
 use super::*;
+use crate::session::{self, Session};
 
 impl Providers {
     pub async fn market_snapshots(&self, symbols: Vec<String>) -> Result<MarketSnapshots, String> {
@@ -42,7 +43,7 @@ impl Providers {
         );
         let (schedule, payload, feed) = result?;
         let session = schedule.session;
-        let mut snapshots = parse_market_snapshots(&payload, feed == "overnight");
+        let mut snapshots = parse_market_snapshots(&payload, feed);
         for (symbol, snapshot) in &mut snapshots {
             if let Some(reference) = weekly_references.get(symbol) {
                 snapshot.weekly_change_pct =
@@ -729,7 +730,7 @@ pub(super) fn quote_midpoint(value: &Value) -> Option<f64> {
 }
 
 pub(super) fn weekly_reference_window(now: DateTime<Utc>) -> (String, String, String) {
-    let target = now.date_naive() - Duration::days(7);
+    let target = session::new_york_date(now) - Duration::days(7);
     (
         target.to_string(),
         (target - Duration::days(7)).to_string(),
@@ -767,8 +768,10 @@ pub(super) fn parse_weekly_reference_closes(
 
 pub(super) fn parse_market_snapshots(
     payload: &Value,
-    prefer_quote: bool,
+    feed: &str,
 ) -> BTreeMap<String, MarketSnapshot> {
+    let prefer_quote = feed == "overnight";
+    let overnight = matches!(feed, "overnight" | "boats");
     let snapshots = payload
         .get("snapshots")
         .unwrap_or(payload)
@@ -777,36 +780,47 @@ pub(super) fn parse_market_snapshots(
         .flatten();
     snapshots
         .filter_map(|(symbol, snapshot)| {
-            let quote_price = snapshot.pointer("/latestQuote").and_then(quote_midpoint);
-            let trade_price = snapshot.pointer("/latestTrade/p").and_then(Value::as_f64);
-            let price = if prefer_quote {
-                quote_price.or(trade_price)
-            } else {
-                trade_price.or(quote_price)
-            }
-            .or_else(|| snapshot.pointer("/minuteBar/c").and_then(Value::as_f64))
-            .or_else(|| snapshot.pointer("/dailyBar/c").and_then(Value::as_f64))?;
-            let previous_close = snapshot
-                .pointer("/prevDailyBar/c")
+            let time = |pointer: &str| snapshot.pointer(pointer).and_then(Value::as_str);
+            let quote = snapshot
+                .pointer("/latestQuote")
+                .and_then(quote_midpoint)
+                .map(|price| (price, time("/latestQuote/t")));
+            let trade = snapshot
+                .pointer("/latestTrade/p")
                 .and_then(Value::as_f64)
-                .unwrap_or(price);
-            let previous_close_as_of = snapshot
-                .pointer("/prevDailyBar/t")
-                .and_then(Value::as_str)
-                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                .map(|value| (value.with_timezone(&Utc) + Duration::hours(16)).to_rfc3339());
-            let as_of = (if prefer_quote {
-                snapshot.pointer("/latestQuote/t")
+                .map(|price| (price, time("/latestTrade/t")));
+            let bar = |name: &str| {
+                snapshot
+                    .pointer(&format!("/{name}/c"))
+                    .and_then(Value::as_f64)
+                    .map(|price| (price, time(&format!("/{name}/t"))))
+            };
+            let (price, at) = if prefer_quote {
+                quote.or(trade)
             } else {
-                snapshot.pointer("/latestTrade/t")
-            })
-            .or_else(|| snapshot.pointer("/latestTrade/t"))
-            .or_else(|| snapshot.pointer("/latestQuote/t"))
-            .or_else(|| snapshot.pointer("/minuteBar/t"))
-            .or_else(|| snapshot.pointer("/dailyBar/t"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+                trade.or(quote)
+            }
+            .or_else(|| bar("minuteBar"))
+            .or_else(|| bar("dailyBar"))?;
+            let as_of = at
+                .or_else(|| time("/latestTrade/t"))
+                .or_else(|| time("/latestQuote/t"))
+                .unwrap_or_default()
+                .to_string();
+            // The previous close is the last session's before the one this price trades in;
+            // before the open, `dailyBar` is still the last session's.
+            let trading = session::instant(&as_of).map(|at| Session::trading(at, overnight));
+            let previous = ["dailyBar", "prevDailyBar"]
+                .into_iter()
+                .filter_map(|name| {
+                    let close = bar(name)?;
+                    let day = Session::on(session::date_of(close.1?)?)?;
+                    Some((day, close.0))
+                })
+                .filter(|(day, _)| trading.is_some_and(|trading| *day < trading))
+                .max_by_key(|(day, _)| *day);
+            let previous_close = previous.map_or(price, |(_, close)| close);
+            let previous_close_as_of = previous.map(|(day, _)| day.close().to_rfc3339());
             Some((
                 symbol.clone(),
                 MarketSnapshot {

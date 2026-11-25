@@ -46,10 +46,10 @@ pub fn refresh_interval(now: DateTime<Utc>) -> Duration {
     }
 }
 
-/// Whether the market trades at `now`, or did until its prices settled half an hour ago.
+/// Whether the market trades at `now`, or did until its prices settled.
 fn moving(now: DateTime<Utc>) -> bool {
     Session::on(session::new_york_date(now))
-        .is_some_and(|day| now >= day.open() && now < day.close() + Duration::minutes(30))
+        .is_some_and(|day| now >= day.open() && !day.settled(now))
 }
 
 #[derive(Default)]

@@ -13,6 +13,9 @@ use crate::insights::calendar::{last_weekday, nth_weekday, NamedZone};
 
 const NEW_YORK: NamedZone = NamedZone::NewYork;
 
+/// How long after a session's close its late prints still arrive; then its prices are final.
+pub const SETTLE: Duration = Duration::minutes(30);
+
 /// A symbol's daily closes by session, oldest first.
 pub type CloseSeries = [(NaiveDate, f64)];
 /// Each symbol's daily closes by session, oldest first. Providers fetch them; the summary and
@@ -206,14 +209,32 @@ impl Session {
         }
     }
 
-    /// The latest session whose close was at least `settle` before `now`: the one a close
-    /// job can record once its prices have settled.
-    pub fn latest_settled(now: DateTime<Utc>, settle: Duration) -> Self {
+    /// Whether this session's prices are final at `now`: `SETTLE` after its close.
+    pub fn settled(self, now: DateTime<Utc>) -> bool {
+        now >= self.close() + SETTLE
+    }
+
+    /// The latest session that has settled by `now`: the one a close job can record.
+    pub fn latest_settled(now: DateTime<Utc>) -> Self {
         let latest = Self::latest(now);
-        if now >= latest.close() + settle {
+        if latest.settled(now) {
             latest
         } else {
             latest.previous()
+        }
+    }
+
+    /// The session a price at `at` belongs to: its New York date's, or the last before a closed
+    /// day. On the overnight feeds (`overnight`, `boats`), a price from 8 p.m. on, or from a
+    /// closed day, already trades in the next session.
+    pub fn trading(at: DateTime<Utc>, overnight: bool) -> Self {
+        let local = new_york(at);
+        if !overnight {
+            Self::on_or_before(local.date())
+        } else if local.time() >= hm(20, 0) {
+            Self::on_or_after(local.date().succ_opt().expect("date in range"))
+        } else {
+            Self::on_or_after(local.date())
         }
     }
 
@@ -260,12 +281,17 @@ pub struct SessionClock {
     pub state: MarketState,
     /// The session's close, final once it has passed.
     pub closes_at: String,
+    /// When the clock was read.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub now: DateTime<Utc>,
 }
 
 impl SessionClock {
     pub fn at(now: DateTime<Utc>) -> Self {
         let session = Session::latest(now);
         Self {
+            now,
             date: session.date,
             today: new_york_date(now),
             state: Session::state(now),
@@ -382,20 +408,40 @@ mod tests {
 
     #[test]
     fn a_session_settles_half_an_hour_after_its_close() {
-        let settle = Duration::minutes(30);
         // 4:15 p.m. Monday: Friday's session is the latest settled one; 4:31 p.m., Monday's.
         assert_eq!(
-            Session::latest_settled(at("2026-10-05T20:15:00Z"), settle).date,
+            Session::latest_settled(at("2026-10-05T20:15:00Z")).date,
             day("2026-10-02")
         );
         assert_eq!(
-            Session::latest_settled(at("2026-10-05T20:31:00Z"), settle).date,
+            Session::latest_settled(at("2026-10-05T20:31:00Z")).date,
             day("2026-10-05")
         );
         // A launch on Saturday records Friday's.
         assert_eq!(
-            Session::latest_settled(at("2026-10-03T15:00:00Z"), settle).date,
+            Session::latest_settled(at("2026-10-03T15:00:00Z")).date,
             day("2026-10-02")
+        );
+        // An early close settles at 1:30 p.m.
+        let short = Session::on(day("2026-11-27")).unwrap();
+        assert!(!short.settled(at("2026-11-27T18:29:00Z")));
+        assert!(short.settled(at("2026-11-27T18:30:00Z")));
+    }
+
+    #[test]
+    fn the_overnight_session_belongs_to_the_next_trading_day() {
+        // 8:05 p.m. Sunday in New York trades toward Monday's session on the overnight feed.
+        let sunday = at("2026-10-05T00:05:00Z");
+        assert_eq!(Session::trading(sunday, true).date, day("2026-10-05"));
+        assert_eq!(Session::trading(sunday, false).date, day("2026-10-02"));
+        // 5 p.m. Friday is still Friday's after-hours.
+        let friday = at("2026-10-02T21:00:00Z");
+        assert_eq!(Session::trading(friday, true).date, day("2026-10-02"));
+        assert_eq!(Session::trading(friday, false).date, day("2026-10-02"));
+        // 8 p.m. Monday on the overnight feed is Tuesday's.
+        assert_eq!(
+            Session::trading(at("2026-10-06T00:00:00Z"), true).date,
+            day("2026-10-06")
         );
     }
 

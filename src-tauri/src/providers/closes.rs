@@ -128,8 +128,7 @@ impl Providers {
         }
         let now = Utc::now();
         let latest = Session::latest(now).date;
-        // Half an hour after the close, as the close job records sessions.
-        let settled = Session::latest_settled(now, Duration::minutes(30)).date;
+        let settled = Session::latest_settled(now).date;
         let mut saved: BTreeMap<String, Vec<SavedClose>> = BTreeMap::new();
         let mut starts: BTreeMap<NaiveDate, Vec<String>> = BTreeMap::new();
         {

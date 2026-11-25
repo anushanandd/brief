@@ -25,7 +25,7 @@ use crate::providers::news::{Benchmark, MARKET_FUND, RELEVANT};
 pub use crate::providers::portfolio::modeled;
 use crate::providers::portfolio::{held_securities, HeldSecurity};
 use crate::providers::*;
-use crate::session::{self, MarketState, Period, Session, SessionClock};
+use crate::session::{self, Period, Session, SessionClock};
 
 mod brief;
 mod build;
@@ -665,8 +665,6 @@ pub async fn investment_summary(
     .await
 }
 
-/// How long after a session's close its prices still move: the close job waits as long.
-const SETTLE_MINUTES: i64 = 30;
 /// While prices move, a saved summary stands for a quarter hour.
 const MOVING_STEP_SECONDS: i64 = 15 * 60;
 
@@ -698,8 +696,7 @@ pub async fn inputs_key(
         }
     }
     let saved = saved_evidence(providers, &modeled(&ledger.held, ticker), period).await?;
-    let settled = now >= Session { date: clock.date }.close() + Duration::minutes(SETTLE_MINUTES);
-    let market = if settled {
+    let market = if (Session { date: clock.date }).settled(now) {
         format!("settled {}", clock.date)
     } else {
         format!("moving {}", now.timestamp().div_euclid(MOVING_STEP_SECONDS))

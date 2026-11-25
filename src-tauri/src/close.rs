@@ -20,14 +20,12 @@ use crate::AppState;
 const CHECK_INTERVAL: StdDuration = StdDuration::from_secs(15 * 60);
 /// Before the first check, so launch's own reads and the summary warm-up go first.
 const FIRST_CHECK: StdDuration = StdDuration::from_secs(30);
-/// A session is recorded this long after its close, once late prints have settled.
-const SETTLE_MINUTES: i64 = 30;
 /// The period a close records: its last month of sessions, so a few missed closes fill too.
 const LOOKBACK_DAYS: i64 = 31;
 
 /// The session the job would record at `now`, and the period that records it.
 pub fn due(now: DateTime<Utc>) -> Period {
-    let session = Session::latest_settled(now, Duration::minutes(SETTLE_MINUTES));
+    let session = Session::latest_settled(now);
     Period {
         start: session.date - Duration::days(LOOKBACK_DAYS),
         end: session.date,

@@ -52,6 +52,56 @@ fn weekly_reference_is_seven_calendar_days_earlier() {
 }
 
 #[test]
+fn weekly_reference_uses_the_new_york_day() {
+    // 7:30 p.m. Tuesday in New York is already Wednesday in UTC.
+    let now = DateTime::parse_from_rfc3339("2026-12-09T00:30:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(weekly_reference_window(now).0, "2026-12-01");
+}
+
+#[test]
+fn previous_close_is_the_last_session_before_the_price() {
+    let snapshot = |trade: &str, daily: &str, previous: &str| {
+        parse_market_snapshots(
+            &json!({ "SPY": {
+                "latestTrade": { "p": 103.0, "t": trade },
+                "dailyBar": { "c": 102.0, "t": daily },
+                "prevDailyBar": { "c": 100.0, "t": previous }
+            }}),
+            "iex",
+        )
+        .remove("SPY")
+        .unwrap()
+    };
+    let (monday, friday) = ("2026-10-05T04:00:00Z", "2026-10-02T04:00:00Z");
+    // Tuesday's pre-market: Monday's bar is the last session, not the one before it.
+    let early = snapshot("2026-10-06T12:00:00Z", monday, friday);
+    assert_eq!(early.previous_close, 102.0);
+    assert_eq!(
+        early.previous_close_as_of.as_deref(),
+        Some("2026-10-05T20:00:00+00:00")
+    );
+    // During Monday's session, Monday's bar is today's.
+    let open = snapshot("2026-10-05T18:00:00Z", monday, friday);
+    assert_eq!(open.previous_close, 100.0);
+    assert_eq!(
+        open.previous_close_as_of.as_deref(),
+        Some("2026-10-02T20:00:00+00:00")
+    );
+    // A session that closed at 1 p.m. is stamped then.
+    let short = snapshot(
+        "2026-11-30T15:00:00Z",
+        "2026-11-30T05:00:00Z",
+        "2026-11-27T05:00:00Z",
+    );
+    assert_eq!(
+        short.previous_close_as_of.as_deref(),
+        Some("2026-11-27T18:00:00+00:00")
+    );
+}
+
+#[test]
 fn weekly_references_use_the_latest_bar_on_or_before_the_target() {
     assert_eq!(
         parse_weekly_reference_closes(
@@ -95,7 +145,7 @@ fn parses_alpaca_market_data_and_rejects_unsafe_symbols() {
                 "prevDailyBar": { "c": 225.0, "t": "2026-08-31T04:00:00Z" }
             }}
         }),
-        false,
+        "iex",
     );
     let snapshot = snapshots.get("AAPL").unwrap();
     assert_eq!(snapshot.price, 230.0);
@@ -161,7 +211,7 @@ fn selects_alpaca_feeds_from_the_authoritative_market_clock_and_parses_quotes() 
             "latestQuote": { "bp": 229.0, "ap": 231.0, "t": "2026-09-03T00:00:00Z" },
             "prevDailyBar": { "c": 224.0 }
         }}}),
-        true,
+        "overnight",
     );
     assert_eq!(snapshots["AAPL"].price, 230.0);
     assert_eq!(snapshots["AAPL"].as_of, "2026-09-03T00:00:00Z");
@@ -169,7 +219,7 @@ fn selects_alpaca_feeds_from_the_authoritative_market_clock_and_parses_quotes() 
     // No previous day's bar: the day's move is unknown, not flat.
     let unknown = parse_market_snapshots(
         &json!({ "AAPL": { "latestTrade": { "p": 225.0, "t": "2026-09-02T23:45:00Z" } } }),
-        false,
+        "iex",
     );
     assert_eq!(unknown["AAPL"].day_change_pct(), None);
 }

@@ -14,13 +14,13 @@ use std::{
 };
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use chrono_tz::America::New_York;
 use serde_json::Value;
 
 use crate::{
     finance_contract::{Point, Snapshot},
     insights::totals::{group_series_id, GroupHistory},
     providers::{holding_market::PriceHistory, MarketSnapshot},
+    session::{new_york_date, Session},
     settings::FinanceSettings,
 };
 
@@ -158,19 +158,9 @@ fn with_shares(snapshot: &Snapshot, now: &Shares, shares: &Shares) -> Snapshot {
     copy
 }
 
-/// The New York trading day a bar belongs to.
+/// The New York day a bar belongs to.
 fn market_day(time: i64) -> Option<NaiveDate> {
-    Utc.timestamp_opt(time, 0)
-        .single()
-        .map(|time| time.with_timezone(&New_York).date_naive())
-}
-
-/// The regular-session close on a trading day, where recorded daily values are taken.
-fn regular_close(day: NaiveDate) -> Option<i64> {
-    New_York
-        .from_local_datetime(&day.and_hms_opt(16, 0, 0)?)
-        .single()
-        .map(|close| close.timestamp())
+    DateTime::from_timestamp(time, 0).map(new_york_date)
 }
 
 /// Each chart line's recorded end-of-day values, by line id and then date.
@@ -334,9 +324,8 @@ pub(super) fn intraday_series(
             let offset = if day >= today {
                 0.0
             } else {
-                let Some(close) = regular_close(day) else {
-                    continue;
-                };
+                // Recorded daily values are taken at the session's close.
+                let close = Session { date: day }.close().timestamp();
                 let (Some(at_close), Some(close_value)) = (
                     points.iter().rev().find(|(time, _)| *time <= close),
                     recorded

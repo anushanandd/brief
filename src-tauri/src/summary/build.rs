@@ -303,12 +303,8 @@ pub(super) fn build(
             .as_ref()
             .map(|brief| format!("{} headlines", brief.headlines.len())),
     );
-    // Closed sessions are saved for the portfolio with their events; today's waits for the
-    // close.
-    let latest_closed =
-        period.end < summary.session.date || summary.session.state != MarketState::Open;
     let closed = if ticker.is_none() {
-        layers.closed(latest_closed, fresh_events)
+        layers.closed(period, summary.session.now, fresh_events)
     } else {
         Closed::default()
     };
@@ -404,12 +400,15 @@ impl Layers {
             .collect()
     }
 
-    /// The sessions made this run that are over, with their events, to save.
-    fn closed(self, latest_closed: bool, fresh_events: Vec<Event>) -> Closed {
+    /// The sessions made this run that are over, with their events, to save for the portfolio.
+    /// The latest is saved only once its prices have settled, since the close job records a
+    /// session once and skips it after.
+    fn closed(self, period: Period, now: DateTime<Utc>, fresh_events: Vec<Event>) -> Closed {
+        let settled = Session { date: period.end }.settled(now);
         let sessions: Vec<SessionRecord> = self
             .filled
             .into_iter()
-            .chain(self.latest.into_iter().filter(|_| latest_closed))
+            .chain(self.latest.into_iter().filter(|_| settled))
             .collect();
         let days: BTreeSet<NaiveDate> = sessions.iter().map(|record| record.session).collect();
         Closed {
@@ -438,4 +437,35 @@ fn market_calendar(events: &[Event]) -> Vec<MarketDay> {
             url: event.source.as_ref().and_then(|source| source.url.clone()),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_is_saved_only_once_settled() {
+        let record: SessionRecord = serde_json::from_value(json!({
+            "session": "2026-10-05", "method": sessions::METHOD, "computedAt": "",
+            "marketPct": 0.0, "marketZ": 0.0, "holdings": [], "groups": [],
+            "calibration": { "modeled": 0, "fundGroups": 0, "looseGroups": 0, "notable": 0 },
+        }))
+        .unwrap();
+        let layers = || Layers {
+            saved: BTreeMap::new(),
+            days: Vec::new(),
+            filled: Vec::new(),
+            latest: vec![record.clone()],
+        };
+        let period =
+            Period::through_latest("2026-09-28", "2026-10-05T20:05:00Z".parse().unwrap()).unwrap();
+        let saved = |now: &str| {
+            layers()
+                .closed(period, now.parse().unwrap(), Vec::new())
+                .sessions
+        };
+        // Five minutes after the close, late prints are still arriving.
+        assert!(saved("2026-10-05T20:05:00Z").is_empty());
+        assert_eq!(saved("2026-10-05T20:31:00Z").len(), 1);
+    }
 }
