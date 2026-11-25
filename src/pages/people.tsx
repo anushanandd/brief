@@ -8,7 +8,7 @@ import { Plane, Plus, Search, X } from '../components/icons'
 import { Keys } from '../components/keys'
 import { ContactLinker, PeoplePicker, useContactsAccess } from '../components/people-picker'
 import { PersonAvatar } from '../components/person-avatar'
-import { CommittedInput } from '../components/settings-ui'
+import { CommittedInput, InlineConfirm } from '../components/settings-ui'
 import { SortHeadings } from '../components/sort-headings'
 import { TransactionDialog } from '../components/transaction-dialog'
 import {
@@ -1059,6 +1059,7 @@ function PersonDetails({ person, onRemoved }: { person: Person; onRemoved: () =>
   const [error, setError] = useState<string>()
   const [matchName, setMatchName] = useState('')
   const [confirming, setConfirming] = useState(false)
+  const removeTrigger = useRef<HTMLButtonElement>(null)
   const matchNames = person.matchNames ?? []
   const save = async (change: Parameters<typeof updateSettings>[0]) => {
     if (pending) return false
@@ -1173,32 +1174,31 @@ function PersonDetails({ person, onRemoved }: { person: Person; onRemoved: () =>
         <span>Remove</span>
         <div>
           {confirming ? (
-            <>
-              <span className="transaction-edit-note">{`Remove ${person.name}? Their tags stop showing; transactions are unchanged.`}</span>
-              <Button
-                size="compact"
-                variant="ghost"
-                autoFocus
-                disabled={pending}
-                onClick={() => setConfirming(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                size="compact"
-                variant="destructive"
-                disabled={pending}
-                onClick={() =>
-                  void save((settings) => withoutPerson(settings, person.id)).then((removed) => {
-                    if (removed) onRemoved()
-                  })
-                }
-              >
-                {pending ? 'Removing…' : 'Remove'}
-              </Button>
-            </>
+            <InlineConfirm
+              label={`Remove ${person.name}`}
+              pending={pending}
+              onCancel={() => setConfirming(false)}
+              returnFocus={() => removeTrigger.current}
+              actions={
+                <Button
+                  size="compact"
+                  variant="destructive"
+                  disabled={pending}
+                  onClick={() =>
+                    void save((settings) => withoutPerson(settings, person.id)).then((removed) => {
+                      if (removed) onRemoved()
+                    })
+                  }
+                >
+                  {pending ? 'Removing…' : 'Remove'}
+                </Button>
+              }
+            >
+              <p>Their tags stop showing; transactions are unchanged.</p>
+            </InlineConfirm>
           ) : (
             <Button
+              ref={removeTrigger}
               size="compact"
               variant="ghost"
               disabled={pending}

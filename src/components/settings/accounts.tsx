@@ -33,6 +33,7 @@ import { Link2, Plus, Search, Trash2, Unlink } from '../icons'
 import { SettingsLink } from '../settings-dialog'
 import {
   CommittedInput,
+  InlineConfirm,
   SettingsBlock,
   SettingsCard,
   SettingsResetButton,
@@ -136,6 +137,17 @@ function CardRulesList({ data, settings, save }: SectionProps) {
   const [choosing, setChoosing] = useState(false)
   const [drafting, setDrafting] = useState<{ accountId: string; saved?: CardRules }>()
   const review = (accountId: string, saved?: CardRules) => setDrafting({ accountId, saved })
+  const [confirmRemove, setConfirmRemove] = useState<string>()
+  const [removing, setRemoving] = useState(false)
+  const remove = async (product: string) => {
+    setRemoving(true)
+    const saved = await save((current) => ({
+      ...current,
+      cardRules: (current.cardRules ?? []).filter((rule) => rule.product !== product),
+    }))
+    setRemoving(false)
+    if (saved) setConfirmRemove(undefined)
+  }
   const rules = settings.cardRules ?? []
   const uncovered = cardsWithoutRules(data)
   const names = settings.accountNames
@@ -273,24 +285,43 @@ function CardRulesList({ data, settings, save }: SectionProps) {
                     Review
                   </Button>
                 ) : null}
-                {rule.origin === 'user' ? (
+                {rule.origin !== 'user' ? null : confirmRemove === rule.product ? (
+                  <InlineConfirm
+                    label={`Remove the rules for ${rule.name}`}
+                    pending={removing}
+                    onCancel={() => setConfirmRemove(undefined)}
+                    returnFocus={() =>
+                      document.querySelector<HTMLElement>(
+                        `[data-rules-remove="${CSS.escape(rule.product)}"]`,
+                      )
+                    }
+                    actions={
+                      <Button
+                        icon={Trash2}
+                        size="compact"
+                        variant="destructive"
+                        disabled={removing}
+                        aria-busy={removing || undefined}
+                        onClick={() => void remove(rule.product)}
+                      >
+                        {removing ? 'Removing…' : 'Remove'}
+                      </Button>
+                    }
+                  >
+                    <p>The rules you reviewed or imported go, and nothing brings them back.</p>
+                  </InlineConfirm>
+                ) : (
                   <Button
                     size="compact"
                     variant="ghost"
                     icon={Trash2}
                     aria-label={`Remove the rules for ${rule.name}`}
-                    onClick={() =>
-                      save((current) => ({
-                        ...current,
-                        cardRules: (current.cardRules ?? []).filter(
-                          ({ product }) => product !== rule.product,
-                        ),
-                      }))
-                    }
+                    data-rules-remove={rule.product}
+                    onClick={() => setConfirmRemove(rule.product)}
                   >
                     Remove
                   </Button>
-                ) : null}
+                )}
               </li>
             )
           })}
@@ -606,11 +637,17 @@ function ManualAccounts({ data, settings, save }: SectionProps) {
     }))
     if (saved) setUpdating(undefined)
   }
-  const remove = (id: string) =>
-    save((current) => ({
+  const [confirmRemove, setConfirmRemove] = useState<string>()
+  const [removing, setRemoving] = useState(false)
+  const remove = async (id: string) => {
+    setRemoving(true)
+    const saved = await save((current) => ({
       ...current,
       manualAccounts: current.manualAccounts.filter((account) => account.id !== id),
     }))
+    setRemoving(false)
+    if (saved) setConfirmRemove(undefined)
+  }
   const kindSelect = (value: ManualKind, onChange: (kind: ManualKind) => void) => (
     <FilterSelect
       label="Kind"
@@ -699,6 +736,31 @@ function ManualAccounts({ data, settings, save }: SectionProps) {
                       </Button>
                     </span>
                   </form>
+                ) : confirmRemove === account.id ? (
+                  <InlineConfirm
+                    label={`Remove ${account.name}`}
+                    pending={removing}
+                    onCancel={() => setConfirmRemove(undefined)}
+                    returnFocus={() =>
+                      document.querySelector<HTMLElement>(
+                        `[data-manual-remove="${CSS.escape(account.id)}"]`,
+                      )
+                    }
+                    actions={
+                      <Button
+                        icon={Trash2}
+                        size="compact"
+                        variant="destructive"
+                        disabled={removing}
+                        aria-busy={removing || undefined}
+                        onClick={() => void remove(account.id)}
+                      >
+                        {removing ? 'Removing…' : 'Remove'}
+                      </Button>
+                    }
+                  >
+                    <p>Its dated balances go with it, and nothing brings them back.</p>
+                  </InlineConfirm>
                 ) : (
                   <span className="settings-button-group">
                     {account.kind === 'brokerage' || account.kind === 'retirement' ? (
@@ -731,7 +793,8 @@ function ManualAccounts({ data, settings, save }: SectionProps) {
                       size="compact"
                       variant="ghost"
                       aria-label={`Remove ${account.name}`}
-                      onClick={() => remove(account.id)}
+                      data-manual-remove={account.id}
+                      onClick={() => setConfirmRemove(account.id)}
                     >
                       Remove
                     </Button>
@@ -964,17 +1027,24 @@ function LinkedAccounts({
     return account ? accountDisplayName(account.id, account.name, accountNames) : id
   }
   const duplicates = data.possibleDuplicateAccounts ?? []
-  const changeLink = (plaidAccountId: string, snaptradeAccountId?: string) =>
-    void saveAccountLink(plaidAccountId, snaptradeAccountId)
-      .then(() => refresh())
-      .then(() =>
-        toast.success(
-          snaptradeAccountId
-            ? 'Accounts linked after provider confirmation'
-            : 'Account link removed',
-        ),
+  const [pending, setPending] = useState(false)
+  const [confirmUnlink, setConfirmUnlink] = useState<string>()
+  const changeLink = async (plaidAccountId: string, snaptradeAccountId?: string) => {
+    if (pending) return
+    setPending(true)
+    try {
+      await saveAccountLink(plaidAccountId, snaptradeAccountId)
+      setConfirmUnlink(undefined)
+      await refresh()
+      toast.success(
+        snaptradeAccountId ? 'Accounts linked after provider confirmation' : 'Account link removed',
       )
-      .catch((error) => toast.error(errorMessage(error)))
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setPending(false)
+    }
+  }
   return (
     <SettingsBlock
       id="linked-accounts"
@@ -992,7 +1062,10 @@ function LinkedAccounts({
               <Button
                 icon={Link2}
                 size="compact"
-                onClick={() => changeLink(candidate.plaidAccountId, candidate.snaptradeAccountId)}
+                disabled={pending}
+                onClick={() =>
+                  void changeLink(candidate.plaidAccountId, candidate.snaptradeAccountId)
+                }
               >
                 Confirm same account
               </Button>
@@ -1004,14 +1077,45 @@ function LinkedAccounts({
                 <strong>{linkedName(plaidAccountId)}</strong>
                 <small>Plaid and SnapTrade · counted once</small>
               </span>
-              <Button
-                icon={Unlink}
-                size="compact"
-                variant="destructive"
-                onClick={() => changeLink(plaidAccountId)}
-              >
-                Unlink
-              </Button>
+              {confirmUnlink === plaidAccountId ? (
+                <InlineConfirm
+                  label={`Unlink ${linkedName(plaidAccountId)}`}
+                  pending={pending}
+                  onCancel={() => setConfirmUnlink(undefined)}
+                  returnFocus={() =>
+                    document.querySelector<HTMLElement>(
+                      `[data-account-unlink="${CSS.escape(plaidAccountId)}"]`,
+                    )
+                  }
+                  actions={
+                    <Button
+                      icon={Unlink}
+                      size="compact"
+                      variant="destructive"
+                      disabled={pending}
+                      aria-busy={pending || undefined}
+                      onClick={() => void changeLink(plaidAccountId)}
+                    >
+                      {pending ? 'Unlinking…' : 'Unlink'}
+                    </Button>
+                  }
+                >
+                  <p>
+                    Each provider’s copy counts on its own again, until you confirm them as one.
+                  </p>
+                </InlineConfirm>
+              ) : (
+                <Button
+                  icon={Unlink}
+                  size="compact"
+                  variant="destructive"
+                  disabled={pending}
+                  data-account-unlink={plaidAccountId}
+                  onClick={() => setConfirmUnlink(plaidAccountId)}
+                >
+                  Unlink
+                </Button>
+              )}
             </li>
           ))}
         </ul>

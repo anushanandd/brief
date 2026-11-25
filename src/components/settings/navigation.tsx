@@ -13,7 +13,7 @@ import {
 } from '../../lib/number-keys'
 import { navigationPreferenceKeys } from '../../lib/settings-preferences'
 import { FilterSelect } from '../filter-select'
-import { ArrowDown, ArrowUp, RotateCcw } from '../icons'
+import { ArrowDown, ArrowUp } from '../icons'
 import { SettingsBlock, SettingsCard, SettingsResetButton, SettingsSection } from '../settings-ui'
 import { Button } from '../ui'
 
@@ -118,14 +118,12 @@ function NumberKeysBlock() {
       title="Number keys"
       description="Each opens what you choose from anywhere but a text field."
       action={
-        <Button
-          icon={RotateCcw}
-          size="compact"
-          variant="ghost"
-          onClick={() => numberKeyPreference.save({})}
-        >
-          Reset
-        </Button>
+        <SettingsResetButton
+          section="number keys"
+          detail="Clear every number key?"
+          // The keys form reloads the window; this preference updates in place.
+          onReset={async () => numberKeyPreference.save({})}
+        />
       }
     >
       <ol className="settings-list">

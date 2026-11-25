@@ -24,6 +24,7 @@ import {
 } from '../components/icons'
 import { useObjectDetailsAction } from '../components/object-details'
 import { SettingsLink } from '../components/settings-dialog'
+import { InlineConfirm } from '../components/settings-ui'
 import { Button, Card, ChartRangeSelect, EmptyState, SectionHeading } from '../components/ui'
 import { useDialogActions } from '../components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip'
@@ -930,6 +931,7 @@ function DocumentPanel({
   const navigate = useNavigate()
   const search = useSearch({ from: '/documents' })
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const deleteTrigger = useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = useState<string>()
   const names = financeSettings(data).accountNames
   const accountName = (id: string) => namedAccount(data, id, names)
@@ -1111,36 +1113,37 @@ function DocumentPanel({
         >
           {busy === 'read the document again' ? 'Reading…' : 'Reread'}
         </Button>
-        <span className="documents-actions-end">
+        <div className="documents-actions-end">
           {confirmDelete ? (
-            <>
-              <Button
-                size="compact"
-                data-command="documents.delete"
-                onClick={() => setConfirmDelete(false)}
-                autoFocus
-              >
-                Cancel
-              </Button>
-              <Button
-                size="compact"
-                variant="destructive"
-                disabled={!!busy}
-                aria-busy={busy === 'delete the document' || undefined}
-                data-command="documents.delete"
-                onClick={() =>
-                  void run('delete the document', async () => {
-                    const snapshot = await deleteDocuments([document.id])
-                    await navigate({ to: '/documents', search: { year: search.year } })
-                    return snapshot
-                  })
-                }
-              >
-                {busy === 'delete the document' ? 'Deleting…' : 'Delete'}
-              </Button>
-            </>
+            <InlineConfirm
+              label="Delete document"
+              pending={busy === 'delete the document'}
+              onCancel={() => setConfirmDelete(false)}
+              returnFocus={() => deleteTrigger.current}
+              actions={
+                <Button
+                  size="compact"
+                  variant="destructive"
+                  disabled={!!busy}
+                  aria-busy={busy === 'delete the document' || undefined}
+                  data-command="documents.delete"
+                  onClick={() =>
+                    void run('delete the document', async () => {
+                      const snapshot = await deleteDocuments([document.id])
+                      await navigate({ to: '/documents', search: { year: search.year } })
+                      return snapshot
+                    })
+                  }
+                >
+                  {busy === 'delete the document' ? 'Deleting…' : 'Delete'}
+                </Button>
+              }
+            >
+              <p>The original and what Brief read from it go, and nothing brings them back.</p>
+            </InlineConfirm>
           ) : (
             <Button
+              ref={deleteTrigger}
               size="icon-compact"
               variant="ghost"
               icon={Trash2}
@@ -1151,7 +1154,7 @@ function DocumentPanel({
               Delete document…
             </Button>
           )}
-        </span>
+        </div>
       </div>
       <DocumentDetails
         document={document}
@@ -1321,8 +1324,22 @@ function YearSummary({
   insight?: YearInsight
 }) {
   const save = useSettingsSave('Could not update the tax profile')
+  const [confirmIncome, setConfirmIncome] = useState(false)
+  const [savingIncome, setSavingIncome] = useState(false)
+  const incomeTrigger = useRef<HTMLButtonElement>(null)
   const profile = financeSettings(data).taxProfile
   const income = insight?.income
+  const applyIncome = async (taxableIncome: number) => {
+    setSavingIncome(true)
+    const saved = await save((current) => ({
+      ...current,
+      taxProfile: current.taxProfile
+        ? { ...current.taxProfile, taxableIncome }
+        : current.taxProfile,
+    }))
+    setSavingIncome(false)
+    if (saved) setConfirmIncome(false)
+  }
   return (
     <div className="documents-summary">
       <Coverage documents={documents} year={year} today={today} />
@@ -1372,18 +1389,34 @@ function YearSummary({
           year === Number(data.insights?.today.slice(0, 4)) ? (
             profile.taxableIncome === income.taxableIncome ? (
               <p className="documents-note">Your tax estimate uses this.</p>
+            ) : confirmIncome ? (
+              <InlineConfirm
+                label="Use in tax estimate"
+                pending={savingIncome}
+                onCancel={() => setConfirmIncome(false)}
+                returnFocus={() => incomeTrigger.current}
+                actions={
+                  <Button
+                    size="compact"
+                    variant="destructive"
+                    disabled={savingIncome}
+                    aria-busy={savingIncome || undefined}
+                    onClick={() => void applyIncome(income.taxableIncome ?? 0)}
+                  >
+                    Use this
+                  </Button>
+                }
+              >
+                <p>
+                  It replaces the taxable income you entered in Settings, which nothing brings back.
+                </p>
+              </InlineConfirm>
             ) : (
               <Button
+                ref={incomeTrigger}
                 size="compact"
                 data-command="documents.use-income"
-                onClick={() =>
-                  void save((current) => ({
-                    ...current,
-                    taxProfile: current.taxProfile
-                      ? { ...current.taxProfile, taxableIncome: income.taxableIncome ?? 0 }
-                      : current.taxProfile,
-                  }))
-                }
+                onClick={() => setConfirmIncome(true)}
               >
                 Use in tax estimate
               </Button>

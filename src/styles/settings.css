@@ -575,13 +575,13 @@
 .settings-reset {
   color: var(--text-tertiary);
 }
-.settings-reset-confirmation {
-  display: inline-flex;
+/* A reset's question sits beside its buttons, in the section header. */
+.connection-confirmation.settings-reset-confirmation {
+  padding: 8px 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
 }
-.settings-reset-confirmation small {
-  color: var(--text-secondary);
+.connection-confirmation.settings-reset-confirmation p {
   font-size: var(--type-meta);
 }
 

@@ -23,7 +23,7 @@ import { saveExternalLogosEnabled, useExternalLogosEnabled } from '../../lib/log
 import { getPrivacyPreferences, savePrivacyPreferences } from '../../lib/privacy-preferences'
 import type { BackupInfo } from '../../lib/schema'
 import { dataPreferenceKeys } from '../../lib/settings-preferences'
-import { CalendarDays, Download, Fingerprint, MapPinned, Trash2, Upload, X } from '../icons'
+import { CalendarDays, Download, Fingerprint, MapPinned, Trash2, Upload } from '../icons'
 import {
   InlineConfirm,
   SettingsBlock,
@@ -84,6 +84,7 @@ function FinancialBackup() {
   // Seals the documents' key into the backup, so another Mac can open them.
   const [passphrase, setPassphrase] = useState('')
   const [restorePassphrase, setRestorePassphrase] = useState('')
+  const restoreTrigger = useRef<HTMLButtonElement>(null)
 
   const exportBackup = () =>
     runTask(setBusy, 'export', 'Could not save backup', async () => {
@@ -149,6 +150,7 @@ function FinancialBackup() {
             {busy === 'export' ? 'Saving…' : 'Save backup'}
           </Button>
           <Button
+            ref={restoreTrigger}
             icon={Upload}
             size="compact"
             disabled={!isTauri() || busy !== null}
@@ -177,7 +179,24 @@ function FinancialBackup() {
         </label>
       ) : null}
       {pendingRestore ? (
-        <div className="backup-confirmation" role="group" aria-label="Confirm backup restore">
+        <InlineConfirm
+          label="Confirm backup restore"
+          className="backup-confirmation"
+          pending={busy === 'restore'}
+          onCancel={() => setPendingRestore(null)}
+          returnFocus={() => restoreTrigger.current}
+          actions={
+            <Button
+              icon={Fingerprint}
+              size="compact"
+              variant="destructive"
+              disabled={busy === 'restore'}
+              onClick={() => void restoreBackup(pendingRestore.path)}
+            >
+              {busy === 'restore' ? 'Authenticating…' : 'Authenticate and restore'}
+            </Button>
+          }
+        >
           <div>
             <strong>Replace current local financial data?</strong>
             <p>
@@ -205,26 +224,7 @@ function FinancialBackup() {
               </small>
             ) : null}
           </div>
-          <div className="settings-button-group">
-            <Button
-              icon={X}
-              size="compact"
-              disabled={busy === 'restore'}
-              onClick={() => setPendingRestore(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              icon={Fingerprint}
-              size="compact"
-              variant="destructive"
-              disabled={busy === 'restore'}
-              onClick={() => void restoreBackup(pendingRestore.path)}
-            >
-              {busy === 'restore' ? 'Authenticating…' : 'Authenticate and restore'}
-            </Button>
-          </div>
-        </div>
+        </InlineConfirm>
       ) : null}
     </SettingsBlock>
   )

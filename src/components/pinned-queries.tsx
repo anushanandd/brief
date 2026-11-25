@@ -64,6 +64,7 @@ export function PinnedQueries() {
         <PinnedCard
           key={pin.id}
           pin={pin}
+          // A pin is a display preference, so removing one doesn't ask.
           onRemove={() => savePins(pins.filter(({ id }) => id !== pin.id))}
         />
       ))}

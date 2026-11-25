@@ -420,11 +420,15 @@ describe('number keys', () => {
     expect(picker('4')).toBe('Fees')
     expect(picker('5')).toBe('VTI · Vanguard Total Stock Market ETF')
 
-    const reset = [...document.querySelectorAll('#number-keys button')].find(
-      (button) => button.textContent === 'Reset',
-    )
-    if (!(reset instanceof HTMLButtonElement)) throw new Error('Number keys can be reset')
-    await act(async () => reset.click())
+    // It asks first, and the confirmation's own button reads Reset too.
+    for (let click = 0; click < 2; click += 1) {
+      expect(picker('4')).toBe('Fees')
+      await act(async () =>
+        [...document.querySelectorAll<HTMLButtonElement>('#number-keys button')]
+          .find((button) => button.textContent === 'Reset')
+          ?.click(),
+      )
+    }
     expect(picker('4')).toBe('None')
     expect(picker('5')).toBe('None')
     await unmount()

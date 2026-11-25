@@ -96,6 +96,20 @@ it('a rejected save keeps the manual-account form and its text', async () => {
   ).toBe('100')
 })
 
+it('Remove on a manual account asks first', async () => {
+  vi.mocked(saveFinanceSettings).mockResolvedValue(snapshot)
+  await act(async () => button('Remove Test car').click())
+  expect(saveFinanceSettings).not.toHaveBeenCalled()
+  const confirm = document.querySelector('[role="group"][aria-label="Remove Test car"]')
+  expect(confirm).not.toBeNull()
+  const remove = [...(confirm?.querySelectorAll('button') ?? [])].find(
+    ({ textContent }) => textContent === 'Remove',
+  )
+  await act(async () => remove?.click())
+  expect(saveFinanceSettings).toHaveBeenCalledOnce()
+  expect(vi.mocked(saveFinanceSettings).mock.calls[0]?.[0].manualAccounts).toEqual([])
+})
+
 it('an import that fails to save says so and not “Imported”', async () => {
   vi.mocked(open).mockResolvedValue('/synthetic/rules.json')
   vi.mocked(readCardRules).mockResolvedValue(cardRules([]))

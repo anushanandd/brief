@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
 import type { ComponentPropsWithoutRef, ReactNode } from 'react'
 
 import { errorMessage } from '../lib/errors'
@@ -238,13 +238,6 @@ export function SettingsResetButton({
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const trigger = useRef<HTMLButtonElement>(null)
-  const cancel = useRef<HTMLButtonElement>(null)
-  const returnFocus = useRef(false)
-  useEffect(() => {
-    if (confirming) cancel.current?.focus({ preventScroll: true })
-    else if (returnFocus.current) trigger.current?.focus({ preventScroll: true })
-    returnFocus.current = false
-  }, [confirming])
   if (!confirming)
     return (
       <Button
@@ -259,45 +252,40 @@ export function SettingsResetButton({
       </Button>
     )
   return (
-    <span className="settings-reset-confirmation" role="group" aria-label={`Reset ${section}`}>
-      <small role={error ? 'alert' : undefined}>
+    <InlineConfirm
+      label={`Reset ${section}`}
+      className="settings-reset-confirmation"
+      pending={pending}
+      onCancel={() => {
+        setError('')
+        setConfirming(false)
+      }}
+      returnFocus={() => trigger.current}
+      actions={
+        <Button
+          icon={RotateCcw}
+          size="compact"
+          variant="destructive"
+          aria-busy={pending || undefined}
+          disabled={pending}
+          onClick={() => {
+            if (keys) return clearSettingsPreferences(keys)
+            setPending(true)
+            setError('')
+            void onReset()
+              .then(() => setConfirming(false))
+              .catch((reason) => setError(errorMessage(reason)))
+              .finally(() => setPending(false))
+          }}
+        >
+          {pending ? 'Resetting…' : 'Reset'}
+        </Button>
+      }
+    >
+      <p role={error ? 'alert' : undefined}>
         {error || (detail ?? `Restore ${section} defaults?`)}
-      </small>
-      <Button
-        ref={cancel}
-        icon={X}
-        size="compact"
-        disabled={pending}
-        onClick={() => {
-          returnFocus.current = true
-          setError('')
-          setConfirming(false)
-        }}
-      >
-        Cancel
-      </Button>
-      <Button
-        icon={RotateCcw}
-        size="compact"
-        variant="destructive"
-        aria-busy={pending || undefined}
-        disabled={pending}
-        onClick={() => {
-          if (keys) return clearSettingsPreferences(keys)
-          setPending(true)
-          setError('')
-          void onReset()
-            .then(() => {
-              returnFocus.current = true
-              setConfirming(false)
-            })
-            .catch((reason) => setError(errorMessage(reason)))
-            .finally(() => setPending(false))
-        }}
-      >
-        {pending ? 'Resetting…' : 'Reset'}
-      </Button>
-    </span>
+      </p>
+    </InlineConfirm>
   )
 }
 
