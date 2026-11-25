@@ -27,23 +27,15 @@ impl Providers {
             let schedule = self.market_schedule(&credentials, now).await?;
             let (sip, boats) = self.market_access(&symbols[0]).await?;
             let feed = holding_market::valuation_feed(schedule.session, sip, boats);
-            let joined = symbols.join(",");
-            let payload = self
-                .alpaca_request(
-                    &credentials,
-                    "/v2/stocks/snapshots",
-                    &[("symbols", joined.as_str()), ("feed", feed)],
-                )
-                .await?;
-            Ok::<_, String>((schedule, payload, feed))
+            let snapshots = self.snapshots_for(&credentials, &symbols, feed).await?;
+            Ok::<_, String>((schedule, snapshots, feed))
         };
         let (result, weekly_references) = tokio::join!(
             snapshot_request,
             self.weekly_reference_closes(&credentials, &symbols, now)
         );
-        let (schedule, payload, feed) = result?;
+        let (schedule, mut snapshots, feed) = result?;
         let session = schedule.session;
-        let mut snapshots = parse_market_snapshots(&payload, feed);
         for (symbol, snapshot) in &mut snapshots {
             if let Some(reference) = weekly_references.get(symbol) {
                 snapshot.weekly_change_pct =
@@ -78,6 +70,32 @@ impl Providers {
                 session.history_delay_minutes()
             },
         })
+    }
+
+    /// Each symbol's latest snapshot on `feed`.
+    pub(super) async fn snapshots_for(
+        &self,
+        credentials: &AlpacaCredentials,
+        symbols: &[String],
+        feed: &str,
+    ) -> Result<BTreeMap<String, MarketSnapshot>, String> {
+        let (read, failure) = symbol_by_symbol_if_rejected(symbols, |symbols| async move {
+            let joined = symbols.join(",");
+            self.alpaca_get(
+                credentials,
+                "/v2/stocks/snapshots",
+                &[("symbols", joined.as_str()), ("feed", feed)],
+            )
+            .await
+        })
+        .await;
+        match failure {
+            Some(error) if read.is_empty() => Err(error),
+            _ => Ok(read
+                .iter()
+                .flat_map(|payload| parse_market_snapshots(payload, feed))
+                .collect()),
+        }
     }
 
     pub async fn market_history(
@@ -433,22 +451,13 @@ impl Providers {
             .to_string();
         let mut histories = BTreeMap::new();
         let mut failure = None;
-        let group = |symbols| self.history_group(credentials, symbols, &since, adjustment);
         for chunk in symbols.chunks(HISTORY_SYMBOLS_PER_REQUEST) {
-            match group(chunk).await {
-                Ok(read) => histories.extend(read),
-                // One invalid symbol rejects the whole request, so the group is asked again a
-                // symbol at a time; only a rejected group pays for that.
-                Err((_, status)) if chunk.len() > 1 && rejected_for_its_contents(status) => {
-                    for symbol in chunk {
-                        match group(std::slice::from_ref(symbol)).await {
-                            Ok(read) => histories.extend(read),
-                            Err((error, _)) => failure = failure.or(Some(error)),
-                        }
-                    }
-                }
-                Err((error, _)) => failure = failure.or(Some(error)),
-            }
+            let (read, failed) = symbol_by_symbol_if_rejected(chunk, |symbols| {
+                self.history_group(credentials, symbols, &since, adjustment)
+            })
+            .await;
+            histories.extend(read.into_iter().flatten());
+            failure = failure.or(failed);
         }
         match failure {
             Some(error) if histories.is_empty() => Err(error),
@@ -651,6 +660,33 @@ type Failure = (String, Option<u16>);
 /// than for the keys, the plan, the rate, or itself.
 fn rejected_for_its_contents(status: Option<u16>) -> bool {
     status.is_some_and(|status| (400..500).contains(&status) && !matches!(status, 401 | 403 | 429))
+}
+
+/// What one request for `symbols` read, and its first failure. One invalid symbol rejects a
+/// whole multi-symbol request, so a request rejected for its contents is asked again a symbol
+/// at a time and only the bad symbol is left out; only a rejected request pays for that.
+async fn symbol_by_symbol_if_rejected<'a, T, Asked>(
+    symbols: &'a [String],
+    ask: impl Fn(&'a [String]) -> Asked,
+) -> (Vec<T>, Option<String>)
+where
+    Asked: std::future::Future<Output = Result<T, Failure>>,
+{
+    match ask(symbols).await {
+        Ok(read) => (vec![read], None),
+        Err((_, status)) if symbols.len() > 1 && rejected_for_its_contents(status) => {
+            let mut read = Vec::new();
+            let mut failure = None;
+            for symbol in symbols {
+                match ask(std::slice::from_ref(symbol)).await {
+                    Ok(one) => read.push(one),
+                    Err((error, _)) => failure = failure.or(Some(error)),
+                }
+            }
+            (read, failure)
+        }
+        Err((error, _)) => (Vec::new(), Some(error)),
+    }
 }
 
 pub fn normalize_stock_symbols(symbols: Vec<String>) -> Vec<String> {

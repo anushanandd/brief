@@ -359,6 +359,47 @@ async fn one_bad_symbol_costs_only_its_own_closes() {
     assert_eq!(histories["TEST03"].len(), 1);
 }
 
+#[tokio::test]
+async fn one_bad_symbol_costs_only_its_own_quote() {
+    let (base, asked) = crate::providers::tests::serve_queries(|path, query, _| {
+        assert_eq!(path, "/v2/stocks/snapshots");
+        let symbols = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("symbols="))
+            .unwrap_or_default()
+            .replace("%2C", ",");
+        if symbols.split(',').any(|symbol| symbol == "BAD") {
+            return (400, json!({ "message": "invalid symbol: BAD" }));
+        }
+        let snapshots: serde_json::Map<String, Value> = symbols
+            .split(',')
+            .map(|symbol| {
+                (
+                    symbol.to_owned(),
+                    json!({ "latestTrade": { "p": 100.0, "t": "2026-09-01T15:00:00Z" } }),
+                )
+            })
+            .collect();
+        (200, Value::Object(snapshots))
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.alpaca_base = base;
+    let mut symbols: Vec<String> = (0..4).map(|index| format!("TEST{index:02}")).collect();
+    symbols.push("BAD".into());
+    let credentials = AlpacaCredentials {
+        key_id: "test".into(),
+        secret_key: "test".into(),
+    };
+    let snapshots = providers
+        .snapshots_for(&credentials, &symbols, "iex")
+        .await
+        .unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 1 + symbols.len());
+    assert_eq!(snapshots.len(), 4);
+    assert_eq!(snapshots["TEST03"].price, 100.0);
+    assert!(!snapshots.contains_key("BAD"));
+}
+
 #[test]
 fn history_covers_every_symbol_a_brokerage_held_or_traded() {
     let plaid = PlaidData {
