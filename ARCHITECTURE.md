@@ -24,7 +24,7 @@ Plaid · SnapTrade · Alpaca · SEC EDGAR · Alpha Vantage · CNBC RSS · Apple 
       types generated from Rust ──► React Query ──► routes
 ```
 
-Live market prices take a separate path. They can overlay the saved snapshot on screen, but they never change saved finance data.
+Live market prices take a separate path. They can overlay the saved snapshot on screen, but they never change saved finance data, and a quote a split has already changed waits until a refresh brings the new shares (`market::live_quotes`).
 
 ## Rules every part keeps
 
@@ -36,7 +36,7 @@ Live market prices take a separate path. They can overlay the saved snapshot on 
 
 **A refresh is all or nothing.** It is staged, bounded by one deadline, validated, and committed in one transaction (`refresh`). A failure leaves the previous state usable, and a refresh that refreshed no account, as when offline, commits nothing. Plaid's sync cursor only advances once every page and the matching balance request have succeeded.
 
-**Results are deterministic.** They depend only on the saved data, edits, settings, the local calendar day, and, for trips, the flights and stays in the user's own calendars, so tests pin the day and time zone and pass reservations in. A market day is always a New York trading session (`session`).
+**Results are deterministic.** They depend only on the saved data, edits, settings, the local calendar day, and, for trips, the flights and stays in the user's own calendars, so tests pin the day and time zone and pass reservations in. A market day is always a New York trading session, and its close, when its prices settle, and which session a price belongs to come only from `session`.
 
 **Secrets stay in Keychain.** Credentials and tokens live only in macOS Keychain. Logs, diagnostics, fixtures, and tests never contain them, raw provider messages, or real financial data. Exporting or restoring a backup needs macOS authentication.
 
