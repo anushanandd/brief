@@ -788,6 +788,43 @@ mod tests {
         }
     }
 
+    /// Whether the saved tables read back to the state the log last recorded, and how many
+    /// numbers in that state don't read back from their JSON text as the same f64. It prints a
+    /// yes or no and a count, never a value. Set `BRIEF_WALLET_REPORT_DB` to a copy of the real
+    /// database; nothing is written.
+    #[test]
+    #[ignore]
+    fn real_log_report() {
+        fn unstable(value: &serde_json::Value) -> usize {
+            match value {
+                serde_json::Value::Number(number) if number.is_f64() => {
+                    let float = number.as_f64().unwrap_or_default();
+                    let text = serde_json::to_string(&float).unwrap();
+                    usize::from(
+                        serde_json::from_str::<f64>(&text).unwrap().to_bits() != float.to_bits(),
+                    )
+                }
+                serde_json::Value::Array(values) => values.iter().map(unstable).sum(),
+                serde_json::Value::Object(values) => values.values().map(unstable).sum(),
+                _ => 0,
+            }
+        }
+        let path = std::env::var("BRIEF_WALLET_REPORT_DB").unwrap();
+        let database =
+            crate::database::Database::open_read_only(std::path::Path::new(&path)).unwrap();
+        let (logged, saved) = database.logged_and_saved().unwrap();
+        let saved = saved.unwrap();
+        let matches = logged == Some(state_hash(&saved).unwrap());
+        println!(
+            "tables match the log: {}",
+            if matches { "yes" } else { "no" }
+        );
+        println!(
+            "numbers that don't read back the same: {}",
+            unstable(&serde_json::to_value(&saved).unwrap())
+        );
+    }
+
     /// A snapshot as JSON without what each commit sets anew: its revision and what changed.
     fn settled(snapshot: &Snapshot) -> serde_json::Value {
         let mut value = serde_json::to_value(snapshot).unwrap();
