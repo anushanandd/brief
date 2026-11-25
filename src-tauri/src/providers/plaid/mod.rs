@@ -262,18 +262,9 @@ impl Providers {
             session.polling = true;
             session.clone()
         };
-        let result = cancellable_link_poll(
-            session.cancel.subscribe(),
-            session.expires,
-            self.poll_link_inner(
-                provider,
-                session_id,
-                session.generation,
-                session.link,
-                browser_completed,
-            ),
-        )
-        .await;
+        let result = self
+            .poll_link_inner(provider, session_id, &session, browser_completed)
+            .await;
         let mut links = self
             .links
             .lock()
@@ -393,11 +384,11 @@ impl Providers {
         &self,
         provider: &str,
         session_id: &str,
-        generation: u64,
-        pending: PendingLink,
+        session: &PendingSession,
         browser_completed: bool,
     ) -> Result<LinkStatus, String> {
-        match (provider, pending) {
+        let generation = session.generation;
+        match (provider, session.link.clone()) {
             (
                 linked_provider @ ("plaid" | "plaid-investments" | "plaid-statements"),
                 PendingLink::Plaid {
@@ -411,15 +402,18 @@ impl Providers {
                 && statements_item.is_some() == (linked_provider == "plaid-statements") =>
             {
                 let credentials = self.plaid_credentials()?;
-                let response = self
-                    .plaid_read(
-                        &credentials,
-                        "/link/token/get",
-                        json!({ "link_token": link_token }),
-                    )
-                    .await
-                    .map(|(value, _)| value)
-                    .map_err(|error| error.to_string())?;
+                let response =
+                    cancellable_link_poll(session.cancel.subscribe(), session.expires, async {
+                        self.plaid_read(
+                            &credentials,
+                            "/link/token/get",
+                            json!({ "link_token": link_token }),
+                        )
+                        .await
+                        .map(|(value, _)| value)
+                        .map_err(|error| error.to_string())
+                    })
+                    .await?;
                 let public_tokens = plaid_public_tokens(&response);
                 if public_tokens.is_empty() && !plaid_link_completed(&response) {
                     if let Some(message) = plaid_link_exit(&response) {
@@ -483,7 +477,12 @@ impl Providers {
                 },
             ) => {
                 let credentials = self.snaptrade_credentials()?;
-                let response = self.snaptrade_get(&credentials, "/authorizations").await?;
+                let response = cancellable_link_poll(
+                    session.cancel.subscribe(),
+                    session.expires,
+                    self.snaptrade_get(&credentials, "/authorizations"),
+                )
+                .await?;
                 snaptrade_link_status(&response, &existing_connection_ids, browser_completed)
             }
             _ => Err("Provider does not match this link session".into()),

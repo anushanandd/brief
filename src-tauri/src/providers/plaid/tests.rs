@@ -877,3 +877,68 @@ async fn an_exchanged_token_is_saved_after_its_session_was_cancelled() {
         .collect::<Vec<_>>();
     assert_eq!(saved, [("item-new", "access-new")]);
 }
+
+#[tokio::test]
+async fn a_cancel_while_the_exchange_is_in_flight_still_saves_the_token() {
+    let (base, asked) = serve_locally(|path, _| match path {
+        "/link/token/get" => (
+            200,
+            json!({ "link_sessions": [{
+                "finished_at": "2026-09-01T12:00:00Z",
+                "on_success": { "public_token": "public-synthetic" },
+            }] }),
+        ),
+        "/item/public_token/exchange" => {
+            std::thread::sleep(StdDuration::from_millis(300));
+            (
+                200,
+                json!({ "item_id": "item-new", "access_token": "access-new", "request_id": "r" }),
+            )
+        }
+        _ => refused("ITEM_NOT_FOUND"),
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.plaid_base = base;
+    providers.write_plaid_credentials(&credentials()).unwrap();
+    let generation = providers.credential_generation.load(Ordering::SeqCst);
+    providers.links.lock().unwrap().insert(
+        "session".into(),
+        PendingSession {
+            link: PendingLink::Plaid {
+                link_token: "link-synthetic".into(),
+                exchanged_public_tokens: Vec::new(),
+                investments: false,
+                repairing: false,
+                statements_item: None,
+            },
+            generation,
+            expires: Instant::now() + StdDuration::from_secs(300),
+            polling: false,
+            cancel: tokio::sync::watch::channel(false).0,
+        },
+    );
+    let cancel = async {
+        while !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path == "/item/public_token/exchange")
+        {
+            tokio::time::sleep(StdDuration::from_millis(10)).await;
+        }
+        providers.finish_link("session").unwrap();
+    };
+    let (result, ()) = tokio::join!(providers.poll_link("plaid", "session", false), cancel);
+    assert!(result.is_err(), "the session was cancelled: {result:?}");
+    let items = providers
+        .read_secret::<Vec<PlaidItem>>(PLAID_ITEMS_KEY)
+        .unwrap()
+        .unwrap_or_default();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.access_token.as_str())
+            .collect::<Vec<_>>(),
+        ["access-new"]
+    );
+}

@@ -817,11 +817,13 @@ fn validate_link_session(session: &PendingSession, generation: u64) -> Result<()
     Ok(())
 }
 
-async fn cancellable_link_poll(
+/// Races a link's read against its session's cancel and expiry. Only reads go through here: an
+/// exchange, once sent, and the save after it always run to completion.
+async fn cancellable_link_poll<T>(
     mut cancelled: tokio::sync::watch::Receiver<bool>,
     expires: Instant,
-    poll: impl std::future::Future<Output = Result<LinkStatus, String>>,
-) -> Result<LinkStatus, String> {
+    poll: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
     if *cancelled.borrow() {
         return Err("Connection attempt cancelled".into());
     }
@@ -898,7 +900,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_drops_an_outstanding_exchange_future() {
+    async fn cancellation_drops_an_outstanding_read() {
         struct Dropped(std::sync::Arc<std::sync::atomic::AtomicBool>);
         impl Drop for Dropped {
             fn drop(&mut self) {
@@ -931,10 +933,10 @@ mod tests {
         let (cancel, receiver) = tokio::sync::watch::channel(false);
         drop(receiver);
         cancel.send_replace(true);
-        let result = cancellable_link_poll(
+        let result = cancellable_link_poll::<LinkStatus>(
             cancel.subscribe(),
             Instant::now() + StdDuration::from_secs(300),
-            async { panic!("A cancelled exchange must not start") },
+            async { panic!("A cancelled read must not start") },
         )
         .await;
         assert!(result.unwrap_err().contains("cancelled"));
