@@ -281,7 +281,7 @@ pub fn derive_with_documents(
         }
     }
     let saved = calendar::calendar_date(&snapshot.updated_at, zone);
-    credits_follow_purchases(
+    let card_activity = credits_follow_purchases(
         &mut snapshot.transactions,
         &snapshot.accounts,
         settings,
@@ -332,6 +332,7 @@ pub fn derive_with_documents(
         trips,
         &series,
         catalog,
+        &card_activity,
     );
     let people = people::people(transactions, &settings.people, &trips.trips);
     // Statements belong to the saved card, and only once its benefits say it is that card.
@@ -728,6 +729,7 @@ fn compute(
             today,
         ),
         &benefits::Catalog::from_settings(settings),
+        &BTreeMap::new(),
     )
 }
 
@@ -742,6 +744,7 @@ fn cashflow(
     trips: trips::Trips,
     series: &forecast::Series,
     cards: &benefits::Catalog,
+    card_activity: &BTreeMap<String, Vec<BenefitActivity>>,
 ) -> Cashflow {
     let today = zone.date(now);
     let saved = calendar::calendar_date(updated_at, zone);
@@ -769,9 +772,13 @@ fn cashflow(
             .filter(|transaction| transaction.account_id.as_deref() == Some(card.id.as_str()))
             .collect::<Vec<_>>();
         let rules = &rules.for_card(&own);
-        let activity = saved
-            .map(|saved| rules.activity(&own, saved))
-            .unwrap_or_default();
+        // What `credits_follow_purchases` read already; reading a card's activity ignores whose
+        // money a row is, which it changed.
+        let activity = card_activity.get(&card.id).cloned().unwrap_or_else(|| {
+            saved
+                .map(|saved| rules.activity(&own, saved))
+                .unwrap_or_default()
+        });
         let history_start = own
             .iter()
             .filter_map(|transaction| calendar::transaction_date(transaction.posted_date()))
@@ -941,16 +948,18 @@ fn tracked_cards<'a, 'c>(
 }
 
 /// A card credit belongs to whoever its purchase was for: a credit paired with a purchase made
-/// for someone else, and a reversal of that credit, are someone else's money too.
+/// for someone else, and a reversal of that credit, are someone else's money too. Returns each
+/// tracked card's activity, by account, for the benefits read later.
 fn credits_follow_purchases(
     transactions: &mut [Transaction],
     accounts: &[Account],
     settings: &FinanceSettings,
     cards: &benefits::Catalog,
     saved: Option<NaiveDate>,
-) {
+) -> BTreeMap<String, Vec<BenefitActivity>> {
+    let mut read = BTreeMap::new();
     let Some(saved) = saved else {
-        return;
+        return read;
     };
     let mut others = transactions
         .iter()
@@ -979,6 +988,7 @@ fn credits_follow_purchases(
                 }
             }
         }
+        read.insert(card.id.clone(), activity);
     }
     for transaction in transactions.iter_mut() {
         // An unclassified row can't be marked; it shouldn't cost every other insight.
@@ -991,6 +1001,7 @@ fn credits_follow_purchases(
         crate::transaction_policy::owe(classification, transaction.amount);
         transaction.other = true;
     }
+    read
 }
 
 /// Spending and benefits use only the explicitly saved credit account, never ordering.

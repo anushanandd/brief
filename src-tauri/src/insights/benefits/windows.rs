@@ -233,17 +233,20 @@ impl RuleSet {
         today: NaiveDate,
     ) -> Vec<BenefitActivity> {
         let activity = self.read(transactions, today);
-        let mut taught = self.clone();
-        let mut learned_any = false;
-        for rule in &mut taught.rules {
+        // The rules are copied only once a merchant is learned.
+        let mut taught: Option<Self> = None;
+        for (index, rule) in self.rules.iter().enumerate() {
             let learned = attribution::learned_merchants(rule, transactions, &activity);
-            learned_any |= !learned.is_empty();
-            rule.data.merchant_amount_matches.extend(learned);
+            if !learned.is_empty() {
+                taught.get_or_insert_with(|| self.clone()).rules[index]
+                    .data
+                    .merchant_amount_matches
+                    .extend(learned);
+            }
         }
-        if learned_any {
-            taught.read(transactions, today)
-        } else {
-            activity
+        match taught {
+            Some(taught) => taught.read(transactions, today),
+            None => activity,
         }
     }
 
@@ -367,10 +370,13 @@ impl RuleSet {
 
     /// The benefit a positive transaction is an identified credit for, if any.
     pub fn credit_identity(&self, transaction: &Transaction) -> Option<(String, String)> {
+        // One transaction alone teaches no merchant and pairs with nothing, so classifying it
+        // is what reading its activity would give.
+        let date = calendar::transaction_date(transaction.occurred_date())?;
         let posted = calendar::transaction_date(transaction.posted_date())?;
-        self.activity(&[transaction], posted)
-            .into_iter()
-            .next()
+        (transaction.amount.is_finite() && transaction.amount != 0.0)
+            .then(|| self.classify(transaction, date, posted))
+            .flatten()
             .filter(|activity| activity.kind == ActivityKind::Credit)
             .map(|activity| (activity.benefit_id, activity.benefit_name))
     }
