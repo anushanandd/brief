@@ -159,6 +159,23 @@ fn unreadable_rows_and_missing_tables_are_errors() {
 }
 
 #[test]
+fn rows_after_an_interrupting_row_are_an_error() {
+    for interruption in ["Pending transactions,,", "Statement continues,,"] {
+        let csv = format!(
+            "Date,Description,Amount\n03/04/2026,GROCER,-23.40\n{interruption}\n03/02/2026,CAFE,-3.10\n"
+        );
+        assert_eq!(
+            parse(csv.as_bytes()).unwrap_err(),
+            "Row 3 interrupts the table"
+        );
+    }
+    // A blank row inside the table is skipped, and a total or note after it ends it.
+    let csv = "Date,Description,Amount\n03/04/2026,GROCER,-23.40\n,,\n03/02/2026,CAFE,-3.10\n\
+               Total,,-26.50\nNote,see 04/01/2026,\n";
+    assert_eq!(parse(csv.as_bytes()).unwrap().rows.len(), 2);
+}
+
+#[test]
 fn huge_amounts_are_unreadable_not_a_panic() {
     let csv = "Date,Description,Amount\n\
                03/04/2026,GROCER,79228162514264337593543950335\n\
