@@ -18,6 +18,7 @@
 #                 it; lose it and installed copies can never update again, so keep a backup.
 #   notary.env    for --publish: APPLE_API_KEY, APPLE_API_ISSUER, and APPLE_API_KEY_PATH, an
 #                 App Store Connect API key that notarizes the app and the disk image.
+#   hooks/        the git hooks; --publish checks the release notes with hooks/denylist.sh.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -91,9 +92,10 @@ if [ "$publish" = true ]; then
   fi
   previous="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
   notes="$(git log --format='- %s' "${previous:+$previous..}HEAD")"
-  # The notes go public, so they meet the private denylist before minutes of building.
-  if ! printf '%s\n' "$notes" | sh .githooks/denylist.sh release text; then
-    echo "Reword those commits before publishing; the notes are their subjects." >&2
+  # The notes go public, so they meet the hooks' denylist before minutes of building.
+  . "$private/hooks/denylist.sh"
+  if printf '%s\n' "$notes" | denied; then
+    echo "A release note holds a denylist string, or $denylist is missing; reword those commits first, since the notes are their subjects." >&2
     exit 1
   fi
   bundles=app,dmg
