@@ -865,7 +865,16 @@ fn cashflow(
         cash: &cash,
     };
     let year_ahead = series.within(subscriptions::HORIZON_DAYS);
-    let subscriptions = subscriptions::subscriptions(&year_ahead, transactions);
+    let credited = benefits
+        .iter()
+        .chain(&other_card_benefits)
+        .flat_map(|card| &card.activity)
+        .filter_map(|item| match item.credit {
+            Some(benefits::PurchaseCredit::Credited { amount }) => Some((item.id.as_str(), amount)),
+            _ => None,
+        })
+        .collect();
+    let subscriptions = subscriptions::subscriptions(&year_ahead, transactions, &credited);
     let credit = credit::credit(
         accounts,
         card.zip(statement.as_ref())

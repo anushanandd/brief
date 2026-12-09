@@ -7,6 +7,15 @@ export type Subscriptions = {
  */
 monthly: number, 
 /**
+ * What card benefits credited toward the latest charges, at each one's monthly rate;
+ * positive, and never more than the charge it offsets.
+ */
+creditedMonthly: number, 
+/**
+ * The monthly cost left after those credits, negative.
+ */
+netMonthly: number, 
+/**
  * Largest monthly cost first.
  */
 items: Array<Subscription>, };

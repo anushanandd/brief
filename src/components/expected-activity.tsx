@@ -43,6 +43,7 @@ export function recurringActivities(
     buildActivities(
       {
         updatedAt: data.updatedAt,
+        insights: data.insights,
         transactions: transactionIds.flatMap((id) => {
           const transaction = id ? transactionsById.get(id) : undefined
           return transaction ? [transaction] : []

@@ -4,6 +4,7 @@ import { snapshotToday } from '../lib/dates'
 import { formatActivityName, formatCurrency, formatShortDay } from '../lib/format'
 import { useExternalLogosEnabled } from '../lib/logos'
 import type { FinanceSnapshot } from '../lib/schema'
+import { BenefitBadge } from './activity-list'
 import { expectedActivityDateLabel, RecurringMark, recurringActivities } from './expected-activity'
 import { TransactionDialog } from './transaction-dialog'
 import { Card, EmptyState, SectionHeading } from './ui'
@@ -38,9 +39,18 @@ export function SubscriptionsCard({
           items.length && subscriptions ? (
             <span className="expected-horizon">
               <span className="sensitive-value">
-                {formatCurrency(Math.abs(subscriptions.monthly))}
+                {formatCurrency(Math.abs(subscriptions.netMonthly))}
               </span>
               /mo
+              {subscriptions.creditedMonthly ? (
+                <>
+                  {' ('}
+                  <span className="sensitive-value">
+                    {formatCurrency(subscriptions.creditedMonthly)}
+                  </span>
+                  {' credited)'}
+                </>
+              ) : null}
             </span>
           ) : undefined
         }
@@ -70,6 +80,8 @@ export function SubscriptionsCard({
                   <span className="financial-activity-copy">
                     <span className="expected-activity-title">
                       <span className="expected-activity-merchant">{name}</span>
+                      {/* The latest charge's credit says whether a card benefit pays for it. */}
+                      <BenefitBadge benefit={activity?.benefit} />
                     </span>
                     <small>
                       {item.frequency}

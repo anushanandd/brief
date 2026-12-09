@@ -612,7 +612,7 @@ function scenarioInsights(transactions: ScenarioTransaction[]): import('../lib/s
     benefitOptions: windows.map(({ id, name }) => ({ id, name })),
     benefitRulesVersion: exampleCardRules.version,
     benefitTermsReviewed: exampleCardRules.termsReviewed,
-    subscriptions: { monthly: 0, items: [] },
+    subscriptions: { monthly: 0, creditedMonthly: 0, netMonthly: 0, items: [] },
     refundSuggestions: [],
     plan: {
       monthStart: dayKey(new Date(Date.UTC(year, month, 1))),

@@ -66,6 +66,11 @@ impl PriceChange {
 pub struct Subscriptions {
     /// Sum of monthly costs, negative.
     pub monthly: f64,
+    /// What card benefits credited toward the latest charges, at each one's monthly rate;
+    /// positive, and never more than the charge it offsets.
+    pub credited_monthly: f64,
+    /// The monthly cost left after those credits, negative.
+    pub net_monthly: f64,
     /// Largest monthly cost first.
     pub items: Vec<Subscription>,
 }
@@ -127,11 +132,27 @@ fn price_changes(transactions: &[Transaction]) -> BTreeMap<String, PriceChange> 
         .collect()
 }
 
-pub fn subscriptions(events: &[ExpectedEvent], transactions: &[Transaction]) -> Subscriptions {
+/// `credited` is what a card benefit credited toward each purchase, by transaction ID.
+pub fn subscriptions(
+    events: &[ExpectedEvent],
+    transactions: &[Transaction],
+    credited: &BTreeMap<&str, f64>,
+) -> Subscriptions {
     let changes = price_changes(transactions);
-    let mut items = events
-        .iter()
-        .filter(|event| event.kind == EventKind::Subscription && event.amount < 0.0)
+    let subscribed = || {
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::Subscription && event.amount < 0.0)
+    };
+    let credited_cents = subscribed()
+        .filter_map(|event| {
+            let credit = credited.get(event.source_transaction_id.as_str())?;
+            Some(minor_units(
+                credit.min(-event.amount) * f64::from(event.per_year) / 12.0,
+            ))
+        })
+        .sum::<i64>();
+    let mut items = subscribed()
         .map(|event| Subscription {
             recurring_id: event.recurring_id.clone(),
             title: event.title.clone(),
@@ -151,12 +172,14 @@ pub fn subscriptions(events: &[ExpectedEvent], transactions: &[Transaction]) -> 
             .total_cmp(&right.monthly_amount)
             .then_with(|| left.title.cmp(&right.title))
     });
+    let monthly_cents = items
+        .iter()
+        .map(|item| minor_units(item.monthly_amount))
+        .sum::<i64>();
     Subscriptions {
-        monthly: items
-            .iter()
-            .map(|item| minor_units(item.monthly_amount))
-            .sum::<i64>() as f64
-            / 100.0,
+        monthly: monthly_cents as f64 / 100.0,
+        credited_monthly: credited_cents as f64 / 100.0,
+        net_monthly: (monthly_cents + credited_cents) as f64 / 100.0,
         items,
     }
 }
@@ -202,7 +225,12 @@ mod tests {
                 event("pay", EventKind::Income, 2_000.0, 24),
             ],
             &[],
+            // A credit larger than its charge counts only up to the charge, and a yearly one
+            // spreads over the year.
+            &BTreeMap::from([("music", 15.0), ("storage", 60.0), ("rent", 100.0)]),
         );
+        assert_eq!(result.credited_monthly, 15.99);
+        assert_eq!(result.net_monthly, -18.0);
         let monthly = result
             .items
             .iter()

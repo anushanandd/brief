@@ -154,6 +154,19 @@ export function activityGridWidths(
   })
 }
 
+/** A card benefit's short note beside a merchant, with the full note behind it. */
+export function BenefitBadge({ benefit }: { benefit: ActivityItem['benefit'] }) {
+  return benefit ? (
+    <span
+      className={`activity-badge financial-activity-benefit${benefit.tone ? ` is-${benefit.tone}` : ''}`}
+      title={benefit.text}
+    >
+      {benefit.label}
+      <span className="sr-only">: {benefit.text}</span>
+    </span>
+  ) : null
+}
+
 /** What a row's merchant carries beside it: still pending, or a second look Rust suggests. */
 export function activityStatus(activity: Pick<ActivityItem, 'pending' | 'flag' | 'wallet'>) {
   if (activity.pending)
@@ -356,15 +369,7 @@ export const ActivityList = memo(function ActivityList({
                 ) : (
                   <strong>{displayCase(activity.title)}</strong>
                 )}
-                {activity.benefit ? (
-                  <span
-                    className={`activity-badge financial-activity-benefit${activity.benefit.tone ? ` is-${activity.benefit.tone}` : ''}`}
-                    title={activity.benefit.text}
-                  >
-                    {activity.benefit.label}
-                    <span className="sr-only">: {activity.benefit.text}</span>
-                  </span>
-                ) : null}
+                <BenefitBadge benefit={activity.benefit} />
                 {status ? (
                   <span
                     className={`activity-badge${status.warning ? ' is-warning' : ''}`}

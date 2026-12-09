@@ -81,7 +81,7 @@ export function insights(overrides: Partial<Insights> = {}): Insights {
     ],
     benefitRulesVersion: '2026-01-01',
     benefitTermsReviewed: 'Jan 1, 2026',
-    subscriptions: { monthly: 0, items: [] },
+    subscriptions: { monthly: 0, creditedMonthly: 0, netMonthly: 0, items: [] },
     refundSuggestions: [],
     plan: {
       monthStart: '2026-09-01',

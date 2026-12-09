@@ -332,7 +332,9 @@ export function buildActivities(
   externalLogosEnabled = false,
 ): ActivityItem[] {
   const benefitActivity = new Map(
-    (data.insights?.benefits?.activity ?? []).map((item) => [item.id, item]),
+    [data.insights?.benefits, ...(data.insights?.otherCardBenefits ?? [])].flatMap((card) =>
+      (card?.activity ?? []).map((item) => [item.id, item] as const),
+    ),
   )
   const transactionsById = new Map(data.transactions.map((item) => [item.id, item]))
   const peopleNames = new Map((data.settings?.people ?? []).map(({ id, name }) => [id, name]))
