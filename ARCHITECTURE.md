@@ -74,7 +74,7 @@ React's types are generated from Rust's (ts-rs, into `src/lib/bindings`) and nev
 
 React never computes a total. When a page needs one, such as a spending period or a report, it asks Rust for it. Each route's loader fetches its page's data before the page opens (`src/route-data.ts`), so moving between pages never shows a loading screen. Edits go through a few narrow commands, and each returns the updated snapshot.
 
-Tests and the browser preview read fixtures that Rust writes, so no test computes money itself. The [regen-fixtures skill](.claude/skills/regen-fixtures/SKILL.md) explains how to regenerate them.
+Tests and the browser preview read fixtures that Rust writes, so no test computes money itself. A fixture's test rewrites it when run on its own with `BRIEF_UPDATE_CONTRACT_FIXTURE=1`.
 
 ## Where the code is
 
