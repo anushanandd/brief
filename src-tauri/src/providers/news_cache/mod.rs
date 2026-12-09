@@ -34,6 +34,10 @@ const MARKET_NEWS_DAYS: i64 = 3;
 const BODY_DAYS: i64 = 45;
 /// Model readings are kept this many days after they were made.
 const READING_DAYS: i64 = 120;
+// A range searches the key index; byte 0xFF never appears in UTF-8, so every key with the
+// prefix sorts below the bound.
+const READINGS_LIKE: &str =
+    "SELECT key, payload FROM readings WHERE key >= ?1 AND key < ?1 || x'ff' ORDER BY key";
 
 /// A saved article's text with what identifies it.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +98,7 @@ impl NewsCache {
             CREATE TABLE IF NOT EXISTS portfolio_news (id INTEGER PRIMARY KEY CHECK(id=1), attempted INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS market_news (url TEXT PRIMARY KEY, created TEXT NOT NULL, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS bodies (url TEXT PRIMARY KEY, symbols TEXT NOT NULL, headline TEXT NOT NULL, created TEXT NOT NULL, body TEXT NOT NULL, saved INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS bodies_created ON bodies(created);
             CREATE TABLE IF NOT EXISTS readings (key TEXT PRIMARY KEY, payload TEXT NOT NULL, reader TEXT NOT NULL, saved INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS reported_quarters (symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, saved INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS releases (accession TEXT PRIMARY KEY, symbol TEXT NOT NULL, url TEXT NOT NULL, text TEXT NOT NULL, saved INTEGER NOT NULL);
@@ -612,7 +617,7 @@ impl NewsCache {
     pub fn readings_like(&self, prefix: &str) -> Result<Vec<(String, Value)>, String> {
         let mut statement = self
             .0
-            .prepare("SELECT key, payload FROM readings WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")
+            .prepare(READINGS_LIKE)
             .map_err(|_| "News storage is unavailable")?;
         let rows = statement
             .query_map([prefix], |row| {
