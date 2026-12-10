@@ -76,7 +76,7 @@ pnpm check        # format, lint, test, and build the interface
 (cd src-tauri && cargo test)
 ```
 
-Native builds are code-signed with one identity, Developer ID when the Keychain has it and Apple Development otherwise, so Keychain access survives rebuilds and releases; set `APPLE_SIGNING_IDENTITY` to choose another. `pnpm release` installs a release build in /Applications, and `pnpm release --publish` also notarizes it and publishes it as a GitHub release; `scripts/release.sh` lists what each needs. Run `git config core.hooksPath .githooks` once per clone to scan each commit for secrets and run the checks before each push.
+Native builds are code-signed with one identity, Developer ID when the Keychain has it and Apple Development otherwise, so Keychain access survives rebuilds and releases; set `APPLE_SIGNING_IDENTITY` to choose another. `pnpm release` installs a release build in /Applications, and `pnpm release --publish` also notarizes it and publishes it as a GitHub release; `scripts/release.sh` lists what each needs.
 
 ## License
 
