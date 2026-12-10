@@ -29,17 +29,6 @@ const annotationsSchema = z.record(
 )
 export type TransactionAnnotations = z.infer<typeof annotationsSchema>
 
-export async function saveTransactionCategory(id: string, category: string) {
-  return saveTransactionAnnotation(id, { category })
-}
-
-export async function saveTransactionAnnotation(
-  id: string,
-  annotation: TransactionAnnotations[string],
-) {
-  return saveTransactionAnnotations({ [id]: annotation })
-}
-
 // An empty category, tag list, split list, refund id, benefit id, or note clears that field;
 // false clears other; clearBenefit forgets both benefit decisions. People are a hand choice
 // either way: an empty list means nobody, and stops matching by name.

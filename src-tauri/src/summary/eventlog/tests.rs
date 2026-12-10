@@ -54,7 +54,7 @@ struct World {
     accounts: BTreeSet<String>,
     actions: Vec<CorporateAction>,
     evidence: Vec<Evidence>,
-    closes: DailyCloses,
+    prices: DailyCloses,
     volumes: BTreeMap<String, BTreeMap<NaiveDate, f64>>,
     shares: BTreeMap<String, Shares>,
     held: BTreeSet<String>,
@@ -69,7 +69,7 @@ impl World {
             corporate_actions: &self.actions,
             evidence: &self.evidence,
             market_news: &[],
-            closes: &self.closes,
+            prices: &self.prices,
             volumes: &self.volumes,
             shares: &self.shares,
             held: &self.held,
@@ -152,7 +152,7 @@ fn world() -> World {
             ],
             own: BTreeMap::from([(day("2026-10-05"), (3.0, 1.0))]),
         }],
-        closes: BTreeMap::from([("TEST".to_string(), closes)]),
+        prices: BTreeMap::from([("TEST".to_string(), closes)]),
         volumes: BTreeMap::from([("TEST".to_string(), volumes)]),
         shares: BTreeMap::from([(
             "TEST".to_string(),
@@ -303,6 +303,42 @@ fn precedence_chains_and_clusters_link_a_fact_reported_twice() {
 }
 
 #[test]
+fn a_flat_price_with_a_dividend_makes_no_new_high() {
+    // A fund paying out what it earns: its total return climbs while its price stands still.
+    let mut world = world();
+    let flat = world.prices["TEST"]
+        .iter()
+        .map(|(date, _)| (*date, 100.0))
+        .collect();
+    world.prices.insert("TEST".into(), flat);
+    let events = session_events(day("2026-10-05"), Some(&record(3.0)), &world.sources());
+    assert!(!kinds(&events).contains(&(Family::Statistical, "newHigh")));
+}
+
+#[test]
+fn an_amendment_revises_the_filing_sharing_its_item() {
+    let mut world = world();
+    world.evidence[0].filings.push(filing(
+        "8-K",
+        &["5.02"],
+        "2026-10-08T15:00:00+00:00",
+        "0000004",
+    ));
+    let mut events = Vec::new();
+    for date in ["2026-10-05", "2026-10-08", "2026-10-13"] {
+        events.extend(session_events(day(date), None, &world.sources()));
+    }
+    assert!(events.iter().any(|event| event.id == "filing:0000004"));
+    let links = link(&events);
+    assert!(links.revised.contains("filing:0000001"));
+    assert!(!links.revised.contains("filing:0000004"));
+    assert_eq!(
+        links.superseded_by.get("filing:0000002"),
+        Some(&"filing:0000001".to_string())
+    );
+}
+
+#[test]
 fn events_rank_by_visible_components_never_a_score() {
     let world = world();
     let events = session_events(day("2026-10-05"), Some(&record(3.0)), &world.sources());
@@ -372,8 +408,12 @@ fn scheduled_market_wide_events_come_from_the_reviewed_calendar_and_published_ru
     // The Monday after the third Friday of December.
     assert!(found.contains(&("indexRebalance", day("2026-12-21"))));
     assert!(ahead.iter().all(|event| event.status == Status::Scheduled));
-    // A BLS release is never inferred.
-    assert!(!found.iter().any(|(kind, _)| *kind == "cpi"));
+    // A BLS release comes only from the reviewed calendar, never inferred.
+    let cpi = found
+        .iter()
+        .filter(|(kind, _)| *kind == "cpi")
+        .collect::<Vec<_>>();
+    assert_eq!(cpi, [&("cpi", day("2026-12-10"))]);
     assert!(rebalance(day("2026-09-21")));
     assert!(!rebalance(day("2026-09-14")));
 }

@@ -28,4 +28,9 @@ outdated: Array<string>,
 /**
  * Transactions a document confirms: a pay statement's deposit, or a statement row.
  */
-evidence: Array<DocumentEvidence>, };
+evidence: Array<DocumentEvidence>, 
+/**
+ * Tax forms another counts in their place: an original a corrected form replaced, or a
+ * second copy of one form.
+ */
+superseded: Array<string>, };

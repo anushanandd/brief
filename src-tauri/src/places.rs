@@ -23,6 +23,7 @@ use ts_rs::TS;
 use crate::finance_contract::{Transaction, TransactionLocation};
 
 /// One city of the gazetteer.
+#[derive(Debug, PartialEq)]
 pub struct City {
     pub name: String,
     pub country: String,
@@ -129,23 +130,25 @@ pub fn normalize(text: &str) -> String {
     let mut space = false;
     for character in text.chars() {
         let folded = fold(character);
-        let alphanumeric = folded.chars().all(|c| c.is_ascii_alphanumeric()) && !folded.is_empty();
-        if alphanumeric {
-            if space && !out.is_empty() {
-                out.push(' ');
-            }
-            space = false;
-            out.extend(folded.chars().map(|c| c.to_ascii_uppercase()));
-        } else {
+        if folded.is_none() && !character.is_ascii_alphanumeric() {
             space = true;
+            continue;
+        }
+        if space && !out.is_empty() {
+            out.push(' ');
+        }
+        space = false;
+        match folded {
+            Some(letters) => out.push_str(letters),
+            None => out.push(character.to_ascii_uppercase()),
         }
     }
     out
 }
 
-/// The unaccented letters of a Latin character; anything else unchanged.
-fn fold(character: char) -> String {
-    let base = match character {
+/// The unaccented letters of a Latin character.
+fn fold(character: char) -> Option<&'static str> {
+    Some(match character {
         'à'..='å' | 'À'..='Å' | 'ā' | 'Ā' | 'ă' | 'Ă' | 'ą' | 'Ą' => "A",
         'ç' | 'Ç' | 'ć' | 'Ć' | 'č' | 'Č' => "C",
         'ď' | 'Ď' | 'đ' | 'Đ' => "D",
@@ -163,9 +166,8 @@ fn fold(character: char) -> String {
         'ž' | 'Ž' | 'ź' | 'Ź' | 'ż' | 'Ż' => "Z",
         'æ' | 'Æ' => "AE",
         'œ' | 'Œ' => "OE",
-        _ => return character.to_string(),
-    };
-    base.to_owned()
+        _ => return None,
+    })
 }
 
 /// The longest known city name ending `text` among the cities `accept` allows, most populous
@@ -373,6 +375,20 @@ fn read_descriptor(descriptor: &str, uncoded: bool) -> (String, Option<Descripto
     }
 }
 
+/// Every city of this name, anywhere, most populous first.
+pub fn cities_named(name: &str) -> Vec<&'static City> {
+    let gazetteer = &*GAZETTEER;
+    let mut cities = gazetteer
+        .spellings
+        .get(&normalize(name))
+        .into_iter()
+        .flatten()
+        .map(|&index| &gazetteer.cities[index as usize])
+        .collect::<Vec<_>>();
+    cities.sort_by_key(|city| std::cmp::Reverse(city.population));
+    cities
+}
+
 /// The most populous city of this name in the country, and the state for the US.
 pub fn lookup(city: &str, country: &str, region: Option<&str>) -> Option<&'static City> {
     let gazetteer = &*GAZETTEER;
@@ -391,6 +407,8 @@ pub fn lookup(city: &str, country: &str, region: Option<&str>) -> Option<&'stati
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum PlaceSource {
+    /// Apple Wallet recorded where the phone was at the moment of purchase.
+    Device,
     /// Apple Wallet recorded the merchant at the moment of purchase.
     Wallet,
     /// The card issuer's export gave the street address.

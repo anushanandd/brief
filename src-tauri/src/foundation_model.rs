@@ -505,67 +505,94 @@ pub struct ToolHost {
     view: std::sync::Arc<crate::insights::View>,
     today: chrono::NaiveDate,
     evidence: Evidence,
-    /// The days the question named, as Rust resolved them; date-taking queries use these
-    /// rather than dates the model computed.
-    range: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+    /// The periods the question named, as Rust resolved them; date-taking queries use these
+    /// rather than dates the model computed, the k-th distinct call of a tool the k-th period.
+    ranges: Vec<(chrono::NaiveDate, chrono::NaiveDate)>,
+    /// Each date-taking call as the model asked it, so a repeat finds its period again.
+    asked: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
 }
 
 /// Plans `question` (`insights::assistant_planner`) for one request: the tool names to offer,
-/// comma-separated, and the context the model reads. When Rust can run the one query that
-/// answers it, it runs it here, so the model is offered no tools and reads the result in its
-/// context; the query is evidence like any other, and the answer's figures are checked
-/// against it. Otherwise the context says what the question's date phrase means.
+/// comma-separated, and the context the model reads, which says what the question's date
+/// phrases mean. When Rust can run the queries that answer it, one per period, it runs them
+/// here, so the model is offered no tools and reads the results in its context; they are
+/// evidence like any other, and the answer's figures are checked against them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn planned(question: &str, context: String, tools: &mut ToolHost) -> (String, String) {
     let plan = crate::insights::assistant_planner::plan(question, &tools.view, tools.today);
-    tools.range = plan.range.as_ref().map(|range| (range.start, range.end));
-    if let Some((name, arguments)) = &plan.direct {
-        if let Ok(result) = tools.query(name, arguments) {
-            if let Some((result, text)) = fit_result(result, MAX_TOOL_RESULT) {
-                if let Ok(mut evidence) = tools.evidence.lock() {
-                    evidence.push(ToolCall {
-                        name: (*name).to_owned(),
-                        arguments: arguments.clone(),
-                        result,
-                    });
-                }
-                return (
-                    String::new(),
-                    format!("{context}\n\nQuery result ({name}):\n{text}"),
-                );
+    tools.ranges = plan
+        .ranges
+        .iter()
+        .map(|range| (range.start, range.end))
+        .collect();
+    let meanings = plan
+        .ranges
+        .iter()
+        .map(|range| {
+            format!(
+                "\"{}\" means {} through {}",
+                range.phrase, range.start, range.end
+            )
+        })
+        .collect::<Vec<_>>();
+    let context = if meanings.is_empty() {
+        context
+    } else {
+        format!("{context} In this question, {}.", meanings.join(", and "))
+    };
+    if !plan.direct.is_empty() {
+        let share = MAX_TOOL_RESULT / plan.direct.len();
+        let ran = plan
+            .direct
+            .iter()
+            .map(|(name, arguments)| {
+                let (result, text) = fit_result(tools.query(name, arguments).ok()?, share)?;
+                Some((
+                    ToolCall::new(name, arguments.clone(), result),
+                    format!("Query result ({name}):\n{text}"),
+                ))
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(ran) = ran {
+            let (calls, texts): (Vec<_>, Vec<_>) = ran.into_iter().unzip();
+            if let Ok(mut evidence) = tools.evidence.lock() {
+                evidence.extend(calls);
             }
+            return (
+                String::new(),
+                format!("{context}\n\n{}", texts.join("\n\n")),
+            );
         }
     }
-    let context = match &plan.range {
-        Some(range) => format!(
-            "{context} In this question, \"{}\" means {} through {}.",
-            range.phrase, range.start, range.end
-        ),
-        None => context,
-    };
     (plan.tools.join(","), context)
 }
 
 /// One ledger query the model ran and the figures it returned: the evidence for an answer.
+/// `units` says what each of the result's fields is; the model never reads it.
 #[derive(Clone, Debug, serde::Serialize, PartialEq, ts_rs::TS)]
 pub struct ToolCall {
     pub name: String,
     pub arguments: serde_json::Value,
     pub result: serde_json::Value,
+    pub units: std::collections::BTreeMap<String, crate::insights::assistant_tools::Unit>,
 }
 
-mod figures;
+impl ToolCall {
+    pub fn new(name: &str, arguments: serde_json::Value, result: serde_json::Value) -> Self {
+        Self {
+            name: name.to_owned(),
+            units: crate::insights::assistant_tools::units(&result),
+            arguments,
+            result,
+        }
+    }
+}
+
+pub(crate) mod figures;
 
 /// The figures `text` states that `source` doesn't print.
 pub fn figures_not_in(text: &str, source: &str) -> Vec<String> {
-    figures::unverified(
-        text,
-        &[ToolCall {
-            name: "document".into(),
-            arguments: serde_json::Value::Null,
-            result: serde_json::Value::String(source.into()),
-        }],
-    )
+    figures::unverified_in_text(text, source)
 }
 
 /// Whether the queries returned what the question needed. Not having the figures is an answer,
@@ -675,8 +702,35 @@ impl ToolHost {
             view,
             today,
             evidence: Evidence::default(),
-            range: None,
+            ranges: Vec::new(),
+            asked: Default::default(),
         }
+    }
+
+    /// The period the k-th distinct date-taking call of `name` gets; the last one past them.
+    fn period(
+        &self,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+        let last = self.ranges.len().checked_sub(1)?;
+        let mut asked = self
+            .asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let earlier = asked
+            .iter()
+            .filter(|(asked, _)| asked == name)
+            .collect::<Vec<_>>();
+        let k = match earlier.iter().position(|(_, asked)| asked == arguments) {
+            Some(k) => k,
+            None => {
+                let k = earlier.len();
+                asked.push((name.to_owned(), arguments.clone()));
+                k
+            }
+        };
+        Some(self.ranges[k.min(last)])
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -711,8 +765,8 @@ impl ToolHost {
             .filter(serde_json::Value::is_object)
             .unwrap_or_else(|| serde_json::json!({}));
         // The question's dates, as Rust resolved them, replace any the model computed.
-        if let Some((start, end)) = self.range {
-            if crate::insights::assistant_planner::DATED.contains(&name) {
+        if crate::insights::assistant_planner::DATED.contains(&name) {
+            if let Some((start, end)) = self.period(name, &arguments) {
                 arguments["start"] = serde_json::json!(start.to_string());
                 arguments["end"] = serde_json::json!(end.to_string());
             }
@@ -747,11 +801,7 @@ impl ToolHost {
         eprintln!("  tool {name} {arguments} -> {} chars", text.len());
         // Only figures the model actually received count as evidence.
         if let Ok(mut evidence) = self.evidence.lock() {
-            evidence.push(ToolCall {
-                name: name.to_owned(),
-                arguments,
-                result,
-            });
+            evidence.push(ToolCall::new(name, arguments, result));
         }
         text
     }
@@ -838,12 +888,59 @@ mod tool_tests {
     }
 
     #[test]
+    fn the_second_dated_call_gets_the_second_range() {
+        let seed = serde_json::from_str(include_str!("../../src/data/seed.json")).unwrap();
+        let view = crate::insights::View::of(seed);
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 8, 31).unwrap();
+        let mut host = ToolHost::new(view.clone(), today);
+        let (_, context) = planned(
+            "When did I buy something at Netflix in August, and in July?",
+            "Today.".into(),
+            &mut host,
+        );
+        assert!(context.ends_with(
+            "\"august\" means 2026-08-01 through 2026-08-31, and \"july\" means 2026-07-01 \
+             through 2026-07-31."
+        ));
+        let netflix = |start: &str| format!(r#"{{"text": "netflix", "start": "{start}"}}"#);
+        host.call("searchTransactions", &netflix("2020-01-01"));
+        host.call("searchTransactions", &netflix("2020-02-01"));
+        assert!(host
+            .call("searchTransactions", &netflix("2020-01-01"))
+            .contains("already ran"));
+        let evidence = take_evidence(&host.evidence());
+        let starts = evidence
+            .iter()
+            .map(|call| call.arguments["start"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(starts, ["2026-08-01", "2026-07-01"]);
+
+        // A clear question over two periods is run once for each.
+        let mut host = ToolHost::new(view, today);
+        let (tools, context) = planned(
+            "How much did I earn in August versus July?",
+            "Today.".into(),
+            &mut host,
+        );
+        assert_eq!(tools, "");
+        assert_eq!(context.matches("Query result (cashFlow)").count(), 2);
+        let evidence = take_evidence(&host.evidence());
+        assert_eq!(
+            evidence
+                .iter()
+                .map(|call| call.arguments["start"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["2026-08-01", "2026-07-01"]
+        );
+    }
+
+    #[test]
     fn replies_carry_their_outcome_and_unverified_figures() {
-        let evidence = vec![ToolCall {
-            name: "cashFlow".into(),
-            arguments: serde_json::json!({}),
-            result: serde_json::json!({ "spending": -812.4 }),
-        }];
+        let evidence = vec![ToolCall::new(
+            "cashFlow",
+            serde_json::json!({}),
+            serde_json::json!({ "spending": -812.4 }),
+        )];
         let answer = Answer::checked(
             r#"{"outcome":"answered","text":" You spent $812.40, not $900. "}"#,
             evidence.clone(),

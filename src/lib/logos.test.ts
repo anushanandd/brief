@@ -11,7 +11,6 @@ import {
   stockMarkColor,
   stockMarkLabel,
   transactionLogoUrl,
-  transactionMarkLabel,
 } from './logos'
 import type { Transaction } from './schema'
 
@@ -44,7 +43,6 @@ describe('logo resolution', () => {
       }),
     )
     expect(url).toBeUndefined()
-    expect(transactionMarkLabel(transaction({ logoName: 'Example Coffee' }))).toBe('EC')
     expect(brandMarkLabel('Weekend Getaway / Hotel Stay')).toBe('WG')
     expect(brandLogoUrl('Example Bistro', 'bistro.example.com')).toMatch(/^data:image\/svg\+xml/)
     expect(brandLogoUrl('Example Bistro', 'bistro.example.com')).not.toContain('example.com')
@@ -110,7 +108,6 @@ describe('logo resolution', () => {
       classification: classification('transfer', { mark: 'payment' }),
     })
 
-    expect(transactionMarkLabel(bankPayment)).toBe('AMEX')
     expect(transactionLogoUrl(bankPayment, true)).toContain('img.logo.dev/americanexpress.com')
     expect(transactionLogoUrl(cardPayment, true)).toContain('img.logo.dev/americanexpress.com')
     expect(

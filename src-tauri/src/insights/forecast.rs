@@ -11,7 +11,7 @@ use ts_rs::TS;
 use super::calendar;
 use super::AccountView;
 use crate::finance_contract::Transaction;
-use crate::numeric::js_round;
+use crate::numeric::{minor_units, round2};
 use crate::transaction_policy::Kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +215,8 @@ pub fn recurring_key(transaction: &Transaction) -> String {
     )
 }
 
+/// The upper middle of `values`: for an even count, an amount that was charged, not an average
+/// of two.
 fn median(values: &[f64]) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -227,21 +229,16 @@ fn median_day(values: &[u32]) -> u32 {
     sorted[sorted.len() / 2]
 }
 
-fn money(value: f64) -> f64 {
-    js_round(value * 100.0) / 100.0
-}
-
 fn matches_cadence(left: NaiveDate, right: NaiveDate, cadence: Cadence) -> bool {
     let days = calendar::days_between(left, right);
     match cadence {
         Cadence::Weekly => (days - 7).abs() <= 2,
         Cadence::Biweekly => (days - 14).abs() <= 3,
         Cadence::SemiMonthly => (12..=19).contains(&days),
-        _ => {
-            calendar::month_index(right) - calendar::month_index(left) == cadence.months()
-                && ((right.day() as i64 - left.day() as i64).abs() <= 4
-                    || (calendar::is_month_end(left) && calendar::is_month_end(right)))
-        }
+        // By days apart, so a debit that slips into the next month keeps its place.
+        Cadence::Monthly => (26..=35).contains(&days),
+        Cadence::Quarterly => (85..=98).contains(&days),
+        Cadence::Annual => (355..=375).contains(&days),
     }
 }
 
@@ -350,12 +347,20 @@ fn next_occurrence(dates: &[NaiveDate], cadence: Cadence, transaction: &Transact
                 next_month_date(last, 1, anchors.first, false)
             }
         }
-        _ => next_month_date(
-            last,
-            cadence.months(),
-            median_day(&dates.iter().map(|date| date.day()).collect::<Vec<_>>()),
-            dates.iter().all(|date| calendar::is_month_end(*date)),
-        ),
+        _ => {
+            let day = median_day(&dates.iter().map(|date| date.day()).collect::<Vec<_>>());
+            let end_of_month = dates.iter().all(|date| calendar::is_month_end(*date));
+            // A charge well before its usual day in its own month slipped there from the
+            // month before, so the cycle counts from that one.
+            let slipped =
+                calendar::days_between(last, next_month_date(last, 0, day, end_of_month)) > 14;
+            next_month_date(
+                last,
+                cadence.months() - i64::from(slipped),
+                day,
+                end_of_month,
+            )
+        }
     };
     let evidence = evidence(transaction, true);
     if PAYROLL.is_match(&evidence) {
@@ -511,114 +516,142 @@ fn date_of(transaction: &Transaction) -> Option<NaiveDate> {
     calendar::transaction_date(transaction.posted_date())
 }
 
-/// Forecasts the next occurrence of each recurring series within 30 days of `today`.
-pub fn expected_events(
-    transactions: &[Transaction],
-    accounts: &[AccountView],
-    updated_at: &str,
-    today: NaiveDate,
-) -> Vec<ExpectedEvent> {
-    forecast_within(transactions, accounts, updated_at, today, 30)
+/// Whether a snapshot saved on the local day `saved` is too old to forecast from on `today`: an
+/// old one can't establish that a missing payment has stopped, so what's ahead is unknown.
+pub fn stale(saved: Option<NaiveDate>, today: NaiveDate) -> bool {
+    saved.is_some_and(|saved| calendar::days_between(saved, today) > 3)
 }
 
-/// Forecasts each recurring series whose next occurrence falls within `horizon_days`, with
-/// the occurrences after it up to the same horizon in `later`.
-pub fn forecast_within(
-    transactions: &[Transaction],
-    accounts: &[AccountView],
-    updated_at: &str,
+/// The recurring series in a history, grouped once so every horizon forecasts from them.
+pub struct Series<'a> {
     today: NaiveDate,
-    horizon_days: i64,
-) -> Vec<ExpectedEvent> {
-    forecast(
-        transactions,
-        accounts,
-        updated_at,
-        Horizon {
+    transactions: &'a [Transaction],
+    /// Each transaction's `recurring_key`, in the same order.
+    keys: Vec<String>,
+    groups: Vec<Group<'a>>,
+}
+
+/// One series' current amount runs, each with the transactions its amount is judged from, and
+/// its pending transactions.
+struct Group<'a> {
+    key: String,
+    series: Vec<(Vec<&'a Transaction>, Vec<&'a Transaction>)>,
+    pending: Vec<&'a Transaction>,
+}
+
+impl<'a> Series<'a> {
+    pub fn new(
+        transactions: &'a [Transaction],
+        accounts: &[AccountView],
+        saved: Option<NaiveDate>,
+        today: NaiveDate,
+    ) -> Self {
+        let keys = transactions.iter().map(recurring_key).collect::<Vec<_>>();
+        let groups = if stale(saved, today) {
+            Vec::new()
+        } else {
+            recurring_groups(transactions, &keys)
+                .into_iter()
+                .filter_map(|(key, values)| {
+                    let mut ordered = values
+                        .iter()
+                        .filter(|transaction| !transaction.pending)
+                        .map(|transaction| (date_of(transaction), *transaction))
+                        .collect::<Vec<_>>();
+                    ordered.sort_by_key(|(date, _)| *date);
+                    let ordered = ordered[ordered.len().saturating_sub(12)..]
+                        .iter()
+                        .map(|(_, transaction)| *transaction)
+                        .collect::<Vec<_>>();
+                    if !source_current(ordered.last()?, accounts, today) {
+                        return None;
+                    }
+                    Some(Group {
+                        key,
+                        series: amount_series(&ordered),
+                        pending: values
+                            .iter()
+                            .filter(|transaction| transaction.pending)
+                            .copied()
+                            .collect(),
+                    })
+                })
+                .collect()
+        };
+        Self {
             today,
+            transactions,
+            keys,
+            groups,
+        }
+    }
+
+    /// The next occurrence of each series within 30 days.
+    pub fn expected(&self) -> Vec<ExpectedEvent> {
+        self.within(30)
+    }
+
+    /// Each series whose next occurrence falls within `horizon_days`, with the occurrences after
+    /// it up to the same horizon in `later`.
+    pub fn within(&self, horizon_days: i64) -> Vec<ExpectedEvent> {
+        self.forecast(Horizon {
+            today: self.today,
             horizon_days,
             missed: false,
-        },
-    )
-}
+        })
+    }
 
-/// Recurring series whose occurrence was due more than a week of business days ago, within
-/// the last `MISSED_DAYS`, with nothing posted or pending for it: a bill that didn't arrive,
-/// or income that didn't. Each is the series' forecast, in the `Missed` state.
-pub fn missed_events(
-    transactions: &[Transaction],
-    accounts: &[AccountView],
-    updated_at: &str,
-    today: NaiveDate,
-) -> Vec<ExpectedEvent> {
-    let mut events = forecast(
-        transactions,
-        accounts,
-        updated_at,
-        Horizon {
-            today,
+    /// Series whose occurrence was due more than a week of business days ago, within the last
+    /// `MISSED_DAYS`, with nothing posted or pending for it: a bill that didn't arrive, or
+    /// income that didn't. Each is the series' forecast, in the `Missed` state.
+    pub fn missed(&self) -> Vec<ExpectedEvent> {
+        let mut events = self.forecast(Horizon {
+            today: self.today,
             horizon_days: 0,
             missed: true,
-        },
-    );
-    // A pending charge that matches the forecast is arriving, not missed.
-    events.retain(|event| event.state == EventState::Missed);
-    events
+        });
+        // A pending charge that matches the forecast is arriving, not missed.
+        events.retain(|event| event.state == EventState::Missed);
+        events
+    }
+
+    fn forecast(&self, horizon: Horizon) -> Vec<ExpectedEvent> {
+        let mut events = Vec::new();
+        for group in &self.groups {
+            events.extend(group.forecast(&horizon));
+        }
+        events.sort_by_key(|event| event.date);
+        events
+    }
 }
 
-fn forecast(
-    transactions: &[Transaction],
-    accounts: &[AccountView],
-    updated_at: &str,
-    horizon: Horizon,
-) -> Vec<ExpectedEvent> {
-    let today = horizon.today;
-    // An old saved snapshot cannot establish that a missing payment has stopped.
-    if updated_at
-        .get(..10)
-        .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
-        .is_some_and(|saved| calendar::days_between(saved, today) > 3)
-    {
-        return Vec::new();
-    }
-    let mut events = Vec::new();
-    for (key, values) in recurring_groups(transactions) {
-        let mut ordered = values
+impl Group<'_> {
+    fn forecast(&self, horizon: &Horizon) -> Vec<ExpectedEvent> {
+        let key = &self.key;
+        let mut candidates = self
+            .series
             .iter()
-            .filter(|transaction| !transaction.pending)
-            .map(|transaction| (date_of(transaction), *transaction))
-            .collect::<Vec<_>>();
-        ordered.sort_by_key(|(date, _)| *date);
-        let ordered = ordered[ordered.len().saturating_sub(12)..]
-            .iter()
-            .map(|(_, transaction)| *transaction)
-            .collect::<Vec<_>>();
-        let Some(latest) = ordered.last() else {
-            continue;
-        };
-        if !source_current(latest, accounts, today) {
-            continue;
-        }
-        let mut candidates = amount_series(&ordered)
-            .iter()
-            .filter_map(|(series, amount_basis)| candidate(&key, series, amount_basis, &horizon))
+            .filter_map(|(series, amount_basis)| candidate(key, series, amount_basis, horizon))
             .collect::<Vec<_>>();
         candidates.sort_by(|left, right| {
             right
-                .1
+                .2
                 .last_seen
-                .cmp(&left.1.last_seen)
-                .then_with(|| right.1.observations.cmp(&left.1.observations))
+                .cmp(&left.2.last_seen)
+                .then_with(|| right.2.observations.cmp(&left.2.observations))
         });
-        // Each transaction belongs to one forecast; the most recent, best-observed series wins.
+        // Each transaction belongs to one forecast; the most recent, best-observed series wins,
+        // whether or not its next charge is within the horizon.
         let mut used = std::collections::HashSet::new();
         let mut accepted = Vec::new();
-        for (ids, event) in candidates {
+        for (ids, within, event) in candidates {
             if ids.iter().any(|id| used.contains(id)) {
                 continue;
             }
             used.extend(ids);
-            accepted.push(event);
+            if within {
+                accepted.push(event);
+            }
         }
         let single = accepted.len() == 1;
         let group_events = accepted
@@ -626,23 +659,13 @@ fn forecast(
             .enumerate()
             .map(|(index, mut event)| {
                 if !single {
-                    event.id = format!(
-                        "{key}:amount:{}:{index}",
-                        js_round(event.amount.abs() * 100.0) as i64
-                    );
+                    event.id = format!("{key}:amount:{}:{index}", minor_units(event.amount.abs()));
                 }
                 event
             })
             .collect::<Vec<_>>();
-        let pending = values
-            .iter()
-            .filter(|transaction| transaction.pending)
-            .copied()
-            .collect::<Vec<_>>();
-        events.extend(match_pending(group_events, &pending));
+        match_pending(group_events, &self.pending)
     }
-    events.sort_by_key(|event| event.date);
-    events
 }
 
 /// What a forecast is made against: today, how far ahead to look, and whether it looks instead
@@ -656,17 +679,19 @@ struct Horizon {
 
 /// Transactions grouped by recurring series, in the order each series first appears. Transfers
 /// are left out unless they pay down debt.
-fn recurring_groups(transactions: &[Transaction]) -> Vec<(String, Vec<&Transaction>)> {
+fn recurring_groups<'a>(
+    transactions: &'a [Transaction],
+    keys: &[String],
+) -> Vec<(String, Vec<&'a Transaction>)> {
     let mut order = Vec::<String>::new();
     let mut groups = HashMap::<String, Vec<&Transaction>>::new();
-    for transaction in transactions {
-        let traits = traits(transaction);
-        if (transaction.kind() == Some(Kind::Transfer) && !traits.debt_payment)
+    for (transaction, key) in transactions.iter().zip(keys) {
+        if (transaction.kind() == Some(Kind::Transfer) && !traits(transaction).debt_payment)
             || transaction.merchant.trim().is_empty()
         {
             continue;
         }
-        let key = recurring_key(transaction);
+        let key = key.clone();
         groups
             .entry(key.clone())
             .or_insert_with(|| {
@@ -738,11 +763,22 @@ fn amount_series<'a>(
         .iter()
         .map(|cluster| (cluster.clone(), cluster.clone()))
         .collect::<Vec<_>>();
+    // A single charge at a new price continues the older series when it lands on that series'
+    // next step; once the old price charges again, the order check below drops the pair.
+    let continues = |older: &[&Transaction], newer: &[&Transaction]| match newer {
+        [first] => cadence_for(older, true).is_some_and(|run| {
+            run.dates
+                .last()
+                .zip(calendar::transaction_date(&first.date))
+                .is_some_and(|(last, date)| matches_cadence(*last, date, run.cadence))
+        }),
+        _ => newer.len() >= 2,
+    };
     for (older_index, older) in clusters.iter().enumerate() {
         for (newer_index, newer) in clusters.iter().enumerate() {
             if older_index == newer_index
                 || older.len() < 2
-                || newer.len() < 2
+                || !continues(older, newer)
                 || date_of(older[older.len() - 1]) >= date_of(newer[0])
             {
                 continue;
@@ -753,14 +789,14 @@ fn amount_series<'a>(
     series
 }
 
-/// The forecast one series makes, with the transactions it explains, when it repeats on a
-/// cadence and its next charge falls within the horizon.
+/// The forecast one series makes when it repeats on a cadence, with the transactions it
+/// explains and whether its next charge falls within the horizon.
 fn candidate(
     key: &str,
     transactions: &[&Transaction],
     amount_basis: &[&Transaction],
     horizon: &Horizon,
-) -> Option<(Vec<String>, ExpectedEvent)> {
+) -> Option<(Vec<String>, bool, ExpectedEvent)> {
     let (today, horizon_days) = (horizon.today, horizon.horizon_days);
     let latest = *transactions.last()?;
     let traits = traits(latest);
@@ -780,13 +816,11 @@ fn candidate(
     // A late posting can be pending, but a missed occurrence never advances a cycle.
     let missed =
         expected < today && calendar::business_days_after(expected, today) > LATE_BUSINESS_DAYS;
-    if horizon.missed {
-        if !missed || calendar::days_between(expected, today) > MISSED_DAYS {
-            return None;
-        }
-    } else if calendar::days_between(today, expected) > horizon_days || missed {
-        return None;
-    }
+    let within = if horizon.missed {
+        missed && calendar::days_between(expected, today) <= MISSED_DAYS
+    } else {
+        calendar::days_between(today, expected) <= horizon_days && !missed
+    };
     let mut later = Vec::new();
     let mut dates = run.dates.clone();
     dates.push(expected);
@@ -825,6 +859,7 @@ fn candidate(
         .collect::<Vec<_>>();
     Some((
         ids,
+        within,
         ExpectedEvent {
             id: key.to_owned(),
             recurring_id: key.to_owned(),
@@ -845,9 +880,9 @@ fn candidate(
                 EventKind::Payment
             },
             date: expected,
-            amount: money(if last.amount > 0.0 { typical } else { -typical }),
-            amount_low: money(amounts.iter().copied().fold(f64::INFINITY, f64::min)),
-            amount_high: money(amounts.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+            amount: round2(if last.amount > 0.0 { typical } else { -typical }),
+            amount_low: round2(amounts.iter().copied().fold(f64::INFINITY, f64::min)),
+            amount_high: round2(amounts.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
             frequency: run.cadence.label(),
             observations: run.transactions.len(),
             last_seen,
@@ -917,42 +952,52 @@ pub struct PayChange {
     pub confidence: f64,
 }
 
-/// Posted transactions of each series a forecast names, oldest first.
-fn series_postings<'a>(
-    transactions: &'a [Transaction],
-    events: &[ExpectedEvent],
-) -> HashMap<String, Vec<(NaiveDate, &'a Transaction)>> {
-    let wanted = events
-        .iter()
-        .map(|event| event.recurring_id.as_str())
-        .collect::<std::collections::HashSet<_>>();
-    let mut series = HashMap::<String, Vec<(NaiveDate, &Transaction)>>::new();
-    for transaction in transactions
-        .iter()
-        .filter(|transaction| !transaction.pending)
-    {
-        let key = recurring_key(transaction);
-        if !wanted.contains(key.as_str()) {
-            continue;
+impl<'a> Series<'a> {
+    /// Posted transactions of each series a forecast names, oldest first.
+    fn postings(
+        &self,
+        events: &[ExpectedEvent],
+    ) -> HashMap<&str, Vec<(NaiveDate, &'a Transaction)>> {
+        let wanted = events
+            .iter()
+            .map(|event| event.recurring_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        let mut series = HashMap::<&str, Vec<(NaiveDate, &Transaction)>>::new();
+        for (transaction, key) in self.transactions.iter().zip(&self.keys) {
+            if transaction.pending || !wanted.contains(key.as_str()) {
+                continue;
+            }
+            if let Some(date) = date_of(transaction) {
+                series.entry(key).or_default().push((date, transaction));
+            }
         }
-        if let Some(date) = date_of(transaction) {
-            series.entry(key).or_default().push((date, transaction));
+        for postings in series.values_mut() {
+            postings.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.id.cmp(&right.1.id)));
         }
+        series
     }
-    for postings in series.values_mut() {
-        postings.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.id.cmp(&right.1.id)));
+
+    /// Series in `events` (the forecast) that began within `NEW_SERIES_DAYS`. A card credit
+    /// is a benefit, not a commitment, so it never counts.
+    pub fn new_series(&self, events: &[ExpectedEvent]) -> Vec<NewSeries> {
+        new_series(self.transactions, self.postings(events), events, self.today)
     }
-    series
+
+    /// Paychecks in the last `PAY_RECENT_DAYS` outside their series' band: below the smallest
+    /// or above the largest of up to eleven earlier paychecks by more than a dollar and 1% of
+    /// their median, so rounding and a cent of tax drift never count. Only wages count;
+    /// interest and dividends vary by nature.
+    pub fn pay_changes(&self, events: &[ExpectedEvent]) -> Vec<PayChange> {
+        pay_changes(self.postings(events), events, self.today)
+    }
 }
 
-/// Series in `events` (the forecast) that began within `NEW_SERIES_DAYS`. A card credit is
-/// a benefit, not a commitment, so it never counts.
-pub fn new_series(
+fn new_series(
     transactions: &[Transaction],
+    postings: HashMap<&str, Vec<(NaiveDate, &Transaction)>>,
     events: &[ExpectedEvent],
     today: NaiveDate,
 ) -> Vec<NewSeries> {
-    let postings = series_postings(transactions, events);
     // Each account's first posted day, so a series as old as the history isn't new.
     let mut first_by_account = HashMap::<&str, NaiveDate>::new();
     for transaction in transactions
@@ -970,7 +1015,7 @@ pub fn new_series(
         .iter()
         .filter(|event| event.kind != EventKind::Credit)
         .filter_map(|event| {
-            let series = postings.get(&event.recurring_id)?;
+            let series = postings.get(event.recurring_id.as_str())?;
             let (first_seen, _) = *series.first()?;
             let (_, latest) = *series.last()?;
             let account = event.account_id.as_deref()?;
@@ -1008,21 +1053,16 @@ pub fn new_series(
     found
 }
 
-/// Paychecks in the last `PAY_RECENT_DAYS` outside their series' band: below the smallest or
-/// above the largest of up to eleven earlier paychecks by more than a dollar and 1% of their
-/// median, so rounding and a cent of tax drift never count. Only wages count; interest and
-/// dividends vary by nature.
-pub fn pay_changes(
-    transactions: &[Transaction],
+fn pay_changes(
+    postings: HashMap<&str, Vec<(NaiveDate, &Transaction)>>,
     events: &[ExpectedEvent],
     today: NaiveDate,
 ) -> Vec<PayChange> {
-    let postings = series_postings(transactions, events);
     let mut found = events
         .iter()
         .filter(|event| event.kind == EventKind::Income && event.amount > 0.0)
         .filter_map(|event| {
-            let series = postings.get(&event.recurring_id)?;
+            let series = postings.get(event.recurring_id.as_str())?;
             let series = &series[series.len().saturating_sub(12)..];
             let (&(date, latest), earlier) = series.split_last()?;
             if latest.kind() != Some(Kind::Income)
@@ -1107,7 +1147,7 @@ fn match_pending(events: Vec<ExpectedEvent>, pending: &[&Transaction]) -> Vec<Ex
                 })
             });
             if let Some(matched) = unambiguous {
-                event.amount = money(matched.amount);
+                event.amount = round2(matched.amount);
                 event.state = EventState::Pending;
                 event.matched_transaction_id = Some(matched.id.clone());
             }

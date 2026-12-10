@@ -5,6 +5,7 @@ pub mod activity_totals;
 pub mod agenda;
 pub mod allocation;
 pub mod anomalies;
+pub mod as_of;
 pub mod assistant_planner;
 pub mod assistant_tools;
 pub mod attention;
@@ -26,7 +27,6 @@ pub mod plan;
 pub mod precision;
 pub mod recap;
 pub mod reconcile;
-pub mod recurring;
 pub mod refunds;
 pub mod reports;
 pub mod retirement;
@@ -99,6 +99,17 @@ pub struct AccountView {
     pub balance_fetched_at: Option<String>,
 }
 
+fn account_views(accounts: &[Account]) -> Vec<AccountView> {
+    accounts
+        .iter()
+        .map(|account| AccountView {
+            id: account.id.clone(),
+            activity_as_of: account.activity_as_of.clone(),
+            balance_fetched_at: account.balance_fetched_at.clone(),
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CardBenefits {
@@ -129,6 +140,9 @@ pub struct Insights {
     pub today: NaiveDate,
     pub computed_at: String,
     pub expected: Vec<forecast::ExpectedEvent>,
+    /// The saved data is too old to forecast from, so what's expected and the subscriptions are
+    /// unknown rather than none.
+    pub forecast_stale: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub statement: Option<statement::StatementCycle>,
@@ -157,7 +171,6 @@ pub struct Insights {
     /// Unlinked refunds and the one purchase each most plausibly repays.
     pub refund_suggestions: Vec<refunds::RefundSuggestion>,
     pub plan: plan::Plan,
-    pub attention: Vec<attention::AttentionItem>,
     pub brief: attention::Brief,
     pub cash: cashline::CashTimeline,
     pub subscriptions: subscriptions::Subscriptions,
@@ -168,8 +181,6 @@ pub struct Insights {
     pub trips: trips::Trips,
     /// Who transactions and trips were with.
     pub people: people::People,
-    /// Plaid's recurring streams against Brief's forecast, when Recurring Transactions is on.
-    pub recurring_check: recurring::RecurringCheck,
     /// Spending's scopes and their periods.
     pub spending: Vec<spending::SpendingScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,17 +199,14 @@ pub struct Insights {
     pub chart_changes: Vec<chart_change::ChartChanges>,
     /// What moved through each account over each chart period.
     pub flows: Vec<flows::AccountFlows>,
-    /// Each day's and month's spending and income across every account, for the calendar.
+    /// Each day's and month's spending and income across every account, for the calendar: every
+    /// day and month of the history, zero when quiet.
     pub activity_days: Vec<flows::Totals>,
     pub activity_months: Vec<flows::Totals>,
     pub returns: Vec<returns::AccountReturns>,
     /// The combined brokerages' statement for each chart window: the identity, two labeled
-    /// returns beside the benchmark, the waterfall, and risk.
+    /// returns beside the benchmark, and the waterfall.
     pub periods: Vec<reconcile::Statement>,
-    /// How concentrated the combined brokerages' holdings are now.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub exposure: Option<reconcile::Exposure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub allocation: Option<allocation::Allocation>,
@@ -229,16 +237,15 @@ pub struct Insights {
     pub movers: Option<lots::Movers>,
     /// Dated items, for the Calendar page and the Brief calendar.
     pub agenda: Vec<agenda::AgendaItem>,
-    /// What program rules explain or suggest, with proofs, and life chapters.
-    pub evidence: crate::evidence::Evidence,
     /// Each detector's share of your answers that accepted it, for Diagnostics.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub precision: Vec<precision::DetectorPrecision>,
 }
 
 /// Derives insights for an annotation-aware snapshot. The snapshot takes the saved tax
-/// treatments, the card credits that follow a purchase made for someone else, and each
-/// transaction's recurring series identity. `now` and `zone` define the user's calendar day.
+/// treatments, the card credits that follow a purchase made for someone else, each
+/// transaction's recurring series identity, and each repaid purchase's share left yours. `now`
+/// and `zone` define the user's calendar day.
 #[cfg(test)]
 pub fn derive(
     snapshot: &mut Snapshot,
@@ -246,14 +253,25 @@ pub fn derive(
     now: DateTime<Utc>,
     zone: &dyn Zone,
 ) -> Result<Insights, String> {
-    derive_with_documents(snapshot, settings, &[], now, zone)
+    derive_with_documents(
+        snapshot,
+        settings,
+        &benefits::Catalog::from_settings(settings),
+        &[],
+        &[],
+        now,
+        zone,
+    )
 }
 
-/// `derive`, with what Brief read from the user's documents.
+/// `derive`, with the catalog built from `settings`, what Brief read from the user's documents,
+/// and the travel events from the user's own calendars, which trips read and nothing saves.
 pub fn derive_with_documents(
     snapshot: &mut Snapshot,
     settings: &FinanceSettings,
+    catalog: &benefits::Catalog,
     documents: &[crate::documents::Document],
+    travel: &[crate::event_calendar::Event],
     now: DateTime<Utc>,
     zone: &dyn Zone,
 ) -> Result<Insights, String> {
@@ -262,42 +280,28 @@ pub fn derive_with_documents(
             account.tax_treatment = Some(treatment.clone());
         }
     }
-    credits_follow_purchases(
+    let saved = calendar::calendar_date(&snapshot.updated_at, zone);
+    let card_activity = credits_follow_purchases(
         &mut snapshot.transactions,
         &snapshot.accounts,
         settings,
-        &snapshot.updated_at,
-    )?;
+        catalog,
+        saved,
+    );
     for transaction in &mut snapshot.transactions {
         transaction.recurring_id = Some(forecast::recurring_key(transaction));
     }
+    crate::transaction_policy::your_shares(&mut snapshot.transactions);
     people::assign(&mut snapshot.transactions, &settings.people);
-    // Rules run before any total, so an Explained offset already counts as a refund.
-    let explained = crate::evidence::explain(
-        &snapshot.transactions,
-        &snapshot.accounts,
-        documents,
-        settings,
-        zone.date(now),
-    );
-    crate::evidence::apply(&mut snapshot.transactions, &explained.explanations);
     let snapshot = &*snapshot;
     let (transactions, accounts, updated_at) = (
         &snapshot.transactions,
         &snapshot.accounts,
         &snapshot.updated_at,
     );
-    let ended = recurring::ended(&snapshot.recurring_streams, transactions);
     let today = zone.date(now);
-    let mut trips = trips::trips(transactions, today);
-    // Purchases on trips say nothing about where home is.
-    let away = trips
-        .trips
-        .iter()
-        .flat_map(|trip| trip.transaction_ids.iter().cloned())
-        .collect();
-    let evidence =
-        crate::evidence::evidence(explained, transactions, accounts, &away, settings, today);
+    let series = forecast::Series::new(transactions, &account_views(accounts), saved, today);
+    let mut trips = trips::trips(transactions, &trips::reservations::read(travel), today);
     people::trip_companions(
         &mut trips.trips,
         &settings.trip_companions,
@@ -311,7 +315,6 @@ pub fn derive_with_documents(
         other_card_benefits,
         refund_suggestions,
         plan,
-        attention,
         mut brief,
         cash,
         subscriptions,
@@ -326,29 +329,12 @@ pub fn derive_with_documents(
         updated_at,
         now,
         zone,
-        &ended,
         trips,
-        crate::evidence::chapters::baseline(&evidence.chapters, today),
+        &series,
+        catalog,
+        &card_activity,
     );
     let people = people::people(transactions, &settings.people, &trips.trips);
-    // A month that already fell short can't be changed, so its watch note stays with the rule;
-    // an ended job or a missing bonus still asks something of you.
-    brief.needs.extend(
-        evidence
-            .alerts
-            .iter()
-            .filter(|alert| alert.kind != crate::evidence::AlertKind::Watch)
-            .map(|alert| attention::AttentionItem {
-                id: format!("program:{}", alert.id),
-                severity: attention::Severity::Attention,
-                item: attention::Item::ProgramNote {
-                    program: alert.program.clone(),
-                    says: alert.says.clone(),
-                    subject: alert.subject.clone(),
-                },
-            }),
-    );
-    let recurring_check = recurring::check(&snapshot.recurring_streams, &expected, transactions);
     // Statements belong to the saved card, and only once its benefits say it is that card.
     let card = spending_card(accounts, settings);
     let card_statement = statement.as_ref().filter(|_| {
@@ -373,7 +359,14 @@ pub fn derive_with_documents(
     let allocation = allocation::allocation(holdings, accounts);
     let securities =
         allocation::security_holdings(holdings, allocation.as_ref().map(|value| value.total));
-    let mut lots = lots::lots(holdings, trades, today);
+    // Accounts Brief doesn't know, like a statement-only account, are taxable.
+    let taxable = |id: &str| {
+        accounts
+            .iter()
+            .find(|account| account.id == id)
+            .is_none_or(|account| account.taxable())
+    };
+    let mut lots = lots::lots(holdings, trades, &taxable, today);
     for position in &mut lots {
         position.tax_deferred = accounts
             .iter()
@@ -402,26 +395,12 @@ pub fn derive_with_documents(
             transactions,
             trades,
             accounts,
-            positions: &lots,
+            positions: &mut lots,
             harvestable: &harvestable,
             profile: settings.tax_profile.as_ref(),
         },
         today,
     );
-    if let Some(rates) = tax::rates(&taxes) {
-        for position in lots.iter_mut().filter(|position| !position.tax_deferred) {
-            for lot in &mut position.lots {
-                let rate = if lot.long_term {
-                    rates.long_term
-                } else {
-                    rates.short_term
-                };
-                lot.estimated_tax = lot
-                    .gain
-                    .map(|gain| from_minor(minor_units(gain * rate / 100.0)));
-            }
-        }
-    }
     brief.needs.extend(
         taxes
             .wash_windows
@@ -438,28 +417,20 @@ pub fn derive_with_documents(
                 },
             }),
     );
-    // A due bill or deposit that never came, unless its series is ended or its last
-    // transaction was marked reviewed, which is how the reminder is dismissed. A subscription
+    // A due bill or deposit that never came, unless its last transaction was marked
+    // reviewed, which is how the reminder is dismissed. A subscription
     // that stops charging was most likely cancelled, so it asks for nothing.
-    let views = accounts
-        .iter()
-        .map(|account| AccountView {
-            id: account.id.clone(),
-            activity_as_of: account.activity_as_of.clone(),
-            balance_fetched_at: account.balance_fetched_at.clone(),
-        })
-        .collect::<Vec<_>>();
     let reviewed = |id: &str| {
         transactions
             .iter()
             .any(|transaction| transaction.id == id && transaction.reviewed == Some(true))
     };
     brief.needs.extend(
-        forecast::missed_events(transactions, &views, updated_at, today)
+        series
+            .missed()
             .into_iter()
             .filter(|event| {
                 event.kind != forecast::EventKind::Subscription
-                    && !ended.contains(&event.recurring_id)
                     && !reviewed(&event.source_transaction_id)
             })
             .map(|event| attention::AttentionItem {
@@ -523,18 +494,23 @@ pub fn derive_with_documents(
         .extend(documents::needs(&document_insights, documents, today));
     // Pay statements project this year's withholding; last year's W-2s supply the prior-year
     // test once all of them are in.
-    let prior_wages = document_insights
-        .years
-        .iter()
-        .find(|year| year.year == today.year() - 1)
-        .and_then(|year| year.income.as_ref())
-        .filter(|income| income.wages_from == "w2" && income.self_employment == 0.0)
-        .map(|income| income.wages);
+    let income_in = |year: i32| {
+        document_insights
+            .years
+            .iter()
+            .find(|tax_year| tax_year.year == year)
+            .and_then(|tax_year| tax_year.income.as_ref())
+    };
     taxes.withholding = tax::withholding(
-        today.year(),
+        today,
         documents::pay_projections(today.year(), documents),
+        income_in(today.year()).map_or_else(Vec::new, |income| income.uncounted_employers.clone()),
         taxes.years.iter().find(|year| year.year == today.year()),
-        prior_wages,
+        (
+            income_in(today.year()).map_or(0.0, |income| income.self_employment),
+            income_in(today.year() - 1).map_or(0.0, |income| income.self_employment_later),
+        ),
+        income_in(today.year() - 1).filter(|income| income.wages_from == "w2"),
         tax::prior_investment(&taxes, transactions, trades, today),
         settings
             .tax_profile
@@ -559,7 +535,7 @@ pub fn derive_with_documents(
             .as_ref()
             .map_or(&snapshot.net_worth_history, |total| &total.history),
     );
-    let (activity_days, activity_months) = flows::calendar_totals(snapshot);
+    let (activity_days, activity_months) = flows::calendar_totals(snapshot, today);
     let chart_changes = chart_change::changes(
         &chart_change::series(
             snapshot,
@@ -580,10 +556,9 @@ pub fn derive_with_documents(
         .map(|fee| minor_units(fee.offsets))
         .reduce(|total, offsets| total + offsets)
         .map(from_minor);
-    let cards = benefits::Catalog::from_settings(settings);
     let spending_rules = benefits
         .as_ref()
-        .and_then(|card| cards.product(&card.product));
+        .and_then(|card| catalog.product(&card.product));
     let benefit_options = spending_rules
         .map(|rules| {
             let mut options = rules.options();
@@ -603,12 +578,13 @@ pub fn derive_with_documents(
     let mut insights = Insights {
         today,
         computed_at: now.to_rfc3339(),
+        forecast_stale: forecast::stale(saved, today),
         expected,
         statement,
         benefits,
         other_card_benefits,
         fee_offsets,
-        benefit_products: cards
+        benefit_products: catalog
             .products()
             .iter()
             .map(|rules| BenefitOption {
@@ -625,7 +601,6 @@ pub fn derive_with_documents(
         benefit_terms_reviewed: spending_rules.map(|rules| rules.terms_reviewed.clone()),
         refund_suggestions,
         plan,
-        attention,
         brief,
         cash,
         subscriptions,
@@ -633,19 +608,17 @@ pub fn derive_with_documents(
         anomalies,
         trips,
         people,
-        recurring_check,
         spending,
         accounts_total,
         net_worth_parts,
         group_history,
         rollup,
         chart_changes,
-        flows: flows::flows(snapshot),
+        flows: flows::flows(snapshot, today),
         activity_days,
         activity_months,
         returns: returns::returns(performance),
         periods: reconcile::statements(performance, trades, transactions),
-        exposure: reconcile::exposure(performance, holdings),
         allocation,
         securities,
         recap,
@@ -672,7 +645,6 @@ pub fn derive_with_documents(
         },
         movers: lots::movers(holdings),
         agenda: Vec::new(),
-        evidence,
         precision: precision::precision(settings, transactions),
     };
     insights.agenda = agenda::agenda(agenda::Inputs {
@@ -722,7 +694,6 @@ struct Cashflow {
     other_card_benefits: Vec<CardBenefits>,
     refund_suggestions: Vec<refunds::RefundSuggestion>,
     plan: plan::Plan,
-    attention: Vec<attention::AttentionItem>,
     brief: attention::Brief,
     cash: cashline::CashTimeline,
     subscriptions: subscriptions::Subscriptions,
@@ -742,6 +713,7 @@ fn compute(
     now: DateTime<Utc>,
     zone: &dyn Zone,
 ) -> Cashflow {
+    let today = zone.date(now);
     cashflow(
         transactions,
         accounts,
@@ -749,14 +721,18 @@ fn compute(
         updated_at,
         now,
         zone,
-        &std::collections::BTreeSet::new(),
-        trips::trips(transactions, zone.date(now)),
-        None,
+        trips::trips(transactions, &[], today),
+        &forecast::Series::new(
+            transactions,
+            &account_views(accounts),
+            calendar::calendar_date(updated_at, zone),
+            today,
+        ),
+        &benefits::Catalog::from_settings(settings),
+        &BTreeMap::new(),
     )
 }
 
-/// `ended` holds recurring series Plaid reports cancelled; they are not forecast. `baseline`
-/// is where a confirmed chapter starts a new normal for typical spending and usual amounts.
 #[allow(clippy::too_many_arguments)]
 fn cashflow(
     transactions: &[Transaction],
@@ -765,29 +741,14 @@ fn cashflow(
     updated_at: &str,
     now: DateTime<Utc>,
     zone: &dyn Zone,
-    ended: &std::collections::BTreeSet<String>,
     trips: trips::Trips,
-    baseline: Option<NaiveDate>,
+    series: &forecast::Series,
+    cards: &benefits::Catalog,
+    card_activity: &BTreeMap<String, Vec<BenefitActivity>>,
 ) -> Cashflow {
     let today = zone.date(now);
-    let live = |mut events: Vec<forecast::ExpectedEvent>| {
-        events.retain(|event| !ended.contains(&event.recurring_id));
-        events
-    };
-    let views = accounts
-        .iter()
-        .map(|account| AccountView {
-            id: account.id.clone(),
-            activity_as_of: account.activity_as_of.clone(),
-            balance_fetched_at: account.balance_fetched_at.clone(),
-        })
-        .collect::<Vec<_>>();
-    let expected = live(forecast::expected_events(
-        transactions,
-        &views,
-        updated_at,
-        today,
-    ));
+    let saved = calendar::calendar_date(updated_at, zone);
+    let expected = series.expected();
     let card = spending_card(accounts, settings);
     let card_transactions = card
         .map(|card| {
@@ -797,18 +758,13 @@ fn cashflow(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let statement = card
-        .and_then(|card| statement::cycle(&card_transactions, updated_at, card.liability.as_ref()));
+    let statement = card.zip(saved).and_then(|(card, saved)| {
+        statement::cycle(&card_transactions, saved, card.liability.as_ref())
+    });
     let now_iso = now.to_rfc3339();
     // Charges recurring series should make through December, for planning benefit credits.
     let year_end = NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap_or(today);
-    let upcoming = live(forecast::forecast_within(
-        transactions,
-        &views,
-        updated_at,
-        today,
-        (year_end - today).num_days().max(0),
-    ));
+    let upcoming = series.within((year_end - today).num_days().max(0));
     // Benefits for one card under one product's rules.
     let card_benefits = |card: &Account, rules: &benefits::RuleSet| {
         let own = transactions
@@ -816,7 +772,13 @@ fn cashflow(
             .filter(|transaction| transaction.account_id.as_deref() == Some(card.id.as_str()))
             .collect::<Vec<_>>();
         let rules = &rules.for_card(&own);
-        let activity = rules.activity(&own, updated_at);
+        // What `credits_follow_purchases` read already; reading a card's activity ignores whose
+        // money a row is, which it changed.
+        let activity = card_activity.get(&card.id).cloned().unwrap_or_else(|| {
+            saved
+                .map(|saved| rules.activity(&own, saved))
+                .unwrap_or_default()
+        });
         let history_start = own
             .iter()
             .filter_map(|transaction| calendar::transaction_date(transaction.posted_date()))
@@ -882,8 +844,7 @@ fn cashflow(
             activity,
         }
     };
-    let cards = benefits::Catalog::from_settings(settings);
-    let tracked = tracked_cards(accounts, settings, &cards);
+    let tracked = tracked_cards(accounts, settings, cards);
     let is_spending_card = |account: &Account| card.is_some_and(|card| card.id == account.id);
     let benefits = tracked
         .iter()
@@ -894,37 +855,33 @@ fn cashflow(
         .filter(|(account, _)| !is_spending_card(account))
         .map(|(account, rules)| card_benefits(account, rules))
         .collect::<Vec<_>>();
-    let plan = plan::plan(transactions, accounts, &expected, baseline, today);
+    let horizon = series.within(cashline::HORIZON_DAYS);
+    let cash = cashline::timeline(accounts, &horizon, today);
+    let plan = plan::plan(transactions, &cash, today);
     let context = attention::Context {
         today,
         spending_account_id: card.map(|card| card.id.as_str()),
         statement: statement.as_ref(),
-        plan: &plan,
+        cash: &cash,
     };
-    let attention = attention::attention(context);
-    let horizon = live(forecast::forecast_within(
-        transactions,
-        &views,
-        updated_at,
-        today,
-        cashline::HORIZON_DAYS,
-    ));
-    let cash = cashline::timeline(accounts, &horizon, &settings.planned_chapters, today);
-    let year_ahead = live(forecast::forecast_within(
-        transactions,
-        &views,
-        updated_at,
-        today,
-        subscriptions::HORIZON_DAYS,
-    ));
-    let subscriptions = subscriptions::subscriptions(&year_ahead, transactions);
+    let year_ahead = series.within(subscriptions::HORIZON_DAYS);
+    let credited = benefits
+        .iter()
+        .chain(&other_card_benefits)
+        .flat_map(|card| &card.activity)
+        .filter_map(|item| match item.credit {
+            Some(benefits::PurchaseCredit::Credited { amount }) => Some((item.id.as_str(), amount)),
+            _ => None,
+        })
+        .collect();
+    let subscriptions = subscriptions::subscriptions(&year_ahead, transactions, &credited);
     let credit = credit::credit(
         accounts,
         card.zip(statement.as_ref())
             .map(|(card, cycle)| (card.id.as_str(), cycle)),
         today,
     );
-    let anomalies = anomalies::anomalies(transactions, baseline, today);
+    let anomalies = anomalies::anomalies(transactions, today);
     let mut brief = attention::Brief {
         needs: attention::needs(
             context,
@@ -940,7 +897,6 @@ fn cashflow(
                 })
                 .collect::<Vec<_>>(),
             &settings.hidden_benefit_ids,
-            &cash,
             &credit,
             &anomalies,
         ),
@@ -948,8 +904,8 @@ fn cashflow(
     brief.needs.extend(attention::inferred(attention::Signals {
         today,
         transactions,
-        new_series: &forecast::new_series(transactions, &year_ahead, today),
-        pay: &forecast::pay_changes(transactions, &year_ahead, today),
+        new_series: &series.new_series(&year_ahead),
+        pay: &series.pay_changes(&year_ahead),
         subscriptions: &subscriptions,
         anomalies: &anomalies,
     }));
@@ -961,7 +917,6 @@ fn cashflow(
         other_card_benefits,
         refund_suggestions: refunds::suggestions(transactions, today),
         plan,
-        attention,
         brief,
         cash,
         subscriptions,
@@ -1002,26 +957,31 @@ fn tracked_cards<'a, 'c>(
 }
 
 /// A card credit belongs to whoever its purchase was for: a credit paired with a purchase made
-/// for someone else, and a reversal of that credit, are someone else's money too.
+/// for someone else, and a reversal of that credit, are someone else's money too. Returns each
+/// tracked card's activity, by account, for the benefits read later.
 fn credits_follow_purchases(
     transactions: &mut [Transaction],
     accounts: &[Account],
     settings: &FinanceSettings,
-    updated_at: &str,
-) -> Result<(), String> {
+    cards: &benefits::Catalog,
+    saved: Option<NaiveDate>,
+) -> BTreeMap<String, Vec<BenefitActivity>> {
+    let mut read = BTreeMap::new();
+    let Some(saved) = saved else {
+        return read;
+    };
     let mut others = transactions
         .iter()
         .filter(|transaction| transaction.other)
         .map(|transaction| transaction.id.clone())
         .collect::<std::collections::HashSet<_>>();
     let mut follow = Vec::new();
-    let cards = benefits::Catalog::from_settings(settings);
-    for (card, rules) in tracked_cards(accounts, settings, &cards) {
+    for (card, rules) in tracked_cards(accounts, settings, cards) {
         let own = transactions
             .iter()
             .filter(|transaction| transaction.account_id.as_deref() == Some(card.id.as_str()))
             .collect::<Vec<_>>();
-        let activity = rules.for_card(&own).activity(&own, updated_at);
+        let activity = rules.for_card(&own).activity(&own, saved);
         // Credits first, so a reversal can follow the credit it undoes.
         for kind in [
             benefits::ActivityKind::Credit,
@@ -1037,19 +997,20 @@ fn credits_follow_purchases(
                 }
             }
         }
+        read.insert(card.id.clone(), activity);
     }
     for transaction in transactions.iter_mut() {
+        // An unclassified row can't be marked; it shouldn't cost every other insight.
+        let Some(classification) = transaction.classification.as_mut() else {
+            continue;
+        };
         if !follow.contains(&transaction.id) {
             continue;
         }
-        let classification = transaction
-            .classification
-            .as_mut()
-            .ok_or("Unclassified transaction")?;
         crate::transaction_policy::owe(classification, transaction.amount);
         transaction.other = true;
     }
-    Ok(())
+    read
 }
 
 /// Spending and benefits use only the explicitly saved credit account, never ordering.

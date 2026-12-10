@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useId, useMemo, useState } from 'react'
 
 import { useViewportScroll } from '../hooks/use-viewport-scroll'
 import { accountDisplayName } from '../lib/account-names'
@@ -22,21 +22,22 @@ import type { FinanceSnapshot } from '../lib/schema'
 import { AccountMark } from './account-mark'
 import { ActivityList } from './activity-list'
 import { HoldingEarnings } from './holding-earnings'
-import { ChevronRight, ReceiptText, X } from './icons'
+import { ReceiptText, X } from './icons'
 import { useObjectDetailsAction } from './object-details'
 import { SecurityMark } from './security-mark'
 import { SettingsLink } from './settings-dialog'
+import { TransactionDialog } from './transaction-dialog'
 import { Button, Card, EmptyState, Metric, ScrollCueCard, SectionHeading } from './ui'
 import { Dialog, dialogAutofocus } from './ui/dialog'
+
+/** Pooled instruments, which have no earnings dates of their own. */
+export const isFundKind = (kind: string | null | undefined) =>
+  /^(etf|mutual ?_?fund|fund|cef|index)$/i.test(kind?.trim() ?? '')
 
 /**
  * What you own of one security, in a card beside its price: worth and weight, gain, shares,
  * and cost. Taxes matter when deciding to sell, not on every look, so they open on request.
  */
-/** Pooled instruments, which have no earnings dates of their own. */
-export const isFundKind = (kind: string | null | undefined) =>
-  /^(etf|mutual ?_?fund|fund|cef|index)$/i.test(kind?.trim() ?? '')
-
 export function PositionCard({
   data,
   ticker,
@@ -53,6 +54,8 @@ export function PositionCard({
   const dividends = data.insights?.dividends.securities.find(
     (item) => item.ticker.toUpperCase() === ticker.toUpperCase(),
   )
+  // A payer held where shares aren't reported has income Rust can't count.
+  const dividendsUncounted = data.insights?.dividends.uncounted.includes(ticker.toUpperCase())
   const vested = detail.vestedShares
   const bond = held.find(({ fixedIncome }) => fixedIncome)?.fixedIncome
   const option = held.find((holding) => holding.option)?.option
@@ -151,10 +154,13 @@ export function PositionCard({
                   {dividends.yieldPercent != null
                     ? `/yr · ${formatRate(dividends.yieldPercent)} yield`
                     : '/yr'}
+                  {dividendsUncounted ? ' · more where shares are unknown' : ''}
                 </small>
               </>
             }
           />
+        ) : dividendsUncounted ? (
+          <Metric label="Dividend income" value="Unavailable: shares unknown" />
         ) : null}
         {dividends?.next ? (
           <Metric
@@ -203,7 +209,6 @@ export function PositionCard({
         )}
       </div>
       {descriptors.length ? <p className="portfolio-note">{descriptors.join(' · ')}</p> : null}
-      <PositionAccounts data={data} ticker={ticker} />
       <div className="position-card-action">
         <Button
           type="button"
@@ -228,75 +233,15 @@ export function PositionCard({
 }
 
 /**
- * The position's parts, one per account, behind a disclosure: shown only when the security is
- * held in more than one account, since one account's part is the whole position above.
+ * Where one security is held, each account with its part of the position. With several
+ * accounts each part's gain shows too; with one it is the position's, already above. Cost
+ * basis is on the account's page, a click away.
  */
-function PositionAccounts({ data, ticker }: { data: FinanceSnapshot; ticker: string }) {
-  const detailsRef = useRef<HTMLDetailsElement>(null)
-  const parts = holdingDetail(data, ticker).accounts
-  const several = parts.length > 1
-  useRegisterActions(
-    useMemo<AppAction[]>(
-      () =>
-        several
-          ? [
-              {
-                id: 'holding.accounts.toggle',
-                title: 'Show the position by account',
-                search: 'holding position accounts split breakdown',
-                group: 'View',
-                scope: 'page',
-                bindings: [{ sequence: ['i'], label: 'I' }],
-                run: () => {
-                  const details = detailsRef.current
-                  if (details) details.open = !details.open
-                },
-              },
-            ]
-          : [],
-      [several],
-    ),
-  )
-  if (!several) return null
-  const names = financeSettings(data).accountNames
-  const accountName = (id: string) =>
-    accountDisplayName(id, data.accounts.find((account) => account.id === id)?.name ?? id, names)
-  return (
-    <details ref={detailsRef} className="account-details-more position-accounts">
-      <summary data-command="holding.accounts.toggle">{`In ${parts.length} accounts`}</summary>
-      <table className="financial-table" aria-label={`Your ${ticker} position by account`}>
-        <thead>
-          <tr>
-            <th scope="col">Account</th>
-            <th scope="col">Shares</th>
-            <th scope="col">Value</th>
-            <th scope="col">Cost basis</th>
-            <th scope="col">Gain</th>
-          </tr>
-        </thead>
-        <tbody>
-          {parts.map((part) => (
-            <tr key={part.accountId}>
-              <th scope="row">{accountName(part.accountId)}</th>
-              <td>{formatShares(part.shares)}</td>
-              <td className="sensitive-value">{formatCurrency(part.value)}</td>
-              <td className="sensitive-value">{formatCurrency(part.costBasis)}</td>
-              <td className={`sensitive-value ${valueTone(part.unrealizedGain)}`}>
-                {formatCurrency(part.unrealizedGain)}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </details>
-  )
-}
-
-/** Where one security is held, each account with its part of the position. */
 export function HoldingAccounts({ data, ticker }: { data: FinanceSnapshot; ticker: string }) {
   const detail = holdingDetail(data, ticker)
   const names = financeSettings(data).accountNames
   const accountIds = detail.accounts.map(({ accountId }) => accountId)
+  const several = accountIds.length > 1
   return (
     <Card className="holding-detail-card holding-accounts-card">
       <SectionHeading title="Held in" />
@@ -312,7 +257,7 @@ export function HoldingAccounts({ data, ticker }: { data: FinanceSnapshot; ticke
             return (
               <Link
                 key={id}
-                className="account-row"
+                className="list-row account-row"
                 to="/accounts"
                 search={{ account: id }}
                 data-keyboard-row
@@ -331,9 +276,21 @@ export function HoldingAccounts({ data, ticker }: { data: FinanceSnapshot; ticke
                   <strong className="sensitive-value" data-copy-amount>
                     {formatCurrency(position?.value)}
                   </strong>
-                  <small>{formatShares(position?.shares)} shares</small>
+                  <small>
+                    {formatShares(position?.shares)} shares
+                    {several && position?.unrealizedGain != null ? (
+                      <>
+                        {' · '}
+                        <span
+                          className={`sensitive-value ${valueTone(position.unrealizedGain)}`}
+                          aria-label={`${formatSignedCurrency(position.unrealizedGain)} gain`}
+                        >
+                          {formatSignedCurrency(position.unrealizedGain)}
+                        </span>
+                      </>
+                    ) : null}
+                  </small>
                 </span>
-                <ChevronRight size={15} aria-hidden="true" />
               </Link>
             )
           })}
@@ -511,7 +468,12 @@ export function SecurityTaxes({ data, ticker }: { data: FinanceSnapshot; ticker:
                 <tbody>
                   {position.lots.map((lot) => (
                     <tr key={`${lot.acquired}:${lot.units}:${lot.cost}`}>
-                      <th scope="row">{formatDay(lot.acquired)}</th>
+                      <th scope="row">
+                        {formatDay(lot.acquired)}
+                        {lot.holdingStart !== lot.acquired ? (
+                          <small>Held from {formatDay(lot.holdingStart)} by a wash sale</small>
+                        ) : null}
+                      </th>
                       <td className="sensitive-value">{formatShares(lot.units)}</td>
                       <td className="sensitive-value">{formatCurrency(lot.cost)}</td>
                       <td className={`sensitive-value ${valueTone(lot.gain)}`}>
@@ -528,7 +490,10 @@ export function SecurityTaxes({ data, ticker }: { data: FinanceSnapshot; ticker:
                 </tbody>
               </table>
               {position.coverage === 'partial' ? (
-                <small>{`${formatShares(position.untrackedUnits)} shares untracked; figures cover the rest.`}</small>
+                <small>
+                  <span className="sensitive-value">{formatShares(position.untrackedUnits)}</span>{' '}
+                  shares untracked; figures cover the rest.
+                </small>
               ) : null}
             </section>
           )
@@ -536,6 +501,9 @@ export function SecurityTaxes({ data, ticker }: { data: FinanceSnapshot; ticker:
       )}
       <p className="portfolio-note">
         FIFO estimate; your broker may differ.{' '}
+        {withTax && !taxes?.years[0]?.estimate?.carryIn
+          ? 'Tax if sold leaves out any loss carried from last year. '
+          : null}
         {taxes?.hasProfile ? null : (
           <SettingsLink target="tax-filing-status">Add tax profile</SettingsLink>
         )}{' '}
@@ -549,14 +517,22 @@ export function SecurityTaxes({ data, ticker }: { data: FinanceSnapshot; ticker:
 
 export function HoldingActivity({ data, ticker }: { data: FinanceSnapshot; ticker: string }) {
   const activityScrollRef = useViewportScroll(48)
-  const activities = buildActivities(
-    {
-      transactions: [],
-      trades: data.trades.filter((trade) => trade.ticker === ticker),
-      updatedAt: data.updatedAt,
-    },
-    financeSettings(data).accountNames,
+  const accountNames = financeSettings(data).accountNames
+  // Live prices project a new snapshot every tick; the trades they leave alone aren't rebuilt.
+  const activities = useMemo(
+    () =>
+      buildActivities(
+        {
+          transactions: [],
+          trades: data.trades.filter((trade) => trade.ticker === ticker),
+          updatedAt: data.updatedAt,
+        },
+        accountNames,
+      ),
+    [data.trades, data.updatedAt, ticker, accountNames],
   )
+  const [opened, setOpened] = useState<string>()
+  const open = useCallback((activity: { id: string }) => setOpened(activity.id), [])
   return (
     <ScrollCueCard className="holding-detail-card" scrollSelector=".holding-activity-scroll">
       <SectionHeading title="Activity" />
@@ -571,8 +547,15 @@ export function HoldingActivity({ data, ticker }: { data: FinanceSnapshot; ticke
           activities={activities}
           referenceIso={data.updatedAt}
           emptyMessage={`No imported activity linked to ${ticker || 'this holding'}.`}
+          onOpen={open}
+          selectedId={opened}
         />
       </div>
+      <TransactionDialog
+        activity={activities.find(({ id }) => id === opened)}
+        data={data}
+        onClose={() => setOpened(undefined)}
+      />
     </ScrollCueCard>
   )
 }

@@ -1,7 +1,13 @@
 import { accountDisplayName, type AccountDisplayNames } from './account-names'
 import { activityBenefitNote, type ActivityBenefitNote } from './benefit-copy'
-import { daysBetween } from './dates'
-import { asciiMinus, displayCase, formatCalendarDate, formatCurrency } from './format'
+import { daysBetween, localDateKey } from './dates'
+import {
+  amountsHidden,
+  asciiMinus,
+  displayCase,
+  formatCalendarDate,
+  formatCurrency,
+} from './format'
 import { stockLogoUrl, transactionLogoUrl } from './logos'
 import { inferredNeedSubjects } from './needs'
 import { placeLabel } from './places'
@@ -212,17 +218,36 @@ export function activityMethod(activity: ActivityItem) {
   return paymentChannelLabel(activity.paymentChannel)
 }
 
-/** The time of purchase as the clock read where it happened, or nothing when unknown. */
-export function activityTime(activity: Pick<ActivityItem, 'occurredAt'>) {
-  const time = activity.occurredAt && /T(\d{2}):(\d{2})/.exec(activity.occurredAt)
-  if (!time) return ''
-  const hour = Number(time[1])
-  return `${hour % 12 || 12}:${time[2]} ${hour < 12 ? 'AM' : 'PM'}`
+/**
+ * The time of purchase as the clock read where it happened, or nothing when unknown. A UTC
+ * instant (Plaid's, ending `Z`) reads in this Mac's zone, and only when that falls on the
+ * purchase's own `date`, since a bank that sends a bare date as a time would read a day off.
+ */
+export function activityTime(activity: Pick<ActivityItem, 'occurredAt'> & { date?: string }) {
+  const at = activity.occurredAt
+  if (at?.endsWith('Z')) {
+    const instant = Date.parse(at)
+    if (Number.isNaN(instant)) return ''
+    if (activity.date && localDateKey(instant / 1000) !== transactionDateKey(activity.date))
+      return ''
+    const local = new Date(instant)
+    return clockTime(local.getHours(), String(local.getMinutes()).padStart(2, '0'))
+  }
+  const time = at && /T(\d{2}):(\d{2})/.exec(at)
+  return time ? clockTime(Number(time[1]), time[2]!) : ''
 }
 
-export function activityMatchesSearch(activity: ActivityItem, query: string) {
-  const text = query.trim().toLocaleLowerCase()
-  if (!text) return true
+const clockTime = (hour: number, minutes: string) =>
+  `${hour % 12 || 12}:${minutes} ${hour < 12 ? 'AM' : 'PM'}`
+
+type SearchText = { masked: boolean; fields: Record<string, string>; all: string }
+// Each keystroke searches every row, so a row's text is built once per privacy setting.
+const searchTexts = new WeakMap<ActivityItem, SearchText>()
+
+function searchText(activity: ActivityItem) {
+  const masked = amountsHidden()
+  const held = searchTexts.get(activity)
+  if (held?.masked === masked) return held
   const fields = {
     description: `${activity.title} ${activity.description ?? ''}`,
     account: activity.account ?? '',
@@ -234,15 +259,26 @@ export function activityMatchesSearch(activity: ActivityItem, query: string) {
     amount: `${activity.amount} ${formatCurrency(activity.amount)} ${asciiMinus(formatCurrency(activity.amount))}`,
     date: activity.date,
   }
-  const [scoped, field, value = ''] =
+  const text: SearchText = {
+    masked,
+    fields,
+    all: `${Object.values(fields).join(' ')} ${activity.detail}`.toLocaleLowerCase(),
+  }
+  searchTexts.set(activity, text)
+  return text
+}
+
+export function activityMatchesSearch(activity: ActivityItem, query: string) {
+  const text = query.trim().toLocaleLowerCase()
+  if (!text) return true
+  const [scoped, field = '', value = ''] =
     /^(description|account|category|tag|person|method|location|amount|date):\s*(.*)$/.exec(text) ??
     []
   if (scoped && !value.trim()) return false
-  const source = scoped
-    ? (Object.entries(fields).find(([name]) => name === field)?.[1] ?? '')
-    : `${Object.values(fields).join(' ')} ${activity.detail}`
+  const { fields, all } = searchText(activity)
+  const source = scoped ? (fields[field] ?? '').toLocaleLowerCase() : all
   const terms = (scoped ? value : text).split(/\s+/).filter(Boolean)
-  return terms.every((term) => source.toLocaleLowerCase().includes(term))
+  return terms.every((term) => source.includes(term))
 }
 
 export function linkedAccountIds(
@@ -296,7 +332,9 @@ export function buildActivities(
   externalLogosEnabled = false,
 ): ActivityItem[] {
   const benefitActivity = new Map(
-    (data.insights?.benefits?.activity ?? []).map((item) => [item.id, item]),
+    [data.insights?.benefits, ...(data.insights?.otherCardBenefits ?? [])].flatMap((card) =>
+      (card?.activity ?? []).map((item) => [item.id, item] as const),
+    ),
   )
   const transactionsById = new Map(data.transactions.map((item) => [item.id, item]))
   const peopleNames = new Map((data.settings?.people ?? []).map(({ id, name }) => [id, name]))

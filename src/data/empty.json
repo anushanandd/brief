@@ -8,10 +8,6 @@
   "accountBalanceHistory": [],
   "holdings": [],
   "trades": [],
-  "spending": {
-    "monthTotal": 0,
-    "categories": []
-  },
   "accountMovements": [],
   "transactions": []
 }

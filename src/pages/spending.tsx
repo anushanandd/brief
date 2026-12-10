@@ -3,7 +3,13 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { PagedActivityList } from '../components/activity-list'
 import { CardBenefits } from '../components/card-benefits'
-import { SpendingBarChart } from '../components/charts'
+import {
+  ExpandableChart,
+  expandOnClick,
+  expandOnEnter,
+  SpendingBarChart,
+  useWheelSteps,
+} from '../components/charts'
 import { PageError, PageLoading } from '../components/data-state'
 import { ChevronRight, X } from '../components/icons'
 import { MerchantGroups, type MerchantGroup } from '../components/merchant-groups'
@@ -22,6 +28,7 @@ import {
   SectionHeading,
 } from '../components/ui'
 import { WorkspaceHeader } from '../components/workspace-header'
+import { useAmountsHidden } from '../hooks/use-amounts-hidden'
 import { useFinance } from '../hooks/use-finance'
 import {
   type SpendingBreakdown,
@@ -32,7 +39,7 @@ import { useSpendingPeriod } from '../hooks/use-spending-period'
 import { useViewportScroll } from '../hooks/use-viewport-scroll'
 import { accountDisplayName } from '../lib/account-names'
 import { buildActivities, type ActivityItem } from '../lib/activity'
-import { daysBetween } from '../lib/dates'
+import { daysBetween, snapshotToday } from '../lib/dates'
 import { financeSettings } from '../lib/finance-settings'
 import {
   formatCalendarDate,
@@ -41,7 +48,7 @@ import {
   pluralize,
   formatDay,
 } from '../lib/format'
-import { getExternalLogosEnabled } from '../lib/logos'
+import { useExternalLogosEnabled } from '../lib/logos'
 import type { SpendingOwner } from '../lib/schema'
 import {
   allSpendingAccounts,
@@ -200,7 +207,8 @@ export function SpendingPage() {
   // Both lists reach the foot of the window, so neither card ends in a blank band.
   const activityScrollRef = useViewportScroll()
   const merchantScrollRef = useViewportScroll()
-  const referenceIso = data?.updatedAt ?? new Date().toISOString()
+  // The columns reach the foot of the window too, so the companion's benefits fill it.
+  const columnsRef = useViewportScroll(36, 'minHeight')
   // Statement boundaries come from the issuer or native autopay evidence for this card.
   const statement =
     account && data?.insights?.benefits?.accountId === account.id
@@ -222,7 +230,9 @@ export function SpendingPage() {
   const canCompareTypical = period !== 0 && periodCategories.some(({ typical }) => typical != null)
   const comparison = canCompareTypical ? chosenComparison : 'previous'
 
-  useSpendingActions({
+  // Back stops where the saved history does, and waits for the period it is leaving.
+  const hasEarlier = Boolean(detail?.earlier) && !periodQuery.isPlaceholderData
+  const spendingActions = useSpendingActions({
     accounts: accountChoices,
     account: account?.id ?? allSpendingAccounts,
     chooseAccount,
@@ -233,8 +243,7 @@ export function SpendingPage() {
     focus,
     period,
     periodOffset,
-    // Back stops where the saved history does, and waits for the period it is leaving.
-    hasEarlier: Boolean(detail?.earlier) && !periodQuery.isPlaceholderData,
+    hasEarlier,
     choosePeriod,
     setPeriodOffset,
     clearFocus,
@@ -244,11 +253,57 @@ export function SpendingPage() {
     breakdown,
     setBreakdown,
   })
+  // Scrolling over the chart steps through its periods, as [ and ] do.
+  const [chartRegion, setChartRegion] = useState<HTMLDivElement | null>(null)
+  const [expandedRegion, setExpandedRegion] = useState<HTMLDivElement | null>(null)
+  const stepPeriod = (direction: -1 | 1) => {
+    if (direction < 0 ? period !== 0 && hasEarlier : periodOffset < 0)
+      setPeriodOffset((current) => Math.min(0, current + direction))
+  }
+  useWheelSteps(chartRegion, stepPeriod)
+  useWheelSteps(expandedRegion, stepPeriod)
+  // Built once per period, since scrubbing the chart renders the page for every day it crosses.
+  // Activities carry formatted amounts, so screen privacy builds them again.
+  const amountsHidden = useAmountsHidden()
+  const externalLogosEnabled = useExternalLogosEnabled()
+  const activityById = useMemo(() => {
+    if (!data) return new Map<string, ActivityItem>()
+    // Every transaction in the period, so the charts can name any purchase they mark.
+    const listedIds = new Set(detail?.transactionIds)
+    const activities = buildActivities(
+      {
+        ...data,
+        transactions: data.transactions.filter(({ id }) => listedIds.has(id)),
+        trades: [],
+      },
+      names,
+      externalLogosEnabled,
+    )
+    return new Map(activities.map((activity) => [activity.id, activity]))
+  }, [data, detail?.transactionIds, names, externalLogosEnabled, amountsHidden])
+  // Built from the snapshot's own transaction, so the dialog reads as it does on Activity
+  // whichever spending this page counts.
+  const openedId = opened?.id
+  const openedActivity = useMemo(
+    () =>
+      data && openedId
+        ? buildActivities(
+            {
+              ...data,
+              transactions: data.transactions.filter(({ id }) => `spending:${id}` === openedId),
+              trades: [],
+            },
+            names,
+            externalLogosEnabled,
+          )[0]
+        : undefined,
+    [data, openedId, names, externalLogosEnabled, amountsHidden],
+  )
 
   if (query.isLoading || (options.length > 0 && periodQuery.isLoading)) return <PageLoading />
   if (query.isError || periodQuery.isError || !data) return <PageError />
 
-  const today = data.insights?.today ?? referenceIso.slice(0, 10)
+  const today = snapshotToday(data)
   const start = detail?.start ?? today
   const end = detail?.end ?? today
   const basis = detail?.kind === 'statement' ? 'statement' : 'calendar'
@@ -295,14 +350,6 @@ export function SpendingPage() {
     period === 'statement' && basis !== 'statement'
       ? 'month'
       : spendingPeriodOptions.find((option) => option.value === period)!.unit
-  // Every transaction in the period, so the charts can name any purchase they mark.
-  const listedIds = new Set(detail?.transactionIds)
-  const activities = buildActivities(
-    { ...data, transactions: data.transactions.filter(({ id }) => listedIds.has(id)), trades: [] },
-    names,
-    getExternalLogosEnabled(),
-  )
-  const activityById = new Map(activities.map((activity) => [activity.id, activity]))
   const activitiesFor = (ids: readonly string[]) =>
     ids.flatMap((id) => activityById.get(`spending:${id}`) ?? [])
   // Your own spending still sums everything on the card, so its statement balance stays whole,
@@ -321,19 +368,6 @@ export function SpendingPage() {
     if (document.activeElement instanceof HTMLElement) opener.current = document.activeElement
     setOpened({ id: activity.id, list: list.map(({ id }) => id) })
   }
-  // Built from the snapshot's own transaction, so the dialog reads as it does on Activity
-  // whichever spending this page counts.
-  const openedActivity = opened
-    ? buildActivities(
-        {
-          ...data,
-          transactions: data.transactions.filter(({ id }) => `spending:${id}` === opened.id),
-          trades: [],
-        },
-        names,
-        getExternalLogosEnabled(),
-      )[0]
-    : undefined
   // Rows the chart highlights stay rendered so the list can show them.
   const highlightedThrough =
     linked?.from === 'chart'
@@ -383,183 +417,194 @@ export function SpendingPage() {
         current="/spending"
         period={period}
         spendingAccount={search.account}
+        owner={owner}
       />
       {!options.length ? (
         <SpendingAccountEmptyState />
       ) : (
-        <div className="spending-overview-grid">
+        <div ref={columnsRef} className="spending-overview-grid">
           <div className="spending-main">
             <Card className="workspace-brief-card spending-brief-card spending-hero-card">
-              <section
-                className="spending-total-panel"
-                aria-keyshortcuts={`${hasStatements ? 'S ' : ''}W M Q Y A ${hasOthers ? 'F ' : ''}ArrowLeft ArrowRight`}
-              >
-                <header className="workspace-brief-heading">
-                  <div>
-                    <div className="spending-balance-stack">
-                      <h2
-                        className="balance-label"
-                        aria-description={
-                          basis === 'statement'
-                            ? statement?.source === 'issuer'
-                              ? 'Period from issuer-reported statement dates'
-                              : 'Period inferred from recurring posted autopay dates'
-                            : undefined
-                        }
-                      >
-                        {focus ? (
-                          `${periodLabel} · ${focus}`
-                        ) : statementBalance != null ? (
-                          <>
-                            {periodOffset === 0 ? 'Balance ' : `${periodLabel} · balance `}
-                            <span className="sensitive-value">
-                              {formatProseCurrency(statementBalance)}
-                            </span>
-                            {closingLabel}
-                          </>
-                        ) : (
-                          `${periodLabel}${closingLabel}`
-                        )}
-                      </h2>
-                      <AnimatedCurrency className="hero-number" value={figures?.total} />
-                    </div>
-                    <div className="chart-summary-row">
-                      {spendingChange != null ? (
-                        <ChartChange
-                          amount={spendingChange}
-                          percent={figures?.changePct ?? null}
-                          favorable="decrease"
-                          ariaLabel="Change versus prior period"
-                        />
-                      ) : null}
-                      {figures ? (
-                        <span className="spending-daily-average sensitive-value">
-                          {`${formatProseCurrency(figures.daily)} a day`}
-                        </span>
-                      ) : null}
-                      {historyStart ? (
-                        <span className="spending-daily-average">
-                          {`Card history starts ${formatMonthYear(historyStart)}`}
-                        </span>
-                      ) : null}
-                      {focus ? (
-                        <button
-                          type="button"
-                          className="spending-focus-chip"
-                          onClick={clearFocus}
-                          aria-label={`Show all categories instead of ${focus}`}
-                          aria-keyshortcuts="Escape"
-                        >
-                          <i style={{ background: focusColor }} aria-hidden="true" />
-                          {focus}
-                          <X size={12} aria-hidden="true" />
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                  <span className="spending-heading-controls">
-                    {options.length > 1 ? (
-                      <ChartRangeSelect
-                        command="spending.account."
-                        label={`Spending account. Showing: ${accountChoices.find(({ value }) => value === (account?.id ?? allSpendingAccounts))?.label}`}
-                        options={accountChoices.map(({ value, label }) => ({
-                          label,
-                          accessibleLabel: label,
-                          value,
-                        }))}
-                        value={account?.id ?? allSpendingAccounts}
-                        onValueChange={chooseAccount}
-                      />
-                    ) : null}
-                    {hasOthers ? (
-                      <ChartRangeSelect
-                        command="spending.for."
-                        label={`Whose spending. Showing: ${spendingOwnerOptions.find(({ value }) => value === owner)!.label}`}
-                        options={spendingOwnerOptions.map(({ value, label }) => ({
-                          label,
-                          accessibleLabel: label,
-                          value,
-                        }))}
-                        value={owner}
-                        onValueChange={setOwner}
-                      />
-                    ) : null}
-                    <ChartRangeSelect
-                      command="spending.period."
-                      label={`Spending range. Active period: ${periodLabel}`}
-                      options={
-                        hasStatements
-                          ? spendingPeriodIndicators
-                          : spendingPeriodIndicators.filter(({ value }) => value !== 'statement')
-                      }
-                      value={period}
-                      onValueChange={choosePeriod}
-                    />
-                  </span>
-                </header>
-                <div
-                  className="spending-chart-region"
-                  role="region"
-                  aria-label="Spending chart"
-                  tabIndex={0}
-                  data-range-focus-region
-                >
-                  {period === 0 ? (
-                    <SpendingBarChart
-                      data={bars}
-                      label={focus ? `${periodLabel} · ${focus}` : periodLabel}
-                      categories={
-                        focus
-                          ? chartCategories.filter(({ name }) => name === focus)
-                          : chartCategories
-                      }
-                      activities={activityById}
-                    />
-                  ) : (
-                    <SpendingPaceChart
-                      pace={pace}
-                      color={focusColor}
-                      highlightedIds={linked?.from === 'list' ? linked.ids : undefined}
-                      onSelectRange={(from, to) =>
-                        void navigate({
-                          to: '/activities',
-                          search: {
-                            account: account?.id,
-                            category: focus ?? undefined,
-                            for: hasOthers && owner !== 'all' ? owner : undefined,
-                            from,
-                            to,
-                          },
-                        })
-                      }
-                      onScrubDay={(ids) =>
-                        setLinked(ids ? { ids: new Set(ids), from: 'chart' } : null)
-                      }
-                      currentLabel={periodOffset === 0 ? `This ${unit}` : `Selected ${unit}`}
-                      previousLabel={periodOffset === 0 ? `Last ${unit}` : `Prior ${unit}`}
-                      activities={activityById}
-                    />
-                  )}
-                </div>
-                {period === 0 && chartCategories.length ? (
-                  <ul
-                    className="analytics-legend bar-chart-legend"
-                    aria-label="Chart legend"
-                    tabIndex={0}
+              <ExpandableChart title="Spending" actions={spendingActions}>
+                {(expanded, expand) => (
+                  <section
+                    className="spending-total-panel"
+                    aria-keyshortcuts={`${hasStatements ? 'S ' : ''}W M Q Y A ${hasOthers ? 'F ' : ''}ArrowLeft ArrowRight`}
                   >
-                    {chartCategories.map(({ name, color }) => (
-                      <li key={name}>
-                        <i
-                          className="analytics-category-dot"
-                          style={{ background: color }}
-                          aria-hidden="true"
+                    <header className="workspace-brief-heading">
+                      <div>
+                        <div className="spending-balance-stack">
+                          <h2
+                            className="balance-label"
+                            aria-description={
+                              basis === 'statement'
+                                ? statement?.source === 'issuer'
+                                  ? 'Period from issuer-reported statement dates'
+                                  : 'Period inferred from recurring posted autopay dates'
+                                : undefined
+                            }
+                          >
+                            {focus ? (
+                              `${periodLabel} · ${focus}`
+                            ) : statementBalance != null ? (
+                              <>
+                                {periodOffset === 0 ? 'Balance ' : `${periodLabel} · balance `}
+                                <span className="sensitive-value">
+                                  {formatProseCurrency(statementBalance)}
+                                </span>
+                                {closingLabel}
+                              </>
+                            ) : (
+                              `${periodLabel}${closingLabel}`
+                            )}
+                          </h2>
+                          <AnimatedCurrency className="hero-number" value={figures?.total} />
+                        </div>
+                        <div className="chart-summary-row">
+                          {spendingChange != null ? (
+                            <ChartChange
+                              amount={spendingChange}
+                              percent={figures?.changePct ?? null}
+                              favorable="decrease"
+                              ariaLabel="Change versus prior period"
+                            />
+                          ) : null}
+                          {figures ? (
+                            <span className="spending-daily-average sensitive-value">
+                              {`${formatProseCurrency(figures.daily)} a day`}
+                            </span>
+                          ) : null}
+                          {historyStart ? (
+                            <span className="spending-daily-average">
+                              {`Card history starts ${formatMonthYear(historyStart)}`}
+                            </span>
+                          ) : null}
+                          {focus ? (
+                            <button
+                              type="button"
+                              className="spending-focus-chip"
+                              onClick={clearFocus}
+                              aria-label={`Show all categories instead of ${focus}`}
+                              aria-keyshortcuts="Escape"
+                            >
+                              <i style={{ background: focusColor }} aria-hidden="true" />
+                              {focus}
+                              <X size={12} aria-hidden="true" />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <span className="spending-heading-controls">
+                        {options.length > 1 ? (
+                          <ChartRangeSelect
+                            command="spending.account."
+                            label={`Spending account. Showing: ${accountChoices.find(({ value }) => value === (account?.id ?? allSpendingAccounts))?.label}`}
+                            options={accountChoices.map(({ value, label }) => ({
+                              label,
+                              accessibleLabel: label,
+                              value,
+                            }))}
+                            value={account?.id ?? allSpendingAccounts}
+                            onValueChange={chooseAccount}
+                          />
+                        ) : null}
+                        {hasOthers ? (
+                          <ChartRangeSelect
+                            command="spending.for."
+                            label={`Whose spending. Showing: ${spendingOwnerOptions.find(({ value }) => value === owner)!.label}`}
+                            options={spendingOwnerOptions.map(({ value, label }) => ({
+                              label,
+                              accessibleLabel: label,
+                              value,
+                            }))}
+                            value={owner}
+                            onValueChange={setOwner}
+                          />
+                        ) : null}
+                        <ChartRangeSelect
+                          command="spending.period."
+                          label={`Spending range. Active period: ${periodLabel}`}
+                          options={
+                            hasStatements
+                              ? spendingPeriodIndicators
+                              : spendingPeriodIndicators.filter(
+                                  ({ value }) => value !== 'statement',
+                                )
+                          }
+                          value={period}
+                          onValueChange={choosePeriod}
                         />
-                        {name}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </section>
+                      </span>
+                    </header>
+                    <div
+                      ref={expanded ? setExpandedRegion : setChartRegion}
+                      className={`spending-chart-region${expand ? ' expands-on-click' : ''}`}
+                      role="region"
+                      aria-label="Spending chart"
+                      aria-keyshortcuts={expand ? 'Enter' : undefined}
+                      tabIndex={0}
+                      data-range-focus-region
+                      onClick={expandOnClick(expand)}
+                      onKeyDown={expandOnEnter(expand)}
+                    >
+                      {period === 0 ? (
+                        <SpendingBarChart
+                          data={bars}
+                          label={focus ? `${periodLabel} · ${focus}` : periodLabel}
+                          categories={
+                            focus
+                              ? chartCategories.filter(({ name }) => name === focus)
+                              : chartCategories
+                          }
+                          activities={activityById}
+                        />
+                      ) : (
+                        <SpendingPaceChart
+                          pace={pace}
+                          color={focusColor}
+                          highlightedIds={linked?.from === 'list' ? linked.ids : undefined}
+                          onSelectRange={(from, to) =>
+                            void navigate({
+                              to: '/activities',
+                              search: {
+                                account: account?.id,
+                                category: focus ?? undefined,
+                                for: hasOthers && owner !== 'all' ? owner : undefined,
+                                from,
+                                to,
+                              },
+                            })
+                          }
+                          onScrubDay={(ids) =>
+                            setLinked(ids ? { ids: new Set(ids), from: 'chart' } : null)
+                          }
+                          currentLabel={periodOffset === 0 ? `This ${unit}` : `Selected ${unit}`}
+                          previousLabel={periodOffset === 0 ? `Last ${unit}` : `Prior ${unit}`}
+                          activities={activityById}
+                        />
+                      )}
+                    </div>
+                    {period === 0 && chartCategories.length ? (
+                      <ul
+                        className="analytics-legend bar-chart-legend"
+                        aria-label="Chart legend"
+                        tabIndex={0}
+                      >
+                        {chartCategories.map(({ name, color }) => (
+                          <li key={name}>
+                            <i
+                              className="analytics-category-dot"
+                              style={{ background: color }}
+                              aria-hidden="true"
+                            />
+                            {name}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </section>
+                )}
+              </ExpandableChart>
             </Card>
 
             {/* Where the money went beside the latest of it, each scrolling in its own card. */}

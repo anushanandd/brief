@@ -31,6 +31,33 @@ Activity/Trade Date,Transaction Date,Settlement Date,Activity Type,Description,S
 ";
 
 #[test]
+fn a_statements_bytes_are_saved_as_one_string_and_either_form_reads() {
+    let contents = b"Date,Amount\n2026-01-01,-10.00\n".to_vec();
+    let file = StatementFile {
+        id: content_id(&contents),
+        account_id: "plaid:checking".into(),
+        file_name: "checking.csv".into(),
+        imported_at: "2026-01-02T00:00:00Z".into(),
+        contents: contents.clone(),
+        confirmed_rows: Default::default(),
+        amounts: None,
+    };
+    let saved = serde_json::to_value(&file).unwrap();
+    assert!(saved["contents"].is_string());
+    assert_eq!(
+        serde_json::from_value::<StatementFile>(saved).unwrap(),
+        file
+    );
+    // A log written before kept one number per byte.
+    let mut older = serde_json::to_value(&file).unwrap();
+    older["contents"] = serde_json::json!(contents);
+    assert_eq!(
+        serde_json::from_value::<StatementFile>(older).unwrap(),
+        file
+    );
+}
+
+#[test]
 fn reads_a_brokerage_export_with_preamble_total_and_footer() {
     let parsed = parse(BROKERAGE.as_bytes()).unwrap();
     assert_eq!(
@@ -92,6 +119,17 @@ fn balances_that_do_not_follow_are_partly_verified() {
     assert_eq!(parsed.check.status, Status::Partial);
     assert_eq!(parsed.check.balance_rows, 3);
     assert_eq!(parsed.check.balance_explained, 2);
+}
+
+#[test]
+fn one_balance_is_not_verified() {
+    let csv = "Date,Description,Amount,Balance\n03/09/2026,COFFEE SHOP,-4.75,\n\
+               03/05/2026,PAYROLL,1000.00,1208.00\n";
+    let parsed = parse(csv.as_bytes()).unwrap();
+    assert_eq!(parsed.check.status, Status::Unverified);
+    // A total that matches still verifies it.
+    let parsed = parse(format!("Total,995.25\n\n{csv}").as_bytes()).unwrap();
+    assert_eq!(parsed.check.status, Status::Verified);
 }
 
 #[test]
@@ -159,6 +197,47 @@ fn unreadable_rows_and_missing_tables_are_errors() {
 }
 
 #[test]
+fn rows_after_an_interrupting_row_are_an_error() {
+    for interruption in ["Pending transactions,,", "Statement continues,,"] {
+        let csv = format!(
+            "Date,Description,Amount\n03/04/2026,GROCER,-23.40\n{interruption}\n03/02/2026,CAFE,-3.10\n"
+        );
+        assert_eq!(
+            parse(csv.as_bytes()).unwrap_err(),
+            "Row 3 interrupts the table"
+        );
+    }
+    // A blank row inside the table is skipped, and a total or note after it ends it.
+    let csv = "Date,Description,Amount\n03/04/2026,GROCER,-23.40\n,,\n03/02/2026,CAFE,-3.10\n\
+               Total,,-26.50\nNote,see 04/01/2026,\n";
+    assert_eq!(parse(csv.as_bytes()).unwrap().rows.len(), 2);
+}
+
+#[test]
+fn huge_amounts_are_unreadable_not_a_panic() {
+    let csv = "Date,Description,Amount\n\
+               03/04/2026,GROCER,79228162514264337593543950335\n\
+               03/02/2026,CAFE,79228162514264337593543950335\n";
+    assert!(parse(csv.as_bytes()).is_err());
+    assert_eq!(table::money("1000000000000"), Some(Err(())));
+    assert_eq!(table::money("(1,000,000,000,000.00)"), Some(Err(())));
+    assert_eq!(
+        table::money("999999999999.99"),
+        Some(Ok(decimal("999999999999.99")))
+    );
+}
+
+#[test]
+fn a_date_before_1980_is_unreadable() {
+    // An XLSX date cell of zero reads as 1899-12-30.
+    let csv = "Date,Description,Amount\n03/04/2026,GROCER,-23.40\n1899-12-30,CAFE,-3.10\n";
+    assert_eq!(
+        parse(csv.as_bytes()).unwrap_err(),
+        "Row 3 has an unreadable date"
+    );
+}
+
+#[test]
 fn pending_rows_and_rows_without_money_are_kept_out_of_history() {
     let csv = "Date,Description,Amount,Pending\n\
                03/04/2026,GROCER,-23.40,P\n\
@@ -167,7 +246,7 @@ fn pending_rows_and_rows_without_money_are_kept_out_of_history() {
     let parsed = parse(csv.as_bytes()).unwrap();
     assert_eq!(parsed.rows.len(), 2);
     assert!(parsed.rows[0].pending);
-    let plan = plan("plaid:cash", &[parsed.rows.as_slice()], &[], None);
+    let plan = plan("plaid:cash", &[&parsed], &[], None, false);
     assert_eq!(plan.rows.len(), 1);
     assert_eq!(plan.counts[0].pending, 1);
 }
@@ -183,9 +262,9 @@ fn reads_a_spreadsheet_export_with_number_cells_and_multiline_descriptions() {
     assert_eq!(parsed.check.status, Status::Verified);
 }
 
-fn bank_rows(lines: &[&str]) -> Vec<StatementRow> {
+fn bank_rows(lines: &[&str]) -> Parsed {
     let csv = format!("Date,Description,Amount\n{}\n", lines.join("\n"));
-    parse(csv.as_bytes()).unwrap().rows
+    parse(csv.as_bytes()).unwrap()
 }
 
 fn provider(date: &str, amount: &str) -> ProviderActivity {
@@ -214,7 +293,7 @@ fn statements_fill_only_the_days_before_the_provider_reports_activity() {
         provider("2026-03-14", "-23.40"),
         provider("2026-03-20", "-3.10"),
     ];
-    let plan = plan("plaid:cash", &[rows.as_slice()], &activity, None);
+    let plan = plan("plaid:cash", &[&rows], &activity, None, false);
     assert_eq!(plan.provider_start, Some(day("2026-03-14")));
     assert_eq!(plan.counts[0].covered, 3);
     assert_eq!(plan.counts[0].added, 1);
@@ -229,12 +308,7 @@ fn overlapping_statements_count_shared_rows_once_but_keep_identical_rows_within_
         "02/01/2026,INTEREST,0.25",
     ]);
     let month = bank_rows(&["03/02/2026,VENDING,-1.50", "03/01/2026,CAFE,-3.10"]);
-    let plan = plan(
-        "plaid:cash",
-        &[year.as_slice(), month.as_slice()],
-        &[],
-        None,
-    );
+    let plan = plan("plaid:cash", &[&year, &month], &[], None, false);
     assert_eq!(plan.rows.len(), 4);
     assert_eq!(plan.counts[0].added, 3);
     assert_eq!(plan.counts[1].added, 1);
@@ -245,8 +319,8 @@ fn overlapping_statements_count_shared_rows_once_but_keep_identical_rows_within_
 fn row_ids_are_stable_across_statements_and_accounts() {
     let year = bank_rows(&["03/02/2026,VENDING,-1.50", "02/01/2026,INTEREST,0.25"]);
     let month = bank_rows(&["03/02/2026,VENDING,-1.50"]);
-    let ids = |statements: &[&[StatementRow]], account: &str| {
-        let mut ids = plan(account, statements, &[], None)
+    let ids = |statements: &[&Parsed], account: &str| {
+        let mut ids = plan(account, statements, &[], None, false)
             .rows
             .into_iter()
             .map(|planned| planned.id)
@@ -254,22 +328,19 @@ fn row_ids_are_stable_across_statements_and_accounts() {
         ids.sort();
         ids
     };
-    let both = ids(&[month.as_slice(), year.as_slice()], "plaid:cash");
-    assert_eq!(both, ids(&[year.as_slice()], "plaid:cash"));
-    assert!(ids(&[month.as_slice()], "plaid:cash")
+    let both = ids(&[&month, &year], "plaid:cash");
+    assert_eq!(both, ids(&[&year], "plaid:cash"));
+    assert!(ids(&[&month], "plaid:cash")
         .iter()
         .all(|id| both.contains(id)));
-    assert_ne!(
-        ids(&[month.as_slice()], "plaid:other"),
-        ids(&[month.as_slice()], "plaid:cash")
-    );
+    assert_ne!(ids(&[&month], "plaid:other"), ids(&[&month], "plaid:cash"));
     assert!(both
         .iter()
         .all(|id| id.starts_with("statement:") && id.len() < 60));
 }
 
 /// A card statement for October and what Plaid reported over the same days.
-fn october() -> (Vec<StatementRow>, Vec<ProviderActivity>) {
+fn october() -> (Parsed, Vec<ProviderActivity>) {
     let rows = bank_rows(&[
         "10/31/2026,INTEREST CHARGE,-0.10",
         "10/10/2026,HARDWARE STORE,-12.00",
@@ -293,12 +364,7 @@ fn october() -> (Vec<StatementRow>, Vec<ProviderActivity>) {
 #[test]
 fn a_statement_is_reconciled_against_plaid_over_the_days_plaid_covers() {
     let (rows, plaid) = october();
-    let plan = plan(
-        "plaid:card",
-        &[rows.as_slice()],
-        &plaid,
-        Some(&BTreeSet::new()),
-    );
+    let plan = plan("plaid:card", &[&rows], &plaid, Some(&BTreeSet::new()), true);
     let checked = plan.reconciliation.unwrap();
     assert_eq!(
         (checked.from, checked.through),
@@ -330,19 +396,14 @@ fn a_statement_is_reconciled_against_plaid_over_the_days_plaid_covers() {
 #[test]
 fn a_confirmed_row_fills_history_only_until_plaid_reports_it() {
     let (rows, mut plaid) = october();
-    let unconfirmed = plan(
-        "plaid:card",
-        &[rows.as_slice()],
-        &plaid,
-        Some(&BTreeSet::new()),
-    );
+    let unconfirmed = plan("plaid:card", &[&rows], &plaid, Some(&BTreeSet::new()), true);
     let id = unconfirmed.reconciliation.unwrap().missing[0]
         .planned
         .id
         .clone();
     let confirmed = BTreeSet::from([id.clone()]);
 
-    let filled = plan("plaid:card", &[rows.as_slice()], &plaid, Some(&confirmed));
+    let filled = plan("plaid:card", &[&rows], &plaid, Some(&confirmed), true);
     assert_eq!(filled.rows.len(), 1);
     assert_eq!(filled.rows[0].id, id);
     assert!(filled.reconciliation.unwrap().missing[0].confirmed);
@@ -353,7 +414,7 @@ fn a_confirmed_row_fills_history_only_until_plaid_reports_it() {
         "hardware",
         "HARDWARE STORE",
     ));
-    let reported = plan("plaid:card", &[rows.as_slice()], &plaid, Some(&confirmed));
+    let reported = plan("plaid:card", &[&rows], &plaid, Some(&confirmed), true);
     assert!(reported.rows.is_empty());
     let checked = reported.reconciliation.unwrap();
     assert!(checked.missing.is_empty());
@@ -374,19 +435,14 @@ fn identical_charges_pair_one_to_one_and_unreconciled_accounts_trust_the_provide
         described("2026-10-04", "-1.50", "second", "VENDING"),
         described("2026-10-20", "-1.50", "third", "VENDING"),
     ];
-    let checked = plan(
-        "plaid:card",
-        &[rows.as_slice()],
-        &plaid,
-        Some(&BTreeSet::new()),
-    )
-    .reconciliation
-    .unwrap();
+    let checked = plan("plaid:card", &[&rows], &plaid, Some(&BTreeSet::new()), true)
+        .reconciliation
+        .unwrap();
     assert_eq!(checked.matched.len(), 4);
     assert!(checked.missing.is_empty() && checked.extra.is_empty());
 
     // Without reconciliation, rows in the provider's days are taken as reported.
-    let trusted = plan("snaptrade:brokerage", &[rows.as_slice()], &plaid[..1], None);
+    let trusted = plan("snaptrade:brokerage", &[&rows], &plaid[..1], None, false);
     assert!(trusted.reconciliation.is_none() && trusted.rows.is_empty());
     assert_eq!(trusted.counts[0].covered, 4);
 }
@@ -406,15 +462,131 @@ fn a_card_export_listing_charges_as_positive_takes_its_sign_from_plaid() {
     ];
     let plan = plan(
         "plaid:card",
-        &[earlier.as_slice(), overlapping.as_slice()],
+        &[&earlier, &overlapping],
         &plaid,
         Some(&BTreeSet::new()),
+        true,
     );
     // The earlier statement never meets Plaid, so it follows the account's other statement.
+    assert_eq!(
+        plan.amounts,
+        [Some(Amounts::Reversed), Some(Amounts::Reversed)]
+    );
     assert_eq!(plan.rows.len(), 1);
     assert_eq!(plan.rows[0].amount, decimal("-20.00"));
     let checked = plan.reconciliation.unwrap();
     assert_eq!(checked.missing[0].planned.amount, decimal("-12.00"));
+}
+
+/// A card export listing charges as positive, with no total or balance, from before Plaid's
+/// first transaction.
+fn card_export(extra: &[&str]) -> Parsed {
+    let mut lines = vec!["03/12/2026,HARDWARE STORE,12.00", "03/03/2026,CAFE,6.50"];
+    lines.extend(extra);
+    bank_rows(&lines)
+}
+
+#[test]
+fn a_card_export_before_plaid_waits_for_its_direction() {
+    let export = card_export(&[]);
+    let plaid = [described("2026-10-02", "-40.00", "grocer", "GROCER")];
+    let waiting = plan(
+        "plaid:card",
+        &[&export],
+        &plaid,
+        Some(&BTreeSet::new()),
+        true,
+    );
+    assert_eq!(waiting.amounts, [None]);
+    assert!(waiting.rows.is_empty() && waiting.reconciliation.is_none());
+    assert_eq!(waiting.counts[0], Counts::default());
+    // A bank account's export reads as printed.
+    let bank = plan(
+        "plaid:cash",
+        &[&export],
+        &plaid,
+        Some(&BTreeSet::new()),
+        false,
+    );
+    assert_eq!(bank.amounts, [Some(Amounts::AsPrinted)]);
+    assert_eq!(bank.rows.len(), 2);
+}
+
+#[test]
+fn a_payment_row_settles_a_card_exports_sign() {
+    let export = card_export(&["03/01/2026,PAYMENT - THANK YOU,-200.00"]);
+    let plan = plan("plaid:card", &[&export], &[], Some(&BTreeSet::new()), true);
+    assert_eq!(plan.amounts, [Some(Amounts::Reversed)]);
+    let amounts = plan
+        .rows
+        .iter()
+        .map(|planned| planned.amount)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        amounts,
+        [decimal("-12.00"), decimal("-6.50"), decimal("200.00")]
+    );
+}
+
+#[test]
+fn the_users_answer_outranks_every_guess() {
+    // Plaid's rows say this export runs reversed; its payment row and the user say otherwise.
+    let mut export = bank_rows(&[
+        "10/03/2026,CAFE,6.50",
+        "10/02/2026,GROCER,40.00",
+        "10/01/2026,PAYMENT THANK YOU,500.00",
+    ]);
+    let plaid = [
+        described("2026-10-02", "-40.00", "grocer", "GROCER"),
+        described("2026-10-03", "-6.50", "cafe", "CAFE"),
+    ];
+    let payment = |plan: &plan::Plan| {
+        plan.rows
+            .iter()
+            .map(|planned| planned.amount)
+            .collect::<Vec<_>>()
+    };
+    let guessed = plan(
+        "plaid:card",
+        &[&export],
+        &plaid,
+        Some(&BTreeSet::new()),
+        true,
+    );
+    assert_eq!(guessed.amounts, [Some(Amounts::Reversed)]);
+    assert_eq!(payment(&guessed), [decimal("-500.00")]);
+    export.answer = Some(Amounts::AsPrinted);
+    let answered = plan(
+        "plaid:card",
+        &[&export],
+        &plaid,
+        Some(&BTreeSet::new()),
+        true,
+    );
+    assert_eq!(answered.amounts, [Some(Amounts::AsPrinted)]);
+    assert_eq!(payment(&answered), [decimal("500.00")]);
+    // Its own running balances outrank a guess too, but not the user.
+    let balanced = parse(
+        "Date,Description,Amount,Balance\n10/03/2026,CAFE,6.50,93.50\n10/02/2026,GROCER,40.00,100.00\n"
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(balanced.figures, Some(Amounts::Reversed));
+    let mut answered = balanced.clone();
+    answered.answer = Some(Amounts::AsPrinted);
+    let plan = plan(
+        "plaid:card",
+        &[&balanced, &answered],
+        &plaid,
+        Some(&BTreeSet::new()),
+        true,
+    );
+    assert_eq!(
+        plan.amounts,
+        [Some(Amounts::Reversed), Some(Amounts::AsPrinted)]
+    );
+    // The answer reads the printed amounts, which parsing already reversed.
+    assert_eq!(answered.sign(Amounts::AsPrinted), decimal("-1"));
 }
 
 #[test]
@@ -443,8 +615,16 @@ fn saved_files_must_match_their_content_id() {
         imported_at: "2026-03-05T12:00:00Z".into(),
         contents,
         confirmed_rows: Default::default(),
+        amounts: None,
     };
     assert!(file.validate().is_ok());
+    // A file saved before it had a direction reads without one, and saves the same way.
+    let saved = serde_json::to_value(&file).unwrap();
+    assert!(saved.get("amounts").is_none());
+    assert_eq!(
+        serde_json::from_value::<StatementFile>(saved).unwrap(),
+        file
+    );
     file.contents.push(b'\n');
     assert!(file.validate().is_err());
 }

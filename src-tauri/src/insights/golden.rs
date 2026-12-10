@@ -53,6 +53,11 @@ fn optional_close(left: &Value, right: Option<f64>) -> bool {
     }
 }
 
+/// The day of a recorded reference instant, as the renderer read it: its first ten characters.
+fn recorded_day(value: &Value) -> NaiveDate {
+    calendar::transaction_date(value.as_str().unwrap()).unwrap()
+}
+
 fn reference_today(record: &Value) -> NaiveDate {
     let data = &record["args"][0];
     record["args"]
@@ -98,7 +103,7 @@ fn check(record: &Value, zone: &dyn Zone, cards: &Catalog) -> Result<(), String>
         "getCardBenefitActivity" => {
             let items = transactions(&args[0], cards);
             let refs = items.iter().collect::<Vec<_>>();
-            let actual = card()?.activity(&refs, args[1].as_str().unwrap());
+            let actual = card()?.activity(&refs, recorded_day(&args[1]));
             let shape = |id: &Value, date: &Value, benefit: &Value, kind: &Value| {
                 json!([id, date, benefit, kind])
             };
@@ -143,12 +148,14 @@ fn check(record: &Value, zone: &dyn Zone, cards: &Catalog) -> Result<(), String>
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let actual = forecast::expected_events(
-                &transactions(&data["transactions"], cards),
+            let transactions = transactions(&data["transactions"], cards);
+            let actual = forecast::Series::new(
+                &transactions,
                 &accounts,
-                data["updatedAt"].as_str().unwrap(),
+                calendar::transaction_date(data["updatedAt"].as_str().unwrap()),
                 reference_today(record),
-            );
+            )
+            .expected();
             let actual = actual.into_iter().take(16).collect::<Vec<_>>();
             let expected = expected.as_array().unwrap();
             if expected.len() != actual.len() {
@@ -216,8 +223,9 @@ fn check(record: &Value, zone: &dyn Zone, cards: &Catalog) -> Result<(), String>
                 let optional = ["deadlineNote", "renewalCheck"];
                 let last_credit = match &actual.last_credit {
                     None => expected["lastCredit"].is_null(),
+                    // Records keep the day as the renderer's label of the time they were taken.
                     Some(last) => {
-                        expected["lastCredit"]["date"] == json!(last.date)
+                        expected["lastCredit"]["date"] == json!(calendar::long_label(last.date))
                             && close(&expected["lastCredit"]["amount"], last.amount)
                     }
                 };
@@ -253,7 +261,7 @@ fn check(record: &Value, zone: &dyn Zone, cards: &Catalog) -> Result<(), String>
         "recognizedAutopays" => {
             let items = transactions(&args[0], cards);
             let refs = items.iter().collect::<Vec<_>>();
-            let actual = statement::autopays(&refs, args[1].as_str().unwrap());
+            let actual = statement::autopays(&refs, recorded_day(&args[1]));
             let expected_items = expected.as_array().unwrap();
             let same = expected_items.len() == actual.len()
                 && expected_items
@@ -270,11 +278,9 @@ fn check(record: &Value, zone: &dyn Zone, cards: &Catalog) -> Result<(), String>
         "autopayStatementBoundaries" => {
             let items = transactions(&args[0], cards);
             let refs = items.iter().collect::<Vec<_>>();
-            let actual = serde_json::to_value(statement::autopay_boundaries(
-                &refs,
-                args[1].as_str().unwrap(),
-            ))
-            .unwrap();
+            let actual =
+                serde_json::to_value(statement::autopay_boundaries(&refs, recorded_day(&args[1])))
+                    .unwrap();
             if expected != &actual {
                 return mismatch(actual);
             }
@@ -282,20 +288,15 @@ fn check(record: &Value, zone: &dyn Zone, cards: &Catalog) -> Result<(), String>
         "buildCardCreditSummary" => {
             let items = transactions(&args[0], cards);
             let refs = items.iter().collect::<Vec<_>>();
-            let reference = args[1].as_str().unwrap();
+            let today = recorded_day(&args[1]);
             let (start, end) = (date(&args[2]), date(&args[3]));
             let card = card()?;
-            let activity = card.activity(&refs, reference);
+            let activity = card.activity(&refs, today);
             let history_start = refs
                 .iter()
                 .filter_map(|transaction| calendar::transaction_date(transaction.posted_date()))
                 .min();
-            let history = card.history(
-                &activity,
-                history_start,
-                calendar::transaction_date(reference).unwrap(),
-                &[],
-            );
+            let history = card.history(&activity, history_start, today, &[]);
             let (earned, missed) = credit_summary(&activity, &history, start, end);
             if !close(&expected["earned"], earned) || !close(&expected["missed"], missed) {
                 return mismatch(json!({ "earned": earned, "missed": missed }));

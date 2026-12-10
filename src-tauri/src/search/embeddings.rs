@@ -33,8 +33,10 @@ fn bytes(vector: &[f32]) -> Vec<u8> {
 
 fn vector(bytes: &[u8]) -> Vec<f32> {
     bytes
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
         .collect()
 }
 
@@ -260,27 +262,19 @@ pub struct Apple;
 #[cfg(target_os = "macos")]
 impl Embedder for Apple {
     fn embed(&self, texts: &[String]) -> Option<Vec<Vec<f32>>> {
-        use std::ffi::{c_char, CStr, CString};
+        use std::ffi::c_char;
         // The Swift bridge (native/EmbeddingBridge.swift): the result is null or a
         // NUL-terminated `strdup` string, owned by the caller until `brief_embed_free`.
         unsafe extern "C" {
             fn brief_embed(texts: *const c_char) -> *mut c_char;
             fn brief_embed_free(value: *mut c_char);
         }
-        let input = CString::new(serde_json::to_string(texts).ok()?).ok()?;
-        // SAFETY: the bridge only reads the NUL-terminated `input` during the call; it
-        // outlives it.
-        let output = unsafe { brief_embed(input.as_ptr()) };
-        if output.is_null() {
-            return None;
-        }
-        // SAFETY: a non-null result is a NUL-terminated `strdup` string, read before it is
-        // freed.
-        let text = unsafe { CStr::from_ptr(output) }
-            .to_string_lossy()
-            .into_owned();
-        // SAFETY: freed once, by the bridge's own `free`, and never read again.
-        unsafe { brief_embed_free(output) };
+        let input = serde_json::to_string(texts).ok()?;
+        // SAFETY: the bridge only reads `input` during the call and returns null or a `strdup`
+        // string that `brief_embed_free` frees.
+        let text = unsafe {
+            crate::bridge::bridge_json(&input, |input| brief_embed(input), brief_embed_free)
+        }?;
         serde_json::from_str(&text).ok()
     }
 }

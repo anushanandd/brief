@@ -44,6 +44,8 @@ pub(super) struct Table {
     pub hint: AccountHint,
     pub total: Option<Decimal>,
     pub dates_assumed: bool,
+    /// Money in and out sit in separate columns, which settles which way amounts run.
+    pub split: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -121,8 +123,11 @@ pub(super) fn money(text: &str) -> Option<Result<Decimal, ()>> {
     let value = Decimal::from_str(&digits).or_else(|_| Decimal::from_scientific(&digits));
     Some(
         value
+            .ok()
+            // A trillion is no statement's figure, and sums of near-maximum decimals overflow.
+            .filter(|value| value.abs() < Decimal::from(1_000_000_000_000_i64))
             .map(|value| if negative { -value } else { value })
-            .map_err(|_| ()),
+            .ok_or(()),
     )
 }
 
@@ -168,6 +173,11 @@ fn date(text: &str, order: Order) -> Option<NaiveDate> {
         (second, first)
     };
     NaiveDate::from_ymd_opt(year, month, day)
+}
+
+/// A row's date. An earlier year is a spreadsheet's empty date cell (1899-12-30), not activity.
+fn row_date(text: &str, order: Order) -> Option<NaiveDate> {
+    date(text, order).filter(|date| date.year() >= 1980)
 }
 
 fn is_date(text: &str) -> bool {
@@ -459,10 +469,34 @@ fn contribution_memo(posted_on: NaiveDate, description: &str) -> Option<Contribu
 pub(super) fn read(grid: &[Vec<String>]) -> Result<Table, String> {
     let (header, mapping) =
         header(grid).ok_or("Brief couldn't find the date and amount columns in this file")?;
-    let body = grid[header + 1..]
-        .iter()
-        .take_while(|row| row.get(mapping.posted).is_some_and(|cell| is_date(cell)))
-        .collect::<Vec<_>>();
+    let dated = |row: &Vec<String>| row.get(mapping.posted).is_some_and(|cell| is_date(cell));
+    // The table runs while rows are dated, past blank ones. A dated row with an amount after
+    // where it ends would be dropped unseen, so that is an error.
+    let mut lines = Vec::new();
+    let mut body = Vec::new();
+    for (index, row) in grid.iter().enumerate().skip(header + 1) {
+        if row.iter().all(|cell| blank(cell)) {
+            continue;
+        }
+        if !dated(row) {
+            if grid[index + 1..].iter().any(|later| {
+                dated(later)
+                    && [mapping.amount, mapping.debit, mapping.credit]
+                        .into_iter()
+                        .flatten()
+                        .any(|column| {
+                            later
+                                .get(column)
+                                .is_some_and(|cell| matches!(money(cell), Some(Ok(_))))
+                        })
+            }) {
+                return Err(format!("Row {} interrupts the table", index + 1));
+            }
+            break;
+        }
+        lines.push(index + 1);
+        body.push(row);
+    }
     let date_columns = [Some(mapping.posted), mapping.occurred, mapping.settled]
         .into_iter()
         .flatten()
@@ -477,8 +511,7 @@ pub(super) fn read(grid: &[Vec<String>]) -> Result<Table, String> {
     let pending_values = &VOCABULARY.pending_values;
     let mut rows = Vec::new();
     let mut memos = Vec::new();
-    for (offset, row) in body.iter().enumerate() {
-        let line = header + offset + 2;
+    for (&line, row) in lines.iter().zip(&body) {
         let unreadable = |what: &str| format!("Row {line} has an unreadable {what}");
         let number = |column: Option<usize>, what: &str| match money(cell(row, column)) {
             None => Ok(None),
@@ -486,13 +519,13 @@ pub(super) fn read(grid: &[Vec<String>]) -> Result<Table, String> {
             Some(Err(())) => Err(unreadable(what)),
         };
         let posted_on =
-            date(cell(row, Some(mapping.posted)), order).ok_or_else(|| unreadable("date"))?;
+            row_date(cell(row, Some(mapping.posted)), order).ok_or_else(|| unreadable("date"))?;
         let optional_date = |column: Option<usize>| {
             let text = cell(row, column);
             if blank(text) {
                 Ok(None)
             } else {
-                date(text, order)
+                row_date(text, order)
                     .map(Some)
                     .ok_or_else(|| unreadable("date"))
             }
@@ -573,5 +606,6 @@ pub(super) fn read(grid: &[Vec<String>]) -> Result<Table, String> {
         hint: hint(&grid[..header]),
         total: total(grid, header, mapping.amount)?,
         dates_assumed,
+        split: mapping.amount.is_none(),
     })
 }

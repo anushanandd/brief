@@ -154,6 +154,19 @@ export function activityGridWidths(
   })
 }
 
+/** A card benefit's short note beside a merchant, with the full note behind it. */
+export function BenefitBadge({ benefit }: { benefit: ActivityItem['benefit'] }) {
+  return benefit ? (
+    <span
+      className={`activity-badge financial-activity-benefit${benefit.tone ? ` is-${benefit.tone}` : ''}`}
+      title={benefit.text}
+    >
+      {benefit.label}
+      <span className="sr-only">: {benefit.text}</span>
+    </span>
+  ) : null
+}
+
 /** What a row's merchant carries beside it: still pending, or a second look Rust suggests. */
 export function activityStatus(activity: Pick<ActivityItem, 'pending' | 'flag' | 'wallet'>) {
   if (activity.pending)
@@ -251,9 +264,12 @@ export const ActivityList = memo(function ActivityList({
   highlightedIds,
   onHighlight,
   pages,
+  keyboardRegion = true,
 }: {
   activities: ActivityItem[]
   referenceIso: string
+  /** Off for one group of a longer list, so J and K walk the enclosing region's rows. */
+  keyboardRegion?: boolean
   /** Draws only these pages of a long list; see `useActivityWindow`. */
   pages?: ActivityPages
   emptyMessage?: string
@@ -281,7 +297,7 @@ export const ActivityList = memo(function ActivityList({
   return (
     <div
       className={`financial-activity-list${showColumns ? ' financial-activity-list-columns' : ''}`}
-      data-keyboard-region
+      data-keyboard-region={keyboardRegion ? '' : undefined}
       role="group"
       aria-label="Activity entries"
       tabIndex={0}
@@ -353,15 +369,7 @@ export const ActivityList = memo(function ActivityList({
                 ) : (
                   <strong>{displayCase(activity.title)}</strong>
                 )}
-                {activity.benefit ? (
-                  <span
-                    className={`activity-badge financial-activity-benefit${activity.benefit.tone ? ` is-${activity.benefit.tone}` : ''}`}
-                    title={activity.benefit.text}
-                  >
-                    {activity.benefit.label}
-                    <span className="sr-only">: {activity.benefit.text}</span>
-                  </span>
-                ) : null}
+                <BenefitBadge benefit={activity.benefit} />
                 {status ? (
                   <span
                     className={`activity-badge${status.warning ? ' is-warning' : ''}`}
@@ -513,7 +521,7 @@ export const ActivityList = memo(function ActivityList({
         )
         return (
           <div
-            className={`financial-activity-row${showColumns ? ' financial-activity-row-columns' : ''}${onOpen ? ' is-openable' : ''}`}
+            className={`list-row financial-activity-row${showColumns ? ' financial-activity-row-columns' : ''}`}
             key={activity.id}
             data-activity-id={activity.id}
             data-keyboard-row
@@ -563,15 +571,6 @@ type GroupedActivityListProps = {
   selectedId?: string
   /** Rows chosen for a bulk edit. */
   checkedIds?: ReadonlySet<string>
-  /**
-   * A row pinned under the columned ledger, laid out on its columns: a child spanning to the
-   * last column ends where the amounts do, whichever columns are showing.
-   */
-  footer?: ReactNode
-}
-
-export function GroupedActivityList(props: GroupedActivityListProps) {
-  return <ProgressiveActivityList {...props} />
 }
 
 const activityPageSize = 60
@@ -737,7 +736,7 @@ export function PagedActivityList({
   )
 }
 
-function ProgressiveActivityList({
+export function GroupedActivityList({
   activities,
   sizingActivities,
   referenceIso,
@@ -752,7 +751,6 @@ function ProgressiveActivityList({
   onOpen,
   selectedId,
   checkedIds,
-  footer,
 }: GroupedActivityListProps) {
   // Paging starts again when filtering changes which rows there are; an edit to a row doesn't.
   // The count and ends stand in for the full list of ids, which would cost a join per render.
@@ -911,13 +909,18 @@ function ProgressiveActivityList({
           return (
             <section className="activity-date-group" aria-labelledby={headingId} key={group.label}>
               <h3 id={headingId}>{group.label}</h3>
-              <ActivityList activities={group.activities} referenceIso={referenceIso} />
+              <ActivityList
+                activities={group.activities}
+                referenceIso={referenceIso}
+                onOpen={onOpen}
+                selectedId={selectedId}
+                keyboardRegion={false}
+              />
             </section>
           )
         })
       )}
       {more}
-      {showColumns && footer ? <div className="financial-activity-footer">{footer}</div> : null}
     </>
   )
   return showColumns ? (

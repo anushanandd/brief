@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { useCallback, useMemo, useRef, useState, type RefObject } from 'react'
-import { toast } from 'sonner'
 
 import { ActivityList } from '../components/activity-list'
 import { CarFront, House, Plane, Plus } from '../components/icons'
@@ -22,7 +21,7 @@ import {
   SectionHeading,
 } from '../components/ui'
 import { useContactPhotos } from '../hooks/use-contact-photos'
-import { useFinanceEdits } from '../hooks/use-finance-edits'
+import { useFinanceEdits, useSettingsSave } from '../hooks/use-finance-edits'
 import { useRegisterActions, type AppAction } from '../lib/action-system'
 import type { ActivityItem } from '../lib/activity'
 import { isTauri } from '../lib/api'
@@ -33,10 +32,9 @@ import {
   calendarStatus,
   eventTime,
 } from '../lib/calendar'
-import { addDays } from '../lib/dates'
-import { errorMessage } from '../lib/errors'
+import { addDays, snapshotToday } from '../lib/dates'
 import { countOf, formatCalendarDate, formatCurrency, formatShortDay } from '../lib/format'
-import { peopleById, withTripCompanions } from '../lib/people'
+import { peopleById, withTripCompanion, withTripCompanions } from '../lib/people'
 import { countryFlag, countryName } from '../lib/places'
 import type { FinanceSnapshot, Trip } from '../lib/schema'
 import { formatListDate } from '../lib/spending'
@@ -49,6 +47,8 @@ import {
   tripNeighbours,
   tripPeakDay,
   tripPlaces,
+  bookingLikelihood,
+  tripBaseLabels,
   tripStopLabel,
   tripTitle,
   tripYears,
@@ -62,6 +62,8 @@ const longDay = (date: string) =>
   formatCalendarDate(date, { weekday: 'long', month: 'short', day: 'numeric' })
 
 const tripSearch = (trip: Trip) => ({ trip: trip.id })
+// One empty list, so memos over trips keep their identity without insights.
+const noTrips: Trip[] = []
 
 /** The trip a search names, when it exists, for the page's breadcrumb. */
 export function tripFromSearch(data: FinanceSnapshot, id: string | undefined) {
@@ -69,13 +71,14 @@ export function tripFromSearch(data: FinanceSnapshot, id: string | undefined) {
 }
 
 /**
- * Insights' Trips view: trips away from home, found natively from in-store purchases. The year
+ * Insights' Trips view: trips away from home, found natively from in-store purchases, where the
+ * phone was, and the flights and stays in the user's own calendar. The year
  * is the way in: a wall calendar of the days away, a row per trip, and the places reached. Each
  * trip is then its own view: its route, the money day by day, where it went, and every purchase.
  */
 export function TripsView({ data, activities }: { data: FinanceSnapshot; activities: Activities }) {
   const search = useSearch({ from: '/insights' })
-  const trips = data.insights?.trips.trips ?? []
+  const trips = data.insights?.trips.trips ?? noTrips
   const [openTransaction, setOpenTransaction] = useState<string>()
   const trip = tripFromSearch(data, search.trip)
   return (
@@ -102,21 +105,25 @@ export function TripsView({ data, activities }: { data: FinanceSnapshot; activit
 
 type Activities = Map<string, ActivityItem>
 
+/** A count from a year Rust didn't sum reads as unknown, not as none. */
+const stat = (value: number | undefined) => (value == null ? '—' : String(value))
+
 /** One calendar year: what it cost, the days away, a row per trip, and the places. */
 function YearView({ data, trips }: { data: FinanceSnapshot; trips: Trip[] }) {
   const search = useSearch({ from: '/insights' })
   const navigate = useNavigate({ from: '/insights' })
   const [hovered, setHovered] = useState<string>()
-  const today = data.insights?.today ?? data.updatedAt.slice(0, 10)
+  const today = snapshotToday(data)
   const currentYear = Number(today.slice(0, 4))
-  const home = data.insights?.trips.home ?? []
-  const years = tripYears(trips, today)
+  const knowsHome = Boolean(data.insights?.trips.bases.length)
+  const years = useMemo(() => tripYears(trips, today), [trips, today])
   const year = search.year && years.includes(search.year) ? search.year : currentYear
-  const shown = trips.filter(inYear(year))
+  const shown = useMemo(() => trips.filter(inYear(year)), [trips, year])
+  const homes = tripBaseLabels(data.insights?.trips, year)
   const totals = tripYearTotals(data.insights?.trips, year)
   const lastYear = tripYearTotals(data.insights?.trips, year - 1)
   const colors = useMemo(() => tripColors(shown), [shown])
-  const longest = totals.longest ? tripDayCount(totals.longest) : 1
+  const longest = totals?.longest ? tripDayCount(totals.longest) : 1
   const now = trips.find(({ ongoing }) => ongoing)
   const setYear = useCallback(
     (next: number) => void navigate({ search: next === currentYear ? {} : { year: next } }),
@@ -175,7 +182,7 @@ function YearView({ data, trips }: { data: FinanceSnapshot; trips: Trip[] }) {
     ),
   )
 
-  const comparison = lastYear.count
+  const comparison = lastYear?.count
     ? `${year - 1}: ${countOf(lastYear.count, 'trip')}, ${countOf(lastYear.days, 'day')}, ${formatCurrency(lastYear.spent)}`
     : null
 
@@ -186,14 +193,14 @@ function YearView({ data, trips }: { data: FinanceSnapshot; trips: Trip[] }) {
         <div className="trips-year-top">
           <header className="trips-year-summary">
             <h2 className="balance-label">{`Spent away in ${year}`}</h2>
-            <AnimatedCurrency className="hero-number sensitive-value" value={totals.spent} />
+            <AnimatedCurrency className="hero-number sensitive-value" value={totals?.spent} />
             {comparison ? <p className="trips-year-line sensitive-value">{comparison}</p> : null}
           </header>
           <div className="trips-year-stats">
-            <Metric label="Trips" value={String(totals.count)} />
-            <Metric label="Days away" value={String(totals.days)} />
-            <Metric label="Abroad" value={String(totals.abroad)} />
-            <Metric label="Flown" value={String(totals.flown)} />
+            <Metric label="Trips" value={stat(totals?.count)} />
+            <Metric label="Days away" value={stat(totals?.days)} />
+            <Metric label="Abroad" value={stat(totals?.abroad)} />
+            <Metric label="Flown" value={stat(totals?.flown)} />
           </div>
           <ChartRangeSelect
             label="Trips year"
@@ -218,9 +225,11 @@ function YearView({ data, trips }: { data: FinanceSnapshot; trips: Trip[] }) {
           referenceIso={data.updatedAt}
         />
         <p className="trips-year-note">
-          {home.length
-            ? `Away from ${home.join(' and ')}: in-store purchases somewhere else, two or more no more than a few days apart.`
-            : 'Trips need a few months of located in-store purchases to know home.'}
+          {homes.length
+            ? `Home in ${year}: ${homes.join(', ')}. A trip is days somewhere else, placed by your phone, a flight or stay in your calendar, or purchases at two places.`
+            : knowsHome
+              ? `No home found in ${year}.`
+              : 'Trips need a few months of located in-store purchases to know home.'}
         </p>
       </Card>
       <div className="trips-grid">
@@ -243,7 +252,7 @@ function YearView({ data, trips }: { data: FinanceSnapshot; trips: Trip[] }) {
             </ol>
           ) : (
             <EmptyState>
-              {trips.length || home.length
+              {trips.length || knowsHome
                 ? `No trips in ${year}.`
                 : 'Trips need a few months of located in-store purchases to know home.'}
             </EmptyState>
@@ -334,7 +343,8 @@ function Journey({
     <Link
       to="/insights"
       search={tripSearch(trip)}
-      className={`trips-journey${picked ? ' is-picked' : ''}`}
+      className="list-row trips-journey"
+      data-highlighted={picked || undefined}
       data-command={`trips.open.${trip.id}`}
       style={{ '--trip-color': color }}
       onPointerEnter={() => onHover(trip.id)}
@@ -388,11 +398,10 @@ function TripView({
   onOpenTransaction: (id: string) => void
 }) {
   const navigate = useNavigate({ from: '/insights' })
-  const today = data.insights?.today ?? data.updatedAt.slice(0, 10)
+  const today = snapshotToday(data)
   const currentYear = Number(today.slice(0, 4))
   const year = Number(trip.start.slice(0, 4))
-  const siblings = trips.filter(inYear(year))
-  const colors = useMemo(() => tripColors(siblings), [siblings])
+  const colors = useMemo(() => tripColors(trips.filter(inYear(year))), [trips, year])
   const color = colors.get(trip.id)
   const { earlier, later } = tripNeighbours(trips, trip.id)
   const peak = tripPeakDay(trip)
@@ -528,6 +537,19 @@ function TripView({
         </Card>
         <Card className="trips-card">
           <SectionHeading title="Purchases" />
+          {trip.bookings.length ? (
+            <p className="trips-year-note sensitive-value">
+              {`Booked ahead: ${trip.bookings
+                .map((booking) =>
+                  [
+                    activities.get(`spending:${booking.transactionId}`)?.title ?? 'A booking',
+                    `on ${formatListDate(booking.date, data.updatedAt)}`,
+                    bookingLikelihood(booking),
+                  ].join(', '),
+                )
+                .join('; ')}.`}
+            </p>
+          ) : null}
           {rows.length ? (
             <ActivityList
               activities={rows}
@@ -555,7 +577,7 @@ function TripView({
  * was invited and isn't listed as going yet. Shown only once Brief may read Calendar.
  */
 function TripCalendar({ data, trip }: { data: FinanceSnapshot; trip: Trip }) {
-  const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not save who went')
   const native = typeof window !== 'undefined' && isTauri()
   const status = useQuery({
     queryKey: ['calendar-status'],
@@ -582,10 +604,10 @@ function TripCalendar({ data, trip }: { data: FinanceSnapshot; trip: Trip }) {
   return (
     <Card className="trips-places-card">
       <SectionHeading title="Your calendar" />
-      <ul className="calendar-day-list">
+      <ul className="calendar-day-list" data-keyboard-region>
         {events.data.map((event) => (
-          <li key={event.id} data-keyboard-row>
-            <div className="calendar-entry">
+          <li key={event.id}>
+            <div className="list-row calendar-entry" data-keyboard-row tabIndex={-1}>
               <span className="calendar-entry-title">{event.title || 'Busy'}</span>
               <span className="calendar-entry-meta">
                 {formatShortDay(event.start.slice(0, 10))}
@@ -597,18 +619,12 @@ function TripCalendar({ data, trip }: { data: FinanceSnapshot; trip: Trip }) {
           </li>
         ))}
         {invited.map((person) => (
-          <li key={person.id} data-keyboard-row>
+          <li key={person.id} data-keyboard-row tabIndex={-1}>
             <Button
               size="compact"
               variant="ghost"
               icon={Plus}
-              onClick={() =>
-                void updateSettings((settings) =>
-                  withTripCompanions(settings, trip, [...chosen, person.id]),
-                ).catch((error) =>
-                  toast.error('Could not save who went', { description: errorMessage(error) }),
-                )
-              }
+              onClick={() => void save((settings) => withTripCompanion(settings, trip, person.id))}
             >
               {`${person.name} went`}
             </Button>
@@ -682,7 +698,7 @@ function Companions({
  */
 function Route({ trip, referenceIso }: { trip: Trip; referenceIso: string }) {
   const stops = trip.stops.toSorted((left, right) => left.first.localeCompare(right.first))
-  if (!stops.length) return <EmptyState>No located purchases.</EmptyState>
+  if (!stops.length) return <EmptyState>No places found.</EmptyState>
   const Vehicle = trip.flew ? Plane : CarFront
   return (
     <ol className="trips-route" aria-label="Stops">
@@ -706,7 +722,9 @@ function Route({ trip, referenceIso }: { trip: Trip; referenceIso: string }) {
               {tripStopLabel(stop)}
             </strong>
             <small>
-              {`${formatListDate(stop.first, referenceIso)} · ${countOf(stop.purchases, 'purchase')}`}
+              {`${formatListDate(stop.first, referenceIso)} · ${
+                stop.purchases ? countOf(stop.purchases, 'purchase') : 'from your calendar'
+              }`}
             </small>
           </span>
         </li>
@@ -726,9 +744,17 @@ function Route({ trip, referenceIso }: { trip: Trip; referenceIso: string }) {
   )
 }
 
-/** Where a trip's money went: Rust ranked the top categories and what they leave. */
+/**
+ * Where a trip's money went: getting there, staying, and on the ground, then the top categories
+ * Rust ranked and what they leave.
+ */
 function Split({ trip }: { trip: Trip }) {
   if (!trip.total || !trip.categories.length) return <EmptyState>Nothing bought.</EmptyState>
+  const parts = [
+    ['Getting there', trip.gettingThere],
+    ['Staying', trip.staying],
+    ['On the ground', trip.onTheGround],
+  ] as const
   const segments: ShareSegment[] = trip.categories.map(({ name, amount, share }) => ({
     key: name,
     label: name,
@@ -745,6 +771,17 @@ function Split({ trip }: { trip: Trip }) {
   ]
   return (
     <div className="trips-split">
+      {trip.gettingThere || trip.staying ? (
+        <div className="benefit-metrics">
+          {parts.map(([label, amount]) => (
+            <Metric
+              key={label}
+              label={label}
+              value={<span className="sensitive-value">{formatCurrency(Math.abs(amount))}</span>}
+            />
+          ))}
+        </div>
+      ) : null}
       <ShareLine label={`${tripTitle(trip)} by category`} segments={segments} rest={tail} />
       <ul className="trips-split-legend">
         {legend.map((segment) => (
@@ -777,7 +814,7 @@ function Places({ places, year }: { places: TripPlace[]; year: number }) {
           </div>
           <ul className="trips-places" aria-label={`Places in ${year}`} data-keyboard-region>
             {places.map((place) => (
-              <li key={place.key} data-keyboard-row tabIndex={-1}>
+              <li className="list-row" key={place.key} data-keyboard-row tabIndex={-1}>
                 <span className="trips-place-mark" aria-hidden="true">
                   {countryFlag(place.country)}
                 </span>

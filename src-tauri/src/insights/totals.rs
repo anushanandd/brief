@@ -304,7 +304,6 @@ mod tests {
         let mut value = json!({
             "updatedAt": "2026-09-03T12:00:00Z", "netWorth": 0, "accounts": accounts,
             "holdings": [], "transactions": [], "netWorthHistory": [],
-            "spending": { "monthTotal": 0, "categories": [] },
         });
         for (key, history) in histories.as_object().unwrap() {
             value[key] = history.clone();

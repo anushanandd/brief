@@ -1,0 +1,5 @@
+# Every Mac build uses this Rust, so a new Rust release can't break the build with no code change.
+# Bump it on purpose, and fix what the newer clippy reports in the same change.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]

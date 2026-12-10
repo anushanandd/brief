@@ -1,10 +1,9 @@
-import { toast } from 'sonner'
+import type { ReactNode } from 'react'
 
-import { useFinanceEdits } from '../hooks/use-finance-edits'
+import { useSettingsSave } from '../hooks/use-finance-edits'
 import { accountDisplayName } from '../lib/account-names'
-import { errorMessage } from '../lib/errors'
 import { financeSettings } from '../lib/finance-settings'
-import { formatCurrency, formatProsePercent, formatShortDay } from '../lib/format'
+import { amountsHidden, formatCurrency, formatProsePercent, formatShortDay } from '../lib/format'
 import type { FinanceSnapshot, Retirement } from '../lib/schema'
 import { AccountMark } from './account-mark'
 import { FilterSelect } from './filter-select'
@@ -43,7 +42,10 @@ function LimitRow({
           ) : null}
         </span>
       </span>
-      {limit != null ? (
+      {limit != null && amountsHidden() ? (
+        // The fill against a public limit would give the amount away.
+        <span className="retirement-limit-track" />
+      ) : limit != null ? (
         <span
           className="retirement-limit-track"
           role="meter"
@@ -113,7 +115,9 @@ function Contributions({ retirement, name }: { retirement: Retirement; name: Nam
             details={[
               year.limit == null
                 ? unpublished(year.taxYear)
-                : `${formatCurrency(Math.max(year.limit - year.contributed, 0))} left`,
+                : year.remaining == null
+                  ? 'Over the limit'
+                  : `${formatCurrency(year.remaining)} left`,
               `Until ${formatShortDay(year.deadline)}${
                 year.deadline.slice(0, 4) === String(retirement.year)
                   ? ''
@@ -144,10 +148,10 @@ const flowLabels: Record<string, string> = {
  * changed, and Automatic hands it back to Brief.
  */
 function Deposits({ retirement, name }: { retirement: Retirement; name: Names }) {
-  const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not save the contribution')
   if (!retirement.deposits.length) return null
   const place = (transactionId: string, choice: string) =>
-    void updateSettings(({ retirement: profile = {}, ...current }) => {
+    void save(({ retirement: profile = {}, ...current }) => {
       const { [transactionId]: _previous, ...choices } = profile.contributionYears ?? {}
       return {
         ...current,
@@ -159,9 +163,7 @@ function Deposits({ retirement, name }: { retirement: Retirement; name: Names })
               : { ...choices, [transactionId]: choice === 'none' ? null : Number(choice) },
         },
       }
-    }).catch((error) =>
-      toast.error('Could not save the contribution', { description: errorMessage(error) }),
-    )
+    })
   return (
     <>
       <h3 className="retirement-subheading">IRA deposits</h3>
@@ -174,8 +176,9 @@ function Deposits({ retirement, name }: { retirement: Retirement; name: Names })
               : `Counts for ${deposit.countsFor}`
           return (
             <li
-              className="coming-up-row retirement-inflow"
+              className="list-row coming-up-row retirement-inflow"
               data-keyboard-row
+              tabIndex={-1}
               key={deposit.transactionId}
             >
               <time dateTime={deposit.date}>{formatShortDay(deposit.date)}</time>
@@ -321,21 +324,14 @@ function Coverage({ data, retirement }: { data: FinanceSnapshot; retirement: Ret
       {coverage ? (
         <>
           <div className="account-summary-metrics retirement-metrics">
-            <Metric
-              label={`Of ${FI_YEARS} for the 4% rule`}
-              value={`${coverage.years.toFixed(1)} years`}
-            />
+            <Metric label={`Of ${FI_YEARS} for the 4% rule`} value={`${coverage.years} years`} />
             <Metric
               label="Invested"
               value={<span className="sensitive-value">{formatCurrency(coverage.invested)}</span>}
             />
             <Metric
               label={coverage.planned ? 'A year, with planned costs' : 'A year of spending'}
-              value={
-                <span className="sensitive-value">
-                  {formatCurrency(coverage.spending + coverage.planned)}
-                </span>
-              }
+              value={<span className="sensitive-value">{formatCurrency(coverage.annual)}</span>}
             />
           </div>
           {coverage.complete && planned ? null : (
@@ -356,14 +352,20 @@ function Coverage({ data, retirement }: { data: FinanceSnapshot; retirement: Ret
   )
 }
 
-/** Retirement: this year's contributions against their limits, then how saving is going. */
-export function RetirementView({ data }: { data: FinanceSnapshot }) {
+/**
+ * Retirement: this year's contributions against their limits and how saving is going, the
+ * page's menu beside the years of spending they cover, then the savings by tax treatment.
+ */
+export function RetirementView({ data, menu }: { data: FinanceSnapshot; menu: ReactNode }) {
   const retirement = data.insights?.retirement
   if (!retirement)
     return (
-      <Card>
-        <EmptyState>Retirement figures are unavailable.</EmptyState>
-      </Card>
+      <div className="investments-split">
+        {menu}
+        <Card>
+          <EmptyState>Retirement figures are unavailable.</EmptyState>
+        </Card>
+      </div>
     )
   const names = financeSettings(data).accountNames
   const name = (id: string) =>
@@ -378,10 +380,11 @@ export function RetirementView({ data }: { data: FinanceSnapshot }) {
         <Contributions retirement={retirement} name={name} />
         <Savings retirement={retirement} />
       </div>
-      <div className="investments-pair">
-        <Buckets retirement={retirement} name={name} />
+      <div className="investments-split">
+        {menu}
         <Coverage data={data} retirement={retirement} />
       </div>
+      <Buckets retirement={retirement} name={name} />
     </>
   )
 }

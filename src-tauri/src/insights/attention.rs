@@ -1,5 +1,5 @@
 //! Heads up: the few things that need action now, at most three. A card payment due within a
-//! week or overdue, and expected bills that exceed cash. Items carry
+//! week or overdue, and the cash line's bills over the next 30 days exceeding cash. Items carry
 //! structured amounts and dates; the renderer writes the sentences so screen privacy can mask
 //! every personal number.
 //!
@@ -13,11 +13,12 @@ use ts_rs::TS;
 
 use super::anomalies::Anomalies;
 use super::benefits::{BenefitReview, BenefitWindow, Cadence};
+use super::calendar;
 use super::cashline::CashTimeline;
 use super::credit::{Credit, CLOSING_NOTICE_DAYS, HIGH_UTILIZATION};
-use super::plan::Plan;
 use super::statement::StatementCycle;
 use crate::finance_contract::CreditLiability;
+use crate::numeric::{from_minor, minor_units};
 
 const MAX_ITEMS: usize = 3;
 const PAYMENT_DUE_DAYS: i64 = 7;
@@ -167,14 +168,6 @@ pub enum Item {
         annual_rate: Option<f64>,
         better_account_id: String,
         better_rate: f64,
-    },
-    /// A program rule's note: a monthly condition fell short, or what should follow hasn't.
-    #[serde(rename_all = "camelCase")]
-    ProgramNote {
-        program: String,
-        says: String,
-        /// The object it's about.
-        subject: String,
     },
     // The inferred needs below each carry how sure Brief is (`confidence`, 0 to 1, from the
     // formula on its detector) and the transactions it read (`evidence`). Each is raised only
@@ -483,8 +476,11 @@ pub struct Context<'a> {
     pub today: NaiveDate,
     pub spending_account_id: Option<&'a str>,
     pub statement: Option<&'a StatementCycle>,
-    pub plan: &'a Plan,
+    pub cash: &'a CashTimeline,
 }
+
+/// How far ahead bills are held against today's cash.
+const COVERAGE_DAYS: i64 = 30;
 
 /// What the Today page leads with: everything that needs action, most urgent first. Unlike
 /// `attention`, the list is not capped.
@@ -508,11 +504,10 @@ pub fn needs(
     context: Context<'_>,
     cards: &[(&str, &[BenefitWindow], &[BenefitReview])],
     hidden_benefit_ids: &[String],
-    cash: &CashTimeline,
     credit: &Credit,
     anomalies: &Anomalies,
 ) -> Vec<AttentionItem> {
-    let today = context.today;
+    let (today, cash) = (context.today, context.cash);
     let mut items = attention(context);
     let covered = items
         .iter()
@@ -685,18 +680,25 @@ pub fn attention(context: Context<'_>) -> Vec<AttentionItem> {
         }
     }
 
-    let coverage = &context.plan.coverage;
-    if !coverage.cash_incomplete
-        && coverage.expected_outflows > 0.0
-        && coverage.after_outflows < 0.0
-    {
+    // The cash line's bills over the next 30 days, which only reach the cash accounts.
+    let cash = context.cash;
+    let horizon = today + chrono::Duration::days(COVERAGE_DAYS);
+    let outflows = -cash
+        .events
+        .iter()
+        .filter(|event| event.date <= horizon)
+        .map(|event| minor_units(event.amount))
+        .filter(|cents| *cents < 0)
+        .sum::<i64>();
+    let shortfall = outflows - minor_units(cash.cash);
+    if !cash.cash_incomplete && outflows > 0 && shortfall > 0 {
         items.push(AttentionItem {
-            id: format!("coverage:{}", context.plan.month_start),
+            id: format!("coverage:{}", calendar::add_months_first(today, 0)),
             severity: Severity::Urgent,
             item: Item::CoverageShort {
-                cash: coverage.cash,
-                expected_outflows: coverage.expected_outflows,
-                shortfall: -coverage.after_outflows,
+                cash: cash.cash,
+                expected_outflows: from_minor(outflows),
+                shortfall: from_minor(shortfall),
             },
         });
     }

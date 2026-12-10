@@ -77,6 +77,18 @@ fn matches_a_payment_to_a_person_by_whole_match_name() {
 }
 
 #[test]
+fn matches_the_person_the_banks_payment_record_names() {
+    let people = sample_people();
+    let mut paid = transaction("paid", "2026-09-03", "Zelle", "Transfer In", 25.0);
+    paid.payment_meta = Some(crate::finance_contract::PaymentMeta {
+        payer: Some("Example Person A".into()),
+        ..Default::default()
+    });
+    let read = read(vec![paid], &BTreeMap::new(), &people);
+    assert_eq!(read[0].people, ["person:a"]);
+}
+
+#[test]
 fn never_matches_a_purchase_or_part_of_a_word() {
     let people = vec![person("a", "Example", &["EXAMPLE"])];
     let read = read(
@@ -271,8 +283,8 @@ fn summarizes_people_and_offers_unmatched_zelle_names() {
     assert_eq!(a.first, NaiveDate::from_ymd_opt(2026, 9, 1));
     assert_eq!(a.last, NaiveDate::from_ymd_opt(2026, 9, 5));
     assert_eq!(summary.people[1].transaction_count, 0);
-    // Only what went to people they know adds up.
-    assert_eq!(summary.sent, 40.10);
+    // Only what went to or came from people they know adds up.
+    assert_eq!((summary.sent, summary.received), (40.10, 12.05));
     assert_eq!(
         summary.suggestions,
         [NameSuggestion {
@@ -353,10 +365,14 @@ fn companions_follow_a_trip_as_it_grows_or_splits() {
         destination: "Example City".into(),
         abroad: false,
         total: 0.0,
+        getting_there: 0.0,
+        staying: 0.0,
+        on_the_ground: 0.0,
         categories: Vec::new(),
         rest: 0.0,
         rest_share: 0.0,
         transaction_ids: transactions.iter().map(|id| (*id).into()).collect(),
+        bookings: Vec::new(),
         ongoing: false,
         flew: false,
         stops: Vec::new(),

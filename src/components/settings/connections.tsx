@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { snapshotKey, useFinance } from '../../hooks/use-finance'
-import { useFinanceEdits } from '../../hooks/use-finance-edits'
+import { useSettingsSave } from '../../hooks/use-finance-edits'
 import {
   linkProviderNames,
   useProviderLink,
@@ -26,6 +26,7 @@ import { countOf, formatUpdatedAt } from '../../lib/format'
 import { providerCatalog, type ProviderId } from '../../lib/providers'
 import { Check, FilePlus, Fingerprint, Link2, RefreshCw, Save, Trash2, Wrench, X } from '../icons'
 import {
+  InlineConfirm,
   SettingsBlock,
   SettingsCard,
   SettingsNotice,
@@ -90,10 +91,6 @@ const providerDetails: Record<
     description: 'Sector comparison and company filings; the SEC requires a contact email',
     fields: [{ key: 'clientId', label: 'Contact email', placeholder: 'you@example.com' }],
   },
-  exa: {
-    description: 'Research: published bank and employer terms, only when research is on',
-    fields: [{ key: 'clientId', label: 'API key', placeholder: 'Exa API key', secret: true }],
-  },
 }
 
 const providers: ProviderDefinition[] = providerCatalog.map((provider) => ({
@@ -124,7 +121,6 @@ export function ConnectionsSection() {
     queryFn: getSnapTradeConnections,
     enabled: isTauri() && integrationStatus.snaptrade,
     staleTime: 5 * 60_000,
-    retry: false,
   })
   const configuredCount = Object.values(integrationStatus).filter(Boolean).length
   const [editingCredentials, setEditingCredentials] = useState<CredentialProvider | null>(null)
@@ -316,7 +312,6 @@ export function ConnectionsSection() {
       </SettingsCard>
       <PlaidOptions configured={configured('plaid')} />
       <AppleWalletOption />
-      <ResearchOption />
       <CardCatalogOption />
     </SettingsSection>
   )
@@ -325,7 +320,7 @@ export function ConnectionsSection() {
 /** The open card benefits catalog, downloaded whole so the request names no card. */
 function CardCatalogOption() {
   const finance = useFinance()
-  const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not save the catalog setting')
   const settings = financeSettings(finance.data)
   return (
     <SettingsCard>
@@ -340,43 +335,7 @@ function CardCatalogOption() {
           checked={!settings.cardCatalogOff}
           disabled={!isTauri() || Boolean(finance.data?.recovery)}
           onCheckedChange={(checked) =>
-            void updateSettings((current) => ({ ...current, cardCatalogOff: !checked })).catch(
-              (error) =>
-                toast.error('Could not save the catalog setting', {
-                  description: errorMessage(error),
-                }),
-            )
-          }
-        />
-      </SettingsRow>
-    </SettingsCard>
-  )
-}
-
-/**
- * Opt-in research, off by default: even a generic query reveals something, such as where you
- * work. Every query is logged in Insights › Rules before and after it runs.
- */
-function ResearchOption() {
-  const finance = useFinance()
-  const { updateSettings } = useFinanceEdits()
-  const settings = financeSettings(finance.data)
-  return (
-    <SettingsCard>
-      <SettingsRow
-        id="research"
-        title="Research rules online"
-        description="Looks up bank and employer terms through Exa, by public names only. Each query is logged."
-      >
-        <SettingsSwitch
-          labelledBy="research-title"
-          describedBy="research-description"
-          checked={settings.research}
-          disabled={!isTauri() || Boolean(finance.data?.recovery)}
-          onCheckedChange={(checked) =>
-            void updateSettings((current) => ({ ...current, research: checked })).catch((error) =>
-              toast.error('Could not save research', { description: errorMessage(error) }),
-            )
+            void save((current) => ({ ...current, cardCatalogOff: !checked }))
           }
         />
       </SettingsRow>
@@ -407,11 +366,11 @@ function ProviderConnections({
   const queryClient = useQueryClient()
   const [forgettingItem, setForgettingItem] = useState<string | null>(null)
   const forgetConnection = useMutation({
-    mutationFn: async (itemId: string) => {
+    mutationFn: async ({ itemId, removeAtPlaid }: { itemId: string; removeAtPlaid: boolean }) => {
       await authenticateSensitiveAction()
-      await forgetProviderConnection(itemId)
+      await forgetProviderConnection(itemId, removeAtPlaid)
     },
-    onSuccess: (_, itemId) => {
+    onSuccess: (_, { itemId }) => {
       queryClient.setQueriesData<ProviderConnection[]>(
         { queryKey: ['provider-connections'] },
         (current) => current?.filter((connection) => connection.itemId !== itemId),
@@ -465,6 +424,7 @@ function ProviderConnections({
                 size="compact"
                 variant="destructive"
                 disabled={linking || forgetConnection.isPending}
+                data-forget-connection={connection.itemId}
                 onClick={() => setForgettingItem(connection.itemId)}
               >
                 Forget locally
@@ -472,26 +432,49 @@ function ProviderConnections({
             )}
           </div>
           {forgettingItem === connection.itemId ? (
-            <div className="connection-confirmation" role="group">
+            <InlineConfirm
+              label={`Forget ${connection.name}`}
+              pending={forgetConnection.isPending}
+              onCancel={() => setForgettingItem(null)}
+              returnFocus={() =>
+                document.querySelector<HTMLElement>(
+                  `[data-forget-connection="${CSS.escape(connection.itemId)}"]`,
+                )
+              }
+              actions={
+                <>
+                  <Button
+                    icon={Trash2}
+                    size="compact"
+                    variant="destructive"
+                    disabled={forgetConnection.isPending}
+                    onClick={() =>
+                      forgetConnection.mutate({ itemId: connection.itemId, removeAtPlaid: false })
+                    }
+                  >
+                    Forget on this Mac
+                  </Button>
+                  <Button
+                    icon={Trash2}
+                    size="compact"
+                    variant="destructive"
+                    disabled={forgetConnection.isPending}
+                    onClick={() =>
+                      forgetConnection.mutate({ itemId: connection.itemId, removeAtPlaid: true })
+                    }
+                  >
+                    {forgetConnection.isPending ? 'Authenticating…' : 'Remove at Plaid'}
+                  </Button>
+                </>
+              }
+            >
               <p>
                 Forget {connection.name}? Saved accounts disappear after the next successful
-                refresh. This does not revoke access at Plaid or your bank.
+                refresh. Forgetting only on this Mac leaves the connection open at Plaid, which
+                keeps billing its products on a paid plan. Removing it at Plaid ends that, but the
+                Trial plan never gives the connection back, so linking this bank again uses another.
               </p>
-              <div>
-                <Button icon={X} size="compact" onClick={() => setForgettingItem(null)}>
-                  Cancel
-                </Button>
-                <Button
-                  icon={Trash2}
-                  size="compact"
-                  variant="destructive"
-                  disabled={forgetConnection.isPending}
-                  onClick={() => forgetConnection.mutate(connection.itemId)}
-                >
-                  {forgetConnection.isPending ? 'Authenticating…' : 'Confirm forget'}
-                </Button>
-              </div>
-            </div>
+            </InlineConfirm>
           ) : null}
         </div>
       ))}
@@ -518,13 +501,13 @@ function CredentialForm({ provider, done }: { provider: ProviderDefinition; done
       })
       const status = await saveIntegrationCredentials(provider.id, saved)
       queryClient.setQueryData(['integration-status'], status)
-      void queryClient.invalidateQueries({ queryKey: ['market-snapshots'] })
       toast.success(`${provider.name} credentials saved and tested`)
+      done()
     } catch (error) {
+      // The form stays open with what was typed, so a typo is fixed rather than retyped.
       toast.error(errorMessage(error))
     } finally {
       setSaving(false)
-      done()
     }
   }
 
@@ -581,23 +564,23 @@ function KeychainCredentials({
 }) {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
-
-  const remove = async () => {
-    try {
+  const trigger = useRef<HTMLButtonElement>(null)
+  const remove = useMutation({
+    mutationFn: async () => {
       await authenticateSensitiveAction()
-      const status = await removeIntegrationCredentials(provider.id)
+      return removeIntegrationCredentials(provider.id)
+    },
+    onSuccess: (status) => {
       queryClient.setQueryData(['integration-status'], status)
-      if (provider.id === 'plaid') queryClient.setQueryData(['provider-connections'], [])
       if (provider.id === 'snaptrade')
         queryClient.removeQueries({ queryKey: ['snaptrade-connections'] })
       void queryClient.invalidateQueries({ queryKey: ['provider-connections'] })
-      void queryClient.invalidateQueries({ queryKey: ['market-snapshots'] })
       setConfirming(false)
       toast.success(`${provider.name} credentials removed from Keychain`)
-    } catch (error) {
-      toast.error('Could not remove credentials', { description: errorMessage(error) })
-    }
-  }
+    },
+    onError: (error) =>
+      toast.error('Could not remove credentials', { description: errorMessage(error) }),
+  })
 
   return (
     <>
@@ -614,81 +597,62 @@ function KeychainCredentials({
           {unlocking ? 'Authenticating…' : 'Replace'}
         </Button>
         <Button
+          ref={trigger}
           icon={Trash2}
           size="compact"
           variant="destructive"
+          disabled={remove.isPending}
           onClick={() => setConfirming(true)}
         >
           Remove
         </Button>
       </div>
       {confirming ? (
-        <div className="connection-confirmation" role="group">
-          <p>
-            Remove {provider.name} credentials from Keychain? Saved financial data remains on this
-            Mac. Plaid institution tokens are also removed locally.
-          </p>
-          <div>
-            <Button icon={X} size="compact" onClick={() => setConfirming(false)}>
-              Cancel
-            </Button>
+        <InlineConfirm
+          label={`Remove ${provider.name} credentials`}
+          pending={remove.isPending}
+          onCancel={() => setConfirming(false)}
+          returnFocus={() => trigger.current}
+          actions={
             <Button
               icon={Fingerprint}
               size="compact"
               variant="destructive"
-              onClick={() => void remove()}
+              disabled={remove.isPending}
+              aria-busy={remove.isPending || undefined}
+              onClick={() => remove.mutate()}
             >
-              Authenticate and remove
+              {remove.isPending ? 'Authenticating…' : 'Authenticate and remove'}
             </Button>
-          </div>
-        </div>
+          }
+        >
+          <p>
+            Remove {provider.name} credentials from Keychain? Saved financial data remains on this
+            Mac. Plaid institution tokens are also removed locally.
+          </p>
+        </InlineConfirm>
       ) : null}
     </>
   )
 }
 
-/** Billed Plaid products stay explicit: one-off live balances and opt-in subscriptions. */
+/**
+ * Optional Plaid products, off until turned on: free on the Trial plan, billed monthly per
+ * connection on a paid one.
+ */
 function PlaidOptions({ configured }: { configured: boolean }) {
   const finance = useFinance()
-  const refresh = useRefreshFinance()
-  const { updateSettings } = useFinanceEdits()
-  const [refreshing, setRefreshing] = useState(false)
+  const saveDetails = useSettingsSave('Could not save statement details')
+  const saveActivity = useSettingsSave('Could not save investment activity')
   const settings = financeSettings(finance.data)
   const enabled = settings.plaidLiabilities
   const unavailable = !configured || !isTauri() || Boolean(finance.data?.recovery)
-  const toggle =
-    (key: 'plaidInvestmentTransactions' | 'plaidRecurring', label: string) => (checked: boolean) =>
-      void updateSettings((current) => ({ ...current, [key]: checked })).catch((error) =>
-        toast.error(`Could not save ${label}`, {
-          description: errorMessage(error),
-        }),
-      )
   return (
     <SettingsCard>
       <SettingsRow
-        id="plaid-live-balances"
-        title="Live bank balances"
-        description="Asks each bank now. Plaid bills each request."
-      >
-        <Button
-          icon={RefreshCw}
-          size="compact"
-          disabled={unavailable || refreshing}
-          aria-busy={refreshing || undefined}
-          onClick={() => {
-            setRefreshing(true)
-            void refresh({ liveBalances: true })
-              .catch(() => undefined)
-              .finally(() => setRefreshing(false))
-          }}
-        >
-          {refreshing ? 'Refreshing…' : 'Refresh live balances'}
-        </Button>
-      </SettingsRow>
-      <SettingsRow
         id="plaid-statement-details"
         title="Card statement details"
-        description="Statement and due dates. Billed per connection; may need Repair."
+        description="Statement and due dates. Billed per connection on a paid Plaid plan; may need Repair."
       >
         <SettingsSwitch
           labelledBy="plaid-statement-details-title"
@@ -696,12 +660,7 @@ function PlaidOptions({ configured }: { configured: boolean }) {
           checked={enabled}
           disabled={unavailable}
           onCheckedChange={(checked) =>
-            void updateSettings((current) => ({ ...current, plaidLiabilities: checked })).catch(
-              (error) =>
-                toast.error('Could not save statement details', {
-                  description: errorMessage(error),
-                }),
-            )
+            void saveDetails((current) => ({ ...current, plaidLiabilities: checked }))
           }
         />
       </SettingsRow>
@@ -709,27 +668,16 @@ function PlaidOptions({ configured }: { configured: boolean }) {
       <SettingsRow
         id="plaid-investment-activity"
         title="Investment activity"
-        description="Trades and dividends for Plaid investments. Billed per connection."
+        description="Trades and dividends for Plaid investments. Billed per connection on a paid Plaid plan."
       >
         <SettingsSwitch
           labelledBy="plaid-investment-activity-title"
           describedBy="plaid-investment-activity-description"
           checked={settings.plaidInvestmentTransactions}
           disabled={unavailable}
-          onCheckedChange={toggle('plaidInvestmentTransactions', 'investment activity')}
-        />
-      </SettingsRow>
-      <SettingsRow
-        id="plaid-recurring-streams"
-        title="Recurring streams"
-        description="Catches cancelled bills. Billed per connection."
-      >
-        <SettingsSwitch
-          labelledBy="plaid-recurring-streams-title"
-          describedBy="plaid-recurring-streams-description"
-          checked={settings.plaidRecurring}
-          disabled={unavailable}
-          onCheckedChange={toggle('plaidRecurring', 'recurring streams')}
+          onCheckedChange={(checked) =>
+            void saveActivity((current) => ({ ...current, plaidInvestmentTransactions: checked }))
+          }
         />
       </SettingsRow>
     </SettingsCard>
@@ -737,8 +685,8 @@ function PlaidOptions({ configured }: { configured: boolean }) {
 }
 
 /**
- * Statement PDFs for the bank connections the user added them to. Brief checks for new ones
- * after a refresh, at most daily; this checks now.
+ * Statement PDFs for the bank connections the user added them to. Brief lists and saves new ones
+ * after a refresh, at most daily; this checks now, and only this asks the bank for new ones.
  */
 function BankStatementsRow({ unavailable }: { unavailable: boolean }) {
   const queryClient = useQueryClient()
@@ -762,7 +710,7 @@ function BankStatementsRow({ unavailable }: { unavailable: boolean }) {
     <SettingsRow
       id="plaid-bank-statements"
       title="Bank statements"
-      description="Bank PDFs for checking and savings. Billed per statement off Plaid's Trial plan."
+      description="Bank PDFs for checking and savings, billed per statement off Plaid's Trial plan. Check now also asks the bank for new ones, at most monthly, which Plaid bills per request; Brief's own checks never do."
     >
       <Button
         icon={RefreshCw}

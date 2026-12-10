@@ -1,9 +1,7 @@
 use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use chrono::NaiveDate;
-use rusqlite::{
-    backup::Backup, params, Connection, DatabaseName, OpenFlags, OptionalExtension, Transaction,
-};
+use rusqlite::{backup::Backup, params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -21,10 +19,8 @@ use crate::{
 mod bank_statements;
 mod blobs;
 mod changesets;
-mod graph;
 mod journal;
 mod migrations;
-mod research;
 mod summaries;
 
 pub use bank_statements::{BankStatement, StatementCheck};
@@ -46,7 +42,7 @@ const COLLECTIONS: [&str; 11] = [
     "brokeragePerformance",
     "possibleDuplicateAccounts",
 ];
-pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 24;
+pub(crate) const DATABASE_SCHEMA_VERSION: u32 = 30;
 const DATABASE_APPLICATION_ID: u32 = 0x4252_4946; // BRIF
 
 pub struct Database {
@@ -228,13 +224,14 @@ fn write_documents(
     transaction
         .execute("DELETE FROM documents", [])
         .map_err(db_error)?;
-    for document in documents {
+    for (ordinal, document) in documents.iter().enumerate() {
         transaction
-            .prepare_cached("INSERT INTO documents(id, value_json) VALUES (?1, ?2)")
+            .prepare_cached("INSERT INTO documents(id, value_json, ordinal) VALUES (?1, ?2, ?3)")
             .map_err(db_error)?
             .execute(params![
                 document.id,
-                serde_json::to_string(document).map_err(json_error)?
+                serde_json::to_string(document).map_err(json_error)?,
+                ordinal
             ])
             .map_err(db_error)?;
     }
@@ -515,6 +512,15 @@ impl Database {
         Ok(changesets::latest(&self.connection)?.map(|changeset| changeset.state))
     }
 
+    /// The hash the latest changeset recorded and the saved tables, read in one transaction so
+    /// a commit can't land between the two reads.
+    pub(crate) fn logged_and_saved(
+        &self,
+    ) -> Result<(Option<String>, Option<FinanceState>), String> {
+        let _read = self.connection.unchecked_transaction().map_err(db_error)?;
+        Ok((self.logged_state()?, self.load()?))
+    }
+
     /// The latest checkpoint and every changeset since, oldest first, for replay.
     pub(crate) fn since_checkpoint(&self) -> Result<Vec<Changeset>, String> {
         changesets::since_checkpoint(&self.connection)
@@ -529,6 +535,21 @@ impl Database {
             &changeset.kind,
             changesets::body(&self.connection, changeset)?,
         )
+    }
+
+    /// Appends a change as an earlier build stored it: its body as it wrote it, and the hash it
+    /// recorded.
+    #[cfg(test)]
+    pub(crate) fn append_stored(&mut self, kind: &str, body: &Value, state: &str) {
+        let transaction = self.connection.transaction().unwrap();
+        changesets::append(&transaction, kind, body, state).unwrap();
+        transaction.commit().unwrap();
+    }
+
+    /// A changeset's body as stored, before this build's types read it.
+    #[cfg(test)]
+    pub(crate) fn stored_body(&self, changeset: &Changeset) -> Result<Value, String> {
+        changesets::body(&self.connection, changeset)
     }
 
     pub fn log_summary(&self) -> Result<LogSummary, String> {
@@ -566,8 +587,6 @@ impl Database {
         transaction
             .execute("DELETE FROM market_events", [])
             .map_err(db_error)?;
-        Self::clear_graph(&transaction)?;
-        Self::clear_research(&transaction)?;
         Self::clear_summaries(&transaction)?;
         transaction
             .execute("DELETE FROM bank_statements", [])
@@ -576,6 +595,12 @@ impl Database {
             .execute("DELETE FROM bank_statement_checks", [])
             .map_err(db_error)?;
         journal::clear(&transaction)?;
+        // A restored backup leaves the documents' originals and key in this database.
+        transaction
+            .execute_batch(
+                "DROP TABLE IF EXISTS document_files; DROP TABLE IF EXISTS document_key;",
+            )
+            .map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
         self.connection
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA secure_delete = OFF;")
@@ -590,7 +615,11 @@ impl Database {
 
     pub fn backup(&self, path: &Path) -> Result<(), String> {
         self.connection
-            .backup(DatabaseName::Main, path, None)
+            .backup(
+                rusqlite::MAIN_DB,
+                path,
+                None::<fn(rusqlite::backup::Progress)>,
+            )
             .map_err(db_error)?;
         secure_file(path)
     }
@@ -599,7 +628,11 @@ impl Database {
         let connection = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|_| "Backup cannot be read".to_string())?;
         connection
-            .backup(DatabaseName::Main, destination, None)
+            .backup(
+                rusqlite::MAIN_DB,
+                destination,
+                None::<fn(rusqlite::backup::Progress)>,
+            )
             .map_err(|_| "Backup cannot be copied".to_string())?;
         secure_file(destination)
     }
@@ -610,9 +643,40 @@ impl Database {
             .map_err(db_error)
     }
 
-    pub fn validate_backup(path: &Path) -> Result<(), String> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_| "Backup is not a readable SQLite database".to_string())?;
+    /// Whether this database holds a backup's document originals or key, as one an older build
+    /// restored does.
+    pub fn has_document_tables(&self) -> Result<bool, String> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table'
+                 AND name IN ('document_files', 'document_key'))",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_error)
+    }
+
+    /// Drops the documents' originals and key a backup carries, which belong in
+    /// `documents.sqlite3`, and vacuums so no page of them is left to copy.
+    pub fn drop_document_tables(&mut self) -> Result<(), String> {
+        self.connection
+            .execute_batch(
+                "DROP TABLE IF EXISTS document_files; DROP TABLE IF EXISTS document_key; VACUUM;",
+            )
+            .map_err(db_error)
+    }
+
+    /// Checks that `path` is a Brief database this build can open, without reading its pages.
+    pub fn check_brief_file(path: &Path) -> Result<(), String> {
+        Self::check_identity(&Self::open_backup(path)?)
+    }
+
+    fn open_backup(path: &Path) -> Result<Connection, String> {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| "Backup is not a readable SQLite database".to_string())
+    }
+
+    fn check_identity(connection: &Connection) -> Result<(), String> {
         let application_id = connection
             .query_row("PRAGMA application_id", [], |row| row.get::<_, u32>(0))
             .map_err(db_error)?;
@@ -632,6 +696,12 @@ impl Database {
         if version > DATABASE_SCHEMA_VERSION {
             return Err("This backup requires a newer version of Brief".into());
         }
+        Ok(())
+    }
+
+    pub fn validate_backup(path: &Path) -> Result<(), String> {
+        let connection = Self::open_backup(path)?;
+        Self::check_identity(&connection)?;
         let integrity = connection
             .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
             .map_err(db_error)?;
@@ -792,7 +862,8 @@ impl Database {
     fn load_documents(&self) -> Result<Vec<crate::documents::Document>, String> {
         let mut statement = self
             .connection
-            .prepare("SELECT value_json FROM documents ORDER BY id")
+            // The order the state held them in, which the state hash covers.
+            .prepare("SELECT value_json FROM documents ORDER BY ordinal, id")
             .map_err(db_error)?;
         let rows = statement
             .query_map([], |row| row.get::<_, String>(0))
@@ -808,7 +879,7 @@ impl Database {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT id, account_id, file_name, imported_at, contents, confirmed_json FROM statement_files ORDER BY imported_at, id",
+                "SELECT id, account_id, file_name, imported_at, contents, confirmed_json, amounts FROM statement_files ORDER BY imported_at, id",
             )
             .map_err(db_error)?;
         let rows = statement
@@ -821,15 +892,24 @@ impl Database {
                         imported_at: row.get(3)?,
                         contents: row.get(4)?,
                         confirmed_rows: Default::default(),
+                        amounts: None,
                     },
                     row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             })
             .map_err(db_error)?;
         let mut files = Vec::new();
         for row in rows {
-            let (mut file, confirmed) = row.map_err(db_error)?;
+            let (mut file, confirmed, amounts) = row.map_err(db_error)?;
             file.confirmed_rows = serde_json::from_str(&confirmed).map_err(json_error)?;
+            file.amounts = match amounts {
+                Some(saved) => Some(
+                    crate::statements::Amounts::from_saved(&saved)
+                        .ok_or("A saved statement's direction can't be read")?,
+                ),
+                None => None,
+            };
             files.push(file);
         }
         Ok(files)
@@ -993,7 +1073,7 @@ fn write_state(transaction: &Transaction<'_>, state: &FinanceState) -> Result<()
     for file in &state.statements {
         transaction
             .prepare_cached(
-                "INSERT INTO statement_files(id, account_id, file_name, imported_at, contents, confirmed_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO statement_files(id, account_id, file_name, imported_at, contents, confirmed_json, amounts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )
             .map_err(db_error)?
             .execute(params![
@@ -1002,7 +1082,8 @@ fn write_state(transaction: &Transaction<'_>, state: &FinanceState) -> Result<()
                 file.file_name,
                 file.imported_at,
                 file.contents,
-                serde_json::to_string(&file.confirmed_rows).map_err(json_error)?
+                serde_json::to_string(&file.confirmed_rows).map_err(json_error)?,
+                file.amounts.map(crate::statements::Amounts::as_str)
             ])
             .map_err(db_error)?;
     }

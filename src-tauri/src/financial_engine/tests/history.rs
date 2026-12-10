@@ -265,6 +265,26 @@ fn totals_start_at_the_earliest_account_history() {
 }
 
 #[test]
+fn the_last_point_on_or_before_a_date_is_the_one_a_reverse_scan_finds() {
+    let sorted = ["2026-09-01", "2026-09-03", "2026-09-03", "2026-09-05"];
+    let unsorted = ["2026-09-03", "2026-09-01", "2026-09-05", "2026-09-02"];
+    for points in [sorted, unsorted] {
+        let in_order = points.is_sorted();
+        for day in 0..7 {
+            let date = format!("2026-09-{day:02}");
+            let found = last_on_or_before(&points, in_order, &date, |point| point)
+                .map(|point| point as *const &str);
+            let scanned = points
+                .iter()
+                .rev()
+                .find(|point| **point <= date.as_str())
+                .map(|point| point as *const &str);
+            assert_eq!(found, scanned, "{date}");
+        }
+    }
+}
+
+#[test]
 fn combined_brokerages_start_at_the_earliest_account_history() {
     let older = series(
         "snaptrade:older",
@@ -322,6 +342,136 @@ fn a_known_cash_balance_splits_a_day_into_cash_and_securities() {
         .map(|point| (point.cash, point.invested))
         .collect::<Vec<_>>();
     assert_eq!(parts, [(None, None), (Some(100.0), Some(840.0))]);
+}
+
+/// The fixture's brokerage, paid a dividend, records 10 EXM shares a stock plan allocated on
+/// 2026-09-08 at a close of 110. With `plan`, a connected stock plan holds them at a cost of 900.
+fn allocated_elsewhere(plan: bool) -> ProviderSync {
+    let mut sync = sync();
+    sync.snaptrade.activity_complete = true;
+    sync.snaptrade.activities.insert(
+        "brokerage".into(),
+        vec![
+            json!({ "id": "dividend", "type": "DIVIDEND", "amount": 5, "trade_date": "2026-09-06" }),
+            json!({
+                "id": "allocation", "type": "TRANSFER", "amount": 0, "units": 10,
+                "trade_date": "2026-09-08", "description": "Allocate shares for 1",
+                "symbol": { "symbol": "EXM" }
+            }),
+        ],
+    );
+    sync.security_history.insert(
+        "EXM".into(),
+        vec![
+            json!({ "date": "2026-09-06", "value": 100 }),
+            json!({ "date": "2026-09-08", "value": 110 }),
+        ],
+    );
+    if plan {
+        sync.plaid.investment_accounts.push(json!({
+            "account_id": "plan", "name": "Stock Plan", "institution_name": "Broker", "type": "investment",
+            "subtype": "stock plan", "balances": { "current": "1100", "iso_currency_code": "USD" }
+        }));
+        sync.plaid.holdings.push(json!({
+            "account_id": "plan", "security_id": "exm", "quantity": "10", "institution_price": "110",
+            "institution_value": "1100", "cost_basis": "900", "iso_currency_code": "USD"
+        }));
+        sync.plaid.securities.push(json!({
+            "security_id": "exm", "ticker_symbol": "EXM", "name": "Example", "type": "equity",
+            "iso_currency_code": "USD"
+        }));
+    }
+    sync
+}
+
+/// Each day's net deposits in an account's performance.
+fn deposits(snapshot: &Value, account: &str) -> Vec<(String, f64)> {
+    snapshot["brokeragePerformance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["accountId"] == account)
+        .unwrap()["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| {
+            (
+                point["date"].as_str().unwrap().to_owned(),
+                point["netDeposits"].as_f64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn allocated_shares_are_a_deposit_once_into_the_account_holding_them() {
+    let snapshot = project_json(
+        &allocated_elsewhere(true),
+        &BTreeMap::new(),
+        projection_time(),
+    )
+    .unwrap();
+    // The brokerage that recorded the allocation never held the shares, so its own records
+    // rebuild it and nothing was deposited there.
+    let brokerage = snapshot["brokeragePerformance"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["accountId"] == "snaptrade:brokerage")
+        .unwrap();
+    assert_eq!(brokerage["historySource"], "estimated");
+    let untouched = ["2026-09-06", "2026-09-07", "2026-09-08", "2026-09-09"]
+        .map(|date| (date.to_string(), 200.11));
+    assert_eq!(deposits(&snapshot, "snaptrade:brokerage"), untouched);
+    // The plan deposited what the shares cost, so the purchase discount is a gain.
+    assert_eq!(
+        deposits(&snapshot, "plaid:plan"),
+        [
+            ("2026-09-06".to_string(), 0.0),
+            ("2026-09-08".to_string(), 900.0),
+            ("2026-09-09".to_string(), 900.0)
+        ]
+    );
+    assert_eq!(
+        deposits(&snapshot, "total").last().unwrap(),
+        &("2026-09-09".to_string(), 1_100.11)
+    );
+    assert!(!snapshot["syncWarnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning.as_str().unwrap().starts_with("Allocated shares")));
+
+    // Shares no connected account holds are no one's deposit, and the refresh says so.
+    let unconnected = project_json(
+        &allocated_elsewhere(false),
+        &BTreeMap::new(),
+        projection_time(),
+    )
+    .unwrap();
+    assert_eq!(deposits(&unconnected, "snaptrade:brokerage"), untouched);
+    assert!(unconnected["syncWarnings"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(
+            "Allocated shares no connected account holds aren't counted"
+        )));
+
+    // A brokerage holding the allocated shares keeps them as its deposit, at that day's close.
+    let mut held = allocated_elsewhere(false);
+    held.snaptrade.positions.insert(
+        "brokerage".into(),
+        vec![json!({
+            "units": 10, "price": 110, "currency": "USD",
+            "instrument": { "kind": "stock", "symbol": "EXM" }
+        })],
+    );
+    let held = project_json(&held, &BTreeMap::new(), projection_time()).unwrap();
+    assert_eq!(
+        deposits(&held, "snaptrade:brokerage").last().unwrap(),
+        &("2026-09-09".to_string(), 1_300.11)
+    );
 }
 
 #[test]
@@ -431,6 +581,7 @@ fn statement_file(account_id: &str, csv: &str) -> crate::statements::StatementFi
         imported_at: "2026-09-09T11:00:00Z".into(),
         contents: csv.as_bytes().to_vec(),
         confirmed_rows: Default::default(),
+        amounts: None,
     }
 }
 
@@ -481,6 +632,103 @@ fn statements_fill_plaid_history_before_its_first_transaction() {
         .unwrap();
     assert_eq!(history["points"][0]["date"], "2026-08-30");
     assert_eq!(history["points"][0]["value"], json!(5.24));
+}
+
+#[test]
+fn balance_history_stops_at_a_gap_in_statements() {
+    let mut input = sync();
+    input.statements = vec![
+        statement_file(
+            "plaid:cash",
+            "Date,Description,Amount\n08/30/2026,CAFE,-10.00\n08/01/2026,MARKET,-20.00\n",
+        ),
+        // Seven months before the next statement begins, with nothing in between.
+        statement_file(
+            "plaid:cash",
+            "Date,Description,Amount\n01/20/2026,BOOKS,-30.00\n01/05/2026,DEPOSIT,40.00\n",
+        ),
+    ];
+    let value = project_json(&input, &BTreeMap::new(), projection_time()).unwrap();
+    let history = value["accountBalanceHistory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|history| history["accountId"] == "plaid:cash")
+        .unwrap();
+    assert_eq!(history["points"][0]["date"], "2026-08-01");
+    // The unchained rows stay in the ledger.
+    let dates = value["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["date"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(dates.contains(&"2026-01-05") && dates.contains(&"2026-01-20"));
+}
+
+#[test]
+fn an_old_statement_trade_keeps_the_rebuilt_history() {
+    let mut input = rebuilt_brokerage();
+    input.statements = vec![statement_file(
+        "snaptrade:brokerage",
+        "Activity/Trade Date,Activity Type,Description,Symbol,Quantity #,Price $,Amount $,Commission\n\
+         03/02/2020,Bought,TEST SECURITY,TEST,5,10.00,-50.00,0\n",
+    )];
+    let value = project_json(&input, &BTreeMap::new(), projection_time()).unwrap();
+    let account = &value["brokeragePerformance"][1];
+    assert_eq!(account["historySource"], "estimated");
+    assert_eq!(account["points"][0]["date"], "2026-09-06");
+    // It still feeds the account's trades.
+    assert!(value["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|trade| trade["date"] == "2020-03-02"));
+}
+
+#[test]
+fn a_statement_row_plaid_investments_reports_counts_once() {
+    let mut input = sync();
+    input.plaid.investment_accounts.push(json!({
+        "account_id": "plan", "name": "Stock Plan", "institution_name": "Broker", "type": "investment",
+        "subtype": "stock plan", "balances": { "current": "400", "iso_currency_code": "USD" }
+    }));
+    input.plaid.securities.push(json!({
+        "security_id": "fund", "ticker_symbol": "FUND", "name": "Synthetic Fund", "type": "etf",
+        "iso_currency_code": "USD"
+    }));
+    input.plaid.investment_transactions = vec![
+        json!({ "investment_transaction_id": "fund-buy", "account_id": "plan", "security_id": "fund",
+                "date": "2026-08-03", "name": "BUY FUND", "quantity": 2, "amount": 80, "price": 40,
+                "type": "buy", "subtype": "buy", "iso_currency_code": "USD" }),
+        json!({ "investment_transaction_id": "fund-dividend", "account_id": "plan", "security_id": "fund",
+                "date": "2026-09-01", "name": "FUND DIVIDEND", "amount": -3, "type": "cash",
+                "subtype": "dividend", "iso_currency_code": "USD" }),
+    ];
+    input.statements = vec![statement_file(
+        "plaid:plan",
+        "Activity/Trade Date,Activity Type,Description,Symbol,Quantity #,Price $,Amount $,Commission\n\
+         09/01/2026,Dividend,SYNTHETIC FUND,FUND,,,3.00,0\n\
+         08/03/2026,Bought,SYNTHETIC FUND,FUND,2,40.00,-80.00,0\n\
+         07/01/2026,Dividend,SYNTHETIC FUND,FUND,,,1.00,0\n",
+    )];
+    let value = project_json(&input, &BTreeMap::new(), projection_time()).unwrap();
+    let buys = value["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|trade| trade["accountId"] == "plaid:plan")
+        .count();
+    assert_eq!(buys, 1);
+    let dividends = value["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["accountId"] == "plaid:plan" && row["category"] == "Dividend")
+        .map(|row| row["date"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    // Plaid reports from August; the July dividend only the statement has.
+    assert_eq!(dividends, ["2026-09-01", "2026-07-01"]);
 }
 
 #[test]
@@ -723,4 +971,20 @@ fn an_issuers_merchant_details_reach_the_transactions_its_rows_describe() {
         .find(|row| row["amount"] == json!(100.0))
         .unwrap();
     assert!(payroll.get("issuer").is_none());
+}
+
+/// PRINCIPLES: recorded history is appended, never rewritten.
+#[test]
+fn observed_net_worth_is_kept_past_two_years() {
+    let start = NaiveDate::from_ymd_opt(2023, 1, 1).unwrap();
+    let mut previous: Snapshot =
+        serde_json::from_str(include_str!("../../../../src/data/empty.json")).unwrap();
+    previous.observed_net_worth_history = (0..1_000)
+        .map(|day| point(&(start + chrono::Duration::days(day)).to_string(), 100.0))
+        .collect();
+    let today = start + chrono::Duration::days(1_000);
+    let kept = observed_history(&previous, Decimal::from(200), today, true);
+    assert_eq!(kept.len(), 1_001);
+    assert_eq!(kept[0].date, "2023-01-01");
+    assert_eq!(kept.last().unwrap().value, 200.0);
 }

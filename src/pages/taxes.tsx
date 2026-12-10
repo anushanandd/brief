@@ -1,15 +1,14 @@
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { useMemo, useRef } from 'react'
 
-import { PageError, HomeLoading } from '../components/data-state'
+import { PageError, PageLoading } from '../components/data-state'
 import { SecurityMark } from '../components/security-mark'
 import { SettingsLink } from '../components/settings-dialog'
 import { Card, ChartRangeSelect, EmptyState, Metric, SectionHeading } from '../components/ui'
 import { WorkspaceHeader } from '../components/workspace-header'
 import { useFinance } from '../hooks/use-finance'
-import { accountDisplayName } from '../lib/account-names'
+import { accountName as namedAccount } from '../lib/account-names'
 import { useRegisterActions, type AppAction } from '../lib/action-system'
-import { daySpan, evidenceOf, tierLabels } from '../lib/evidence'
 import { financeSettings } from '../lib/finance-settings'
 import {
   countOf,
@@ -18,11 +17,23 @@ import {
   formatSignedCurrency,
   valueTone,
 } from '../lib/format'
-import type { FinanceSnapshot, HarborMet, TaxYear, Withholding } from '../lib/schema'
+import type { HarborMet, TaxYear, Withholding } from '../lib/schema'
 import { formatActivityDate, formatListDate } from '../lib/spending'
 import { estimateRange, taxYear } from '../lib/taxes'
 
 const money = (value: number) => <span className="sensitive-value">{formatCurrency(value)}</span>
+
+/** A capital loss carryover by character, leaving out a part that's zero. */
+const carryoverText = (shortTerm: number, longTerm: number) => (
+  <span className="sensitive-value">
+    {[
+      shortTerm ? `${formatCurrency(shortTerm)} short-term` : '',
+      longTerm ? `${formatCurrency(longTerm)} long-term` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')}
+  </span>
+)
 
 /**
  * Taxes on investment and bank income: what the year's 1099s will roughly say and, with a
@@ -48,23 +59,18 @@ export function TaxesPage() {
   )
   useRegisterActions(yearActions)
 
-  if (query.isLoading) return <HomeLoading />
+  if (query.isLoading) return <PageLoading />
   if (query.isError || !query.data) return <PageError />
   const data = query.data
   const selected = taxYear(taxes, search.year)
   const names = financeSettings(data).accountNames
   const day = (date: string) => formatListDate(date, data.updatedAt)
-  const accountName = (id: string) =>
-    accountDisplayName(id, data.accounts.find((account) => account.id === id)?.name ?? id, names)
+  const accountName = (id: string) => namedAccount(data, id, names)
 
   return (
     <div className="page taxes-page">
       <WorkspaceHeader
-        title="Investments"
-        breadcrumbs={[
-          { label: 'Investments', to: '/holdings', search: {} },
-          { label: 'Taxes', to: '/taxes', search: {} },
-        ]}
+        title="Taxes"
         actions={
           years.length > 1 && selected ? (
             <ChartRangeSelect
@@ -87,8 +93,6 @@ export function TaxesPage() {
         </Card>
       ) : (
         <>
-          {/* The year's answer leads: the estimate beside what the forms will say and where
-              you lived. What can still change it follows. */}
           <div className="taxes-grid">
             <EstimateCard
               year={selected}
@@ -100,7 +104,6 @@ export function TaxesPage() {
             />
             <div className="taxes-side">
               <FormsCard year={selected} />
-              <ResidencyCard year={selected.year} data={query.data} />
             </div>
           </div>
           <div className="taxes-grid taxes-actions">
@@ -131,7 +134,7 @@ export function TaxesPage() {
                           Sold {day(wash.date)} · {accountName(wash.accountId)} ·{' '}
                           {wash.permanent
                             ? 'lost for good (bought back in an IRA)'
-                            : 'added to new shares’ cost'}
+                            : 'deferred to the shares bought back, whose cost in Brief’s lots leaves it out'}
                         </small>
                       </span>
                       <span>{money(wash.disallowed)} disallowed</span>
@@ -149,7 +152,7 @@ export function TaxesPage() {
                   {taxes.harvest.map((item) => (
                     <li key={`${item.accountId}:${item.ticker}`}>
                       <Link
-                        className="taxes-list-link"
+                        className="list-row taxes-list-link"
                         to="/holdings/$ticker"
                         params={{ ticker: item.ticker }}
                         data-keyboard-row
@@ -164,7 +167,7 @@ export function TaxesPage() {
                           </small>
                         </span>
                         <span>
-                          {money(item.shortTermLoss + item.longTermLoss)}
+                          {money(item.loss)}
                           {item.taxSavings != null ? (
                             <small>saves ~{money(item.taxSavings)}</small>
                           ) : null}
@@ -187,46 +190,6 @@ export function TaxesPage() {
         </>
       )}
     </div>
-  )
-}
-
-/**
- * Where you lived during the year, by home chapters: two states make a part-year return. A
- * home Brief only suggests reads as possible until you confirm it in Chapters.
- */
-function ResidencyCard({ year, data }: { year: number; data: FinanceSnapshot | undefined }) {
-  const spans = evidenceOf(data).residency.filter((span) => span.year === year)
-  if (!spans.length) return null
-  return (
-    <Card className="taxes-card">
-      <SectionHeading
-        title="Residency"
-        detail={
-          new Set(spans.map((span) => span.state)).size > 1 ? 'Part-year in each state' : undefined
-        }
-      />
-      <ul className="taxes-list">
-        {spans.map((span) => (
-          <li key={`${span.state}-${span.from}`}>
-            <Link
-              to="/insights"
-              search={{ view: 'chapters', chapter: span.chapter }}
-              className="taxes-list-link taxes-residency-link"
-              data-keyboard-row
-              data-keyboard-open
-            >
-              <span>
-                <strong>{span.state}</strong>
-                <small>
-                  {daySpan(span.from, span.to)} · {countOf(span.days, 'day')}
-                </small>
-              </span>
-              <span className={`tier-label tier-${span.tier}`}>{tierLabels[span.tier].label}</span>
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </Card>
   )
 }
 
@@ -289,8 +252,15 @@ function WithholdingSection({
               )
               .join('; ')}. `
           : 'A pay statement this year doesn’t print its period, gross, and withholding, so it can’t be carried forward. '}
+        {withholding.uncountedEmployers.length
+          ? `Leaves out ${withholding.uncountedEmployers.map(displayCase).join(', ')}: deposits only, so pay can’t be projected. `
+          : null}
         {withholding.filingStatus
-          ? 'Filing status from your tax profile; investment income so far this year.'
+          ? `Filing status from your tax profile; ${
+              withholding.fromLastYear
+                ? 'interest, dividends, and contractor pay so far plus what last year paid after this date'
+                : 'interest, dividends, and contractor pay so far only, since saved history doesn’t cover last year'
+            }, and gains as realized. Includes self-employment and Additional Medicare tax.`
           : 'Add a filing status to project the tax.'}
       </p>
       <div className="account-summary-metrics">
@@ -335,8 +305,8 @@ function WithholdingSection({
                 <small className="metric-detail">
                   {priorYear.tax != null ? (
                     <>
-                      {money(priorYear.tax)} on last year’s W-2 wages; your return’s total tax is
-                      the figure that counts
+                      {money(priorYear.tax)} on last year’s W-2s and contractor pay; your return’s
+                      total tax is the figure that counts
                     </>
                   ) : (
                     'needs every W-2 from last year'
@@ -370,7 +340,7 @@ function EstimateCard({
       {range ? (
         <header className="home-balance-header">
           <div className="home-balance-main">
-            <h2 className="balance-label">Estimated tax · {year.year}</h2>
+            <h2 className="balance-label">Tax on investment income · {year.year}</h2>
             <div className="home-balance-value">
               <strong className="hero-number sensitive-value">
                 {'single' in range
@@ -381,12 +351,14 @@ function EstimateCard({
           </div>
         </header>
       ) : (
-        <SectionHeading title={`Estimated tax · ${year.year}`} />
+        <SectionHeading title={`Tax on investment income · ${year.year}`} />
       )}
       {estimate ? (
         <>
           <p className="taxes-copy">
-            Next dollar: {estimate.marginalRate}% on interest, {estimate.capitalGainsRate}% on
+            {/* The rates give away the income bracket. */}
+            Next dollar: <span className="sensitive-value">{estimate.marginalRate}%</span> on
+            interest, <span className="sensitive-value">{estimate.capitalGainsRate}%</span> on
             long-term gains.
             {'low' in range! ? ' A range until dividends are classified.' : ''} Stacked on the
             taxable income you typed in your tax profile.
@@ -398,13 +370,28 @@ function EstimateCard({
               <Metric label="Investment income tax" value={money(estimate.niit)} />
             ) : null}
             {estimate.state ? <Metric label="State tax" value={money(estimate.state)} /> : null}
+            {estimate.carryIn && (estimate.carryIn.shortTerm || estimate.carryIn.longTerm) ? (
+              <Metric
+                label={`Loss carried from ${year.year - 1}`}
+                value={carryoverText(estimate.carryIn.shortTerm, estimate.carryIn.longTerm)}
+              />
+            ) : null}
             {estimate.lossDeduction ? (
               <Metric label="Loss deducted" value={money(estimate.lossDeduction)} />
             ) : null}
-            {estimate.lossCarryover ? (
-              <Metric label="Carryover" value={money(estimate.lossCarryover)} />
+            {estimate.shortTermCarryover || estimate.longTermCarryover ? (
+              <Metric
+                label={`Carries to ${year.year + 1}`}
+                value={carryoverText(estimate.shortTermCarryover, estimate.longTermCarryover)}
+              />
             ) : null}
           </div>
+          {estimate.carryIn ? null : (
+            <p className="portfolio-note">
+              Leaves out any loss carried from {year.year - 1}.{' '}
+              <SettingsLink target="tax-carryover">Add your carryover</SettingsLink>
+            </p>
+          )}
         </>
       ) : !year.tablesAvailable ? (
         <EmptyState>No {year.year} tax rates yet.</EmptyState>
@@ -427,6 +414,12 @@ function EstimateCard({
       )}
       {year.partial ? (
         <p className="portfolio-note">Partial year: history starts after Jan 1.</p>
+      ) : null}
+      {estimate && year.realized.unestimatedSales ? (
+        <p className="portfolio-note">
+          Leaves out {countOf(year.realized.unestimatedSales, 'sale')} with no cost basis (
+          {money(year.realized.unestimatedProceeds)} proceeds).
+        </p>
       ) : null}
       {withholding ? <WithholdingSection withholding={withholding} day={day} /> : null}
     </Card>
@@ -466,6 +459,12 @@ function FormsCard({ year }: { year: TaxYear }) {
             ) : null}
           </dd>
         </div>
+        {dividends.capitalGainDistributions ? (
+          <div>
+            <dt>Capital gain distributions</dt>
+            <dd>{money(dividends.capitalGainDistributions)}</dd>
+          </div>
+        ) : null}
         <div>
           <dt>Short-term gains</dt>
           <dd className={valueTone(realized.shortTerm)}>

@@ -162,7 +162,6 @@ fn a_missed_bill_needs_attention_but_a_stopped_subscription_does_not() {
     snapshot.updated_at = "2026-09-16T12:00:00Z".into();
     snapshot.accounts = vec![account("plaid:checking", "cash", 9_000.0)];
     snapshot.transactions = transactions;
-    snapshot.recurring_streams.clear();
     let insights = derive(
         &mut snapshot,
         &FinanceSettings::default(),
@@ -299,41 +298,16 @@ fn plan_paces_categories_and_covers_expected_outflows_in_cents() {
     assert_eq!(home.projected, 206.25);
     assert_eq!(plan.monthly_spending, Some(1_540.0));
     assert_eq!(plan.runway_months, Some(0.7));
-    assert_eq!(plan.coverage.cash, 1_200.1);
+    assert_eq!(insights.cash.cash, 1_200.1);
     // Rent is expected on Oct 1 and exceeds cash, so coverage is short and ranked first.
-    assert_eq!(plan.coverage.expected_outflows, 1_500.0);
     assert!(matches!(
-        insights.attention[0].item,
-        attention::Item::CoverageShort { .. }
+        insights.brief.needs[0].item,
+        attention::Item::CoverageShort {
+            cash: 1_200.1,
+            expected_outflows: 1_500.0,
+            shortfall: 299.9,
+        }
     ));
-    assert_eq!(insights.attention.len(), 1);
-
-    // A chapter confirmed mid-July starts a new normal: only August is typical, and July,
-    // part old life, isn't.
-    let fresh = plan::plan(
-        &transactions,
-        &accounts,
-        &[],
-        Some(NaiveDate::from_ymd_opt(2026, 7, 10).unwrap()),
-        NaiveDate::from_ymd_opt(2026, 9, 16).unwrap(),
-    );
-    let whole = plan::plan(
-        &transactions,
-        &accounts,
-        &[],
-        Some(NaiveDate::from_ymd_opt(2026, 8, 1).unwrap()),
-        NaiveDate::from_ymd_opt(2026, 9, 16).unwrap(),
-    );
-    let typical = |plan: &plan::Plan| {
-        plan.categories
-            .iter()
-            .map(|c| (c.category.clone(), c.typical))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(typical(&fresh), typical(&whole));
-    assert_eq!(fresh.baseline_since, NaiveDate::from_ymd_opt(2026, 7, 10));
-    // One month is too little to call a monthly average.
-    assert_eq!(fresh.monthly_spending, None);
 }
 
 #[test]
@@ -411,7 +385,6 @@ fn a_card_credit_belongs_to_whoever_its_purchase_was_for() {
     let mut snapshot = json!({
         "updatedAt": "2026-09-16T12:00:00Z",
         "netWorth": -100.0, "holdings": [], "netWorthHistory": [],
-        "spending": { "monthTotal": 0, "categories": [] },
         "accounts": [{ "id": "plaid:card", "name": "Card", "institution": "Bank", "type": "credit", "value": -100.0, "currency": "USD" }],
         "transactions": [
             theirs,
@@ -472,13 +445,8 @@ fn split_parts_count_under_their_own_categories() {
             amount: -200.0,
         },
     ];
-    let plan = plan::plan(
-        &transactions,
-        &[],
-        &[],
-        None,
-        NaiveDate::from_ymd_opt(2026, 9, 16).unwrap(),
-    );
+    let today = NaiveDate::from_ymd_opt(2026, 9, 16).unwrap();
+    let plan = plan::plan(&transactions, &cashline::timeline(&[], &[], today), today);
     let spent = |category: &str| {
         plan.categories
             .iter()
@@ -565,7 +533,6 @@ fn the_brief_lists_each_thing_that_needs_action_once() {
                 attention::Item::ContributionLimit { .. } => "contribution-limit",
                 attention::Item::PayMissing { .. } => "pay-missing",
                 attention::Item::W2Differs { .. } => "w2-differs",
-                attention::Item::ProgramNote { .. } => "program-note",
                 attention::Item::NewSeries { .. } => "new-series",
                 attention::Item::PriceChanged { .. } => "price-changed",
                 attention::Item::FeesCharged { .. } => "fees-charged",
@@ -785,21 +752,17 @@ fn reviewing_an_inference_dismisses_it_and_thin_evidence_raises_nothing() {
                 || ["pay-9", "pay-10", "pay-11", "pay-12"].contains(&transaction.id.as_str())
         })
         .collect::<Vec<_>>();
-    let pay = forecast::pay_changes(
+    let series = forecast::Series::new(
         &thin,
-        &forecast::forecast_within(
-            &thin,
-            &[AccountView {
-                id: "plaid:checking".into(),
-                activity_as_of: None,
-                balance_fetched_at: Some("2026-09-16T12:00:00Z".into()),
-            }],
-            "2026-09-16T12:00:00Z",
-            NaiveDate::from_ymd_opt(2026, 9, 16).unwrap(),
-            subscriptions::HORIZON_DAYS,
-        ),
+        &[AccountView {
+            id: "plaid:checking".into(),
+            activity_as_of: None,
+            balance_fetched_at: Some("2026-09-16T12:00:00Z".into()),
+        }],
+        NaiveDate::from_ymd_opt(2026, 9, 16),
         NaiveDate::from_ymd_opt(2026, 9, 16).unwrap(),
     );
+    let pay = series.pay_changes(&series.within(subscriptions::HORIZON_DAYS));
     assert_eq!(pay.len(), 1);
     assert_eq!(pay[0].confidence, 0.5);
     assert!(inferred_needs(&thin)
@@ -962,7 +925,8 @@ fn card_payments_due_within_a_week_need_attention_until_paid() {
             now(),
             &NamedZone::Utc,
         )
-        .attention
+        .brief
+        .needs
         .into_iter()
         .find_map(|item| match item.item {
             attention::Item::PaymentDue { days, .. } => Some((days, item.severity)),
@@ -978,6 +942,232 @@ fn card_payments_due_within_a_week_need_attention_until_paid() {
         None,
         "a covering payment clears it"
     );
+}
+
+#[test]
+fn a_month_end_debit_that_slips_stays_monthly() {
+    let mortgage = |dates: &[&str]| {
+        dates
+            .iter()
+            .map(|date| {
+                txn(
+                    &format!("mortgage-{date}"),
+                    date,
+                    "Example Mortgage",
+                    "Loan Payments",
+                    -1_800.0,
+                    Kind::Expense,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let next = |transactions: &[Transaction], at: &str| {
+        compute(
+            transactions,
+            &[account("plaid:checking", "cash", 9_000.0)],
+            &FinanceSettings::default(),
+            at,
+            DateTime::parse_from_rfc3339(at).unwrap().to_utc(),
+            &NamedZone::Utc,
+        )
+        .expected
+        .into_iter()
+        .find(|event| event.title == "Example Mortgage")
+        .map(|event| (event.date.to_string(), event.frequency))
+    };
+    // The 30th fell on the 31st of May, which the bank paid on Jun 1.
+    assert_eq!(
+        next(
+            &mortgage(&["2026-03-30", "2026-04-30", "2026-06-01"]),
+            "2026-06-10T12:00:00Z"
+        ),
+        Some(("2026-06-30".into(), "Monthly"))
+    );
+    assert_eq!(
+        next(
+            &mortgage(&["2026-03-30", "2026-04-30", "2026-06-01", "2026-06-30"]),
+            "2026-07-10T12:00:00Z"
+        ),
+        Some(("2026-07-30".into(), "Monthly"))
+    );
+}
+
+#[test]
+fn a_new_price_continues_the_series() {
+    let read = |merchant: &str, category: &str, day: u32, old: f64, new: f64| {
+        let transactions = (5..=9)
+            .map(|month| {
+                let mut charge = txn(
+                    &format!("{merchant}-{month}"),
+                    &format!("2026-{month:02}-{day:02}"),
+                    merchant,
+                    category,
+                    if month == 9 { -new } else { -old },
+                    Kind::Expense,
+                );
+                if category == crate::transaction_policy::PEOPLE_CATEGORY {
+                    charge.classification.as_mut().unwrap().mark = Mark::Transfer;
+                }
+                charge
+            })
+            .collect::<Vec<_>>();
+        let mut snapshot: Snapshot =
+            serde_json::from_str(include_str!("../../../src/data/seed.json")).unwrap();
+        snapshot.updated_at = "2026-09-16T12:00:00Z".into();
+        snapshot.accounts = vec![account("plaid:checking", "cash", 9_000.0)];
+        snapshot.transactions = transactions;
+        derive(
+            &mut snapshot,
+            &FinanceSettings::default(),
+            now(),
+            &NamedZone::Utc,
+        )
+        .unwrap()
+    };
+    let music = read("Example Music", "Entertainment", 8, 10.0, 13.0);
+    let items = &music.subscriptions.items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        (items[0].next_date.to_string(), items[0].amount),
+        ("2026-10-08".into(), -13.0)
+    );
+    assert!(items[0].price_change.is_some());
+    let missed = |insights: &Insights| {
+        insights
+            .brief
+            .needs
+            .iter()
+            .any(|need| matches!(need.item, attention::Item::MissedBill { .. }))
+    };
+    assert!(!missed(&music));
+    let rent = read(
+        "Zelle payment to EXAMPLE LANDLORD",
+        crate::transaction_policy::PEOPLE_CATEGORY,
+        1,
+        2_000.0,
+        2_250.0,
+    );
+    let expected = rent
+        .expected
+        .iter()
+        .map(|event| (event.date.to_string(), event.amount))
+        .collect::<Vec<_>>();
+    assert_eq!(expected, [("2026-10-01".to_owned(), -2_250.0)]);
+    assert!(!missed(&rent));
+}
+
+#[test]
+fn card_charges_never_count_against_cash() {
+    let charges = ["06", "07", "08", "09"]
+        .iter()
+        .map(|month| {
+            let mut charge = txn(
+                &format!("video-{month}"),
+                &format!("2026-{month}-05"),
+                "Example Video",
+                "Entertainment",
+                -15.99,
+                Kind::Expense,
+            );
+            charge.account_id = Some("plaid:card".into());
+            charge
+        })
+        .collect::<Vec<_>>();
+    let card = account("plaid:card", "credit", -15.99);
+    let short = |accounts: &[Account]| {
+        compute(
+            &charges,
+            accounts,
+            &FinanceSettings::default(),
+            "2026-09-16T12:00:00Z",
+            now(),
+            &NamedZone::Utc,
+        )
+        .brief
+        .needs
+        .iter()
+        .any(|need| matches!(need.item, attention::Item::CoverageShort { .. }))
+    };
+    assert!(!short(&[
+        account("plaid:checking", "cash", 10.0),
+        card.clone()
+    ]));
+    // With no cash account, what cash covers is unknown, not short.
+    assert!(!short(&[card]));
+}
+
+#[test]
+fn a_payment_to_a_person_is_spent_on_the_calendar() {
+    let mut friend = txn(
+        "friend",
+        "2026-09-02",
+        "Example Friend",
+        crate::transaction_policy::PEOPLE_CATEGORY,
+        -50.0,
+        Kind::Expense,
+    );
+    friend.classification.as_mut().unwrap().mark = Mark::Transfer;
+    let mut snapshot: Snapshot = serde_json::from_value(json!({
+        "updatedAt": "2026-09-16T12:00:00Z", "netWorth": 0,
+        "accounts": [account("plaid:checking", "cash", 1_000.0)],
+        "holdings": [], "netWorthHistory": [],
+        "transactions": [
+            friend,
+            txn("lunch", "2026-09-03", "Corner Cafe", "Food And Drink", -20.0, Kind::Expense),
+        ],
+    }))
+    .unwrap();
+    let insights = derive(
+        &mut snapshot,
+        &FinanceSettings::default(),
+        now(),
+        &NamedZone::Utc,
+    )
+    .unwrap();
+    let spending = insights
+        .spending
+        .iter()
+        .find(|scope| scope.scope == "all" && scope.owner == spending::Owner::Me)
+        .unwrap()
+        .months
+        .iter()
+        .find(|month| month.month == "2026-09")
+        .unwrap()
+        .total;
+    let calendar = insights
+        .activity_months
+        .iter()
+        .find(|month| month.period == "2026-09")
+        .unwrap()
+        .spent;
+    assert_eq!((spending, calendar), (70.0, 70.0));
+}
+
+#[test]
+fn the_statement_closes_on_the_local_day() {
+    let card: Account = serde_json::from_value(json!({
+        "id": "plaid:card", "name": "Card", "institution": "Bank", "type": "credit",
+        "value": -100.0, "currency": "USD",
+        "liability": { "lastStatementDate": "2026-08-23", "lastStatementBalance": 100.0 }
+    }))
+    .unwrap();
+    let settings = FinanceSettings {
+        spending_account_id: Some("plaid:card".into()),
+        ..Default::default()
+    };
+    // Six in the evening of Sep 22 in Los Angeles.
+    let at = "2026-09-23T01:00:00Z";
+    let statement = compute(
+        &[],
+        &[card],
+        &settings,
+        at,
+        DateTime::parse_from_rfc3339(at).unwrap().to_utc(),
+        &NamedZone::LosAngeles,
+    )
+    .statement
+    .unwrap();
+    assert_eq!(statement.next_close, NaiveDate::from_ymd_opt(2026, 9, 23));
 }
 
 #[test]
@@ -999,4 +1189,54 @@ fn unknown_spending_account_produces_no_card_insights() {
         "only a credit account can be the spending card"
     );
     assert!(insights.statement.is_none());
+}
+
+#[test]
+fn an_employer_seen_only_in_deposits_leaves_the_withholding_projection_unknown() {
+    let statement: crate::documents::Document = serde_json::from_value(json!({
+        "id": "a".repeat(64), "fileName": "pay.pdf", "mediaType": "application/pdf", "size": 1,
+        "importedAt": "2026-09-16T00:00:00Z", "kind": "payslip", "form": "Pay statement",
+        "issuer": "Example Employer", "taxYear": 2026, "date": "2026-08-31",
+        "periodStart": "2026-08-16", "periodEnd": "2026-08-31",
+        "fields": [
+            { "key": "gross", "label": "Gross", "amount": 4000.0, "ytd": 64000.0 },
+            { "key": "federalWithholding", "label": "Federal", "amount": 500.0, "ytd": 8000.0 },
+        ],
+    }))
+    .unwrap();
+    let mut snapshot: Snapshot = serde_json::from_value(json!({
+        "updatedAt": "2026-09-16T12:00:00Z", "netWorth": 0,
+        "accounts": [account("plaid:checking", "cash", 1_000.0)],
+        "holdings": [], "netWorthHistory": [],
+        "transactions": [txn(
+            "pay", "2026-09-15", "Sample Works PAYROLL", "Income", 3_000.0, Kind::Income,
+        )],
+    }))
+    .unwrap();
+    let settings = FinanceSettings {
+        tax_profile: Some(crate::settings::TaxProfile {
+            filing_status: "single".into(),
+            taxable_income: 0.0,
+            state_rate: None,
+            carryover: None,
+        }),
+        ..Default::default()
+    };
+    let insights = derive_with_documents(
+        &mut snapshot,
+        &settings,
+        &benefits::Catalog::from_settings(&settings),
+        &[statement],
+        &[],
+        now(),
+        &NamedZone::Utc,
+    )
+    .unwrap();
+    let withholding = insights.taxes.withholding.unwrap();
+    assert_eq!(withholding.basis.len(), 1);
+    assert_eq!(
+        (withholding.projected_wages, withholding.projected_tax),
+        (None, None)
+    );
+    assert_eq!(withholding.met, tax::HarborMet::Unknown);
 }

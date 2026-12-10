@@ -2,11 +2,8 @@ export type SettingsSectionId =
   | 'connections'
   | 'accounts'
   | 'taxes'
-  | 'appearance'
-  | 'charts'
   | 'navigation'
   | 'privacy'
-  | 'market'
   | 'data'
   | 'advanced'
 
@@ -60,24 +57,9 @@ export const settingsSections: readonly SettingsSection[] = [
         keywords: 'filings 8-k 6-k sec edgar contact email news events sector industry',
       },
       {
-        id: 'connection-exa',
-        title: 'Exa',
-        keywords: 'research web search rules terms api key keychain',
-      },
-      {
-        id: 'research',
-        title: 'Research rules online',
-        keywords: 'research exa web search bank employer terms programs rules log queries',
-      },
-      {
         id: 'card-catalog',
         title: 'Card benefits catalog',
         keywords: 'card benefits catalog credits rules download github open',
-      },
-      {
-        id: 'plaid-live-balances',
-        title: 'Live bank balances',
-        keywords: 'plaid real-time balance refresh now billed cost',
       },
       {
         id: 'plaid-statement-details',
@@ -91,9 +73,14 @@ export const settingsSections: readonly SettingsSection[] = [
           'plaid investments transactions trades dividends contributions 401k ira retirement billed',
       },
       {
-        id: 'plaid-recurring-streams',
-        title: 'Recurring streams',
-        keywords: 'plaid recurring transactions subscriptions bills streams cancelled billed',
+        id: 'plaid-bank-statements',
+        title: 'Bank statements',
+        keywords: 'plaid statements pdf monthly download check now',
+      },
+      {
+        id: 'apple-wallet',
+        title: 'Apple Wallet',
+        keywords: 'apple card cash daily cash wallet passes balance declined',
       },
     ],
   },
@@ -114,7 +101,7 @@ export const settingsSections: readonly SettingsSection[] = [
       },
       {
         id: 'card-benefits',
-        title: 'Other card benefits',
+        title: 'Other cards',
         keywords: 'second card product credits track additional',
       },
       {
@@ -129,8 +116,9 @@ export const settingsSections: readonly SettingsSection[] = [
       },
       {
         id: 'account-details',
-        title: 'Names, start dates, and closed accounts',
-        keywords: 'display name rename nickname start date history begin',
+        title: 'Account details',
+        keywords:
+          'display name rename nickname start date history begin closed website apy interest',
       },
       {
         id: 'statement-history',
@@ -162,6 +150,16 @@ export const settingsSections: readonly SettingsSection[] = [
       },
       { id: 'tax-state-rate', title: 'State income tax', keywords: 'state rate percent' },
       {
+        id: 'tax-carryover',
+        title: 'Short-term loss carried into this year',
+        keywords: 'capital loss carryover carry over schedule d',
+      },
+      {
+        id: 'tax-carryover-long',
+        title: 'Long-term loss carried into this year',
+        keywords: 'capital loss carryover carry over schedule d',
+      },
+      {
         id: 'account-tax-treatment',
         title: 'Account tax treatment',
         keywords: 'taxable tax-deferred tax-free roth ira hsa 529 retirement 401k pre-tax',
@@ -180,30 +178,6 @@ export const settingsSections: readonly SettingsSection[] = [
         id: 'retirement-earlier-contributions',
         title: 'Earlier Roth contributions',
         keywords: 'roth ira basis contributions 5498 before history',
-      },
-    ],
-  },
-  {
-    id: 'appearance',
-    title: 'Appearance',
-    keywords: 'look display',
-    entries: [
-      {
-        id: 'home-accounts',
-        title: 'Account categories',
-        keywords: 'home today categories groups expanded collapsed',
-      },
-    ],
-  },
-  {
-    id: 'charts',
-    title: 'Charts',
-    keywords: 'graphs defaults range',
-    entries: [
-      {
-        id: 'home-range',
-        title: 'Chart range',
-        keywords: 'home overview accounts investments holdings default chart period week month',
       },
     ],
   },
@@ -249,18 +223,6 @@ export const settingsSections: readonly SettingsSection[] = [
     ],
   },
   {
-    id: 'market',
-    title: 'Market data',
-    keywords: 'prices quotes',
-    entries: [
-      {
-        id: 'live-price-updates',
-        title: 'Live price updates',
-        keywords: 'frequency interval refresh stream realtime',
-      },
-    ],
-  },
-  {
     id: 'data',
     title: 'Backup & data',
     keywords: 'storage files',
@@ -269,11 +231,6 @@ export const settingsSections: readonly SettingsSection[] = [
         id: 'financial-backup',
         title: 'Financial backup',
         keywords: 'export save restore import briefbackup',
-      },
-      {
-        id: 'preferences-file',
-        title: 'Preferences file',
-        keywords: 'export import settings briefsettings transfer',
       },
       {
         id: 'exports',
@@ -289,6 +246,11 @@ export const settingsSections: readonly SettingsSection[] = [
         id: 'data-folder-masked',
         title: 'Mask amounts in the folder',
         keywords: 'hide amounts masked readable folder',
+      },
+      {
+        id: 'places',
+        title: 'Places',
+        keywords: 'merchants businesses locations map overture find match',
       },
       {
         id: 'local-storage',
@@ -404,7 +366,7 @@ export function settingsMatchRanges(text: string, query: string) {
 }
 
 const legacySettingsPaths: Record<string, SettingsSectionId> = {
-  '/settings/appearance': 'appearance',
+  '/settings/appearance': 'navigation',
   '/settings/accounts': 'accounts',
   '/settings/connections': 'connections',
   '/settings/data': 'privacy',

@@ -12,6 +12,5 @@ export function usePortfolioSectors(data: FinanceSnapshot, enabled = true) {
     queryFn: getPortfolioSectors,
     enabled: native && enabled,
     staleTime: 60 * 60_000,
-    retry: false,
   })
 }

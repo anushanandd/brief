@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { pageShortcutBlocked, shortcutInput } from './keyboard'
+import { shortcutInput, shortcutOverlayOpen } from './keyboard'
 
 class Target extends EventTarget {
   constructor(private readonly input: boolean) {
@@ -13,48 +13,27 @@ class Target extends EventTarget {
 
 afterEach(() => vi.unstubAllGlobals())
 
-it('leaves consumed and composing key events to their controls', () => {
-  const consumed = new Event('keydown', { cancelable: true })
-  consumed.preventDefault()
-  expect(pageShortcutBlocked(consumed)).toBe(true)
-  const composing = Object.assign(new Event('keydown'), { isComposing: true })
-  expect(pageShortcutBlocked(composing)).toBe(true)
-})
-
-it('blocks page and native graph shortcuts for overlays or focused input controls', () => {
+it('finds overlays and focused input controls', () => {
   vi.stubGlobal('Element', Target)
   const documentState = {
-    activeElement: new Target(false),
     querySelectorAll: vi.fn((): Array<{ hasAttribute: (name: string) => boolean }> => []),
   }
   vi.stubGlobal('document', documentState)
-  expect(pageShortcutBlocked()).toBe(false)
+  expect(shortcutOverlayOpen()).toBe(false)
   documentState.querySelectorAll.mockReturnValue([{ hasAttribute: () => false }])
-  expect(pageShortcutBlocked()).toBe(true)
-  documentState.querySelectorAll.mockReturnValue([])
-  documentState.activeElement = new Target(true)
-  expect(shortcutInput(documentState.activeElement)).toBe(true)
-  expect(pageShortcutBlocked()).toBe(true)
+  expect(shortcutOverlayOpen()).toBe(true)
+  expect(shortcutInput(new Target(true))).toBe(true)
+  expect(shortcutInput(new Target(false))).toBe(false)
   expect(shortcutInput(null)).toBe(false)
 })
 
-it('allows browser and native shortcuts with a tooltip open, but still blocks another overlay', () => {
-  vi.stubGlobal('Element', Target)
+it('counts an open tooltip as no overlay, but still counts another one', () => {
   const tooltip = {
     hasAttribute: (name: string): boolean => name === 'data-base-ui-tooltip-trigger',
   }
-  const documentState = {
-    activeElement: new Target(false),
-    querySelectorAll: vi.fn(() => [tooltip]),
-  }
+  const documentState = { querySelectorAll: vi.fn(() => [tooltip]) }
   vi.stubGlobal('document', documentState)
-  const event = { defaultPrevented: false, target: documentState.activeElement }
-  expect(pageShortcutBlocked(event)).toBe(false)
-  expect(pageShortcutBlocked()).toBe(false)
+  expect(shortcutOverlayOpen()).toBe(false)
   documentState.querySelectorAll.mockReturnValue([tooltip, { hasAttribute: () => false }])
-  expect(pageShortcutBlocked(event)).toBe(true)
-  expect(pageShortcutBlocked()).toBe(true)
-  documentState.querySelectorAll.mockReturnValue([tooltip])
-  documentState.activeElement = new Target(true)
-  expect(pageShortcutBlocked()).toBe(true)
+  expect(shortcutOverlayOpen()).toBe(true)
 })

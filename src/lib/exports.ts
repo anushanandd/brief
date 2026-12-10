@@ -6,7 +6,7 @@ import { agendaLabel } from './calendar'
 import type { FinanceSnapshot } from './schema'
 
 /** One line of an export file, quoted for a spreadsheet; provider text can never run as a formula. */
-const csvRow = (values: readonly (string | number | boolean | null | undefined)[]) =>
+export const csvRow = (values: readonly (string | number | boolean | null | undefined)[]) =>
   values
     .map((value) => {
       let text = value == null ? '' : String(value)

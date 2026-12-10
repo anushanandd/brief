@@ -4,4 +4,8 @@ export type PredictedBox = { key: string, label: string, predicted: number,
 /**
  * What the W-2 says, when it is in and states this box.
  */
-actual?: number, };
+actual?: number, 
+/**
+ * The W-2 states it more than a dollar away from the prediction.
+ */
+differs: boolean, };

@@ -6,18 +6,23 @@ import {
   countOf,
   displayCase,
   formatActivityName,
+  formatAgo,
   formatCalendarDate,
   formatCompactCurrency,
   formatCurrency,
   formatMarketTime,
   formatPercent,
+  formatProseCurrency,
+  formatProsePercent,
   formatRate,
   formatSecurityName,
   formatShare,
   formatSignedCompactCurrency,
   formatSignedCurrency,
+  formatUpdatedAt,
   MINUS,
   pluralize,
+  valueTone,
 } from './format'
 
 describe('financial formatting', () => {
@@ -38,6 +43,11 @@ describe('financial formatting', () => {
     expect(formatPercent(-0)).toBe('0.00%')
   })
 
+  it('rounds prose percents to one decimal and keeps a negative rate negative', () => {
+    expect(formatProsePercent(12.34)).toBe('12.3%')
+    expect(formatProsePercent(-20)).toBe(`${MINUS}20.0%`)
+  })
+
   it('signs currency changes with the same minus as every amount', () => {
     expect(formatSignedCurrency(12.5)).toBe('+$12.50')
     expect(formatSignedCurrency(-12.5)).toBe(`${MINUS}$12.50`)
@@ -49,6 +59,19 @@ describe('financial formatting', () => {
     expect(formatSignedCompactCurrency(12.5)).toBe('+$12.50')
     expect(formatSignedCompactCurrency(-12345.67)).toBe(`${MINUS}$12.3K`)
     expect(formatSignedCompactCurrency(1500)).toBe('+$1.5K')
+  })
+
+  it('never shows a minus or a tone on a value that prints as zero', () => {
+    expect(formatCurrency(-0)).toBe('$0.00')
+    expect(formatCurrency(-0.004)).toBe('$0.00')
+    expect(formatProseCurrency(-0.4)).toBe('$0')
+    expect(formatPercent(-0.004)).toBe('0.00%')
+    expect(formatPercent(0.004)).toBe('0.00%')
+    expect(formatSignedCurrency(-0.004)).toBe('$0.00')
+    expect(formatSignedCurrency(0.004)).toBe('$0.00')
+    expect(formatProsePercent(-0.04)).toBe('0.0%')
+    expect(valueTone(-0.004)).toBe('muted')
+    expect(valueTone(-0.01)).toBe('negative')
   })
 
   it('tones changes by whether a rise is favorable', () => {
@@ -99,6 +122,14 @@ describe('dates and times', () => {
   it('marks market session times in Eastern time and says so', () => {
     expect(formatMarketTime('2026-07-01T13:30:00Z')).toBe('9:30 AM ET')
     expect(formatMarketTime(Date.parse('2026-12-01T21:00:00Z'))).toBe('4:00 PM ET')
+  })
+
+  it('says how long ago in minutes, then hours, then the time', () => {
+    const now = Date.parse('2026-09-30T21:00:00Z')
+    expect(formatAgo('2026-09-30T20:59:30Z', now)).toBe('just now')
+    expect(formatAgo('2026-09-30T20:48:00Z', now)).toBe('12 min ago')
+    expect(formatAgo('2026-09-30T17:30:00Z', now)).toBe('3 hr ago')
+    expect(formatAgo('2026-09-28T21:00:00Z', now)).toBe(formatUpdatedAt('2026-09-28T21:00:00Z'))
   })
 
   it('keeps a rate as given, with two decimals', () => {

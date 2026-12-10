@@ -34,7 +34,7 @@ const MAX_PHOTOS: usize = 100;
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::ffi::{c_char, c_void};
 
     use tokio::sync::oneshot;
 
@@ -89,21 +89,9 @@ mod macos {
         input: &str,
         function: unsafe extern "C" fn(*const c_char) -> *mut c_char,
     ) -> Option<String> {
-        let input = CString::new(input).ok()?;
-        // SAFETY: `function` is one of the bridge's JSON functions, which only read the
-        // NUL-terminated `input` during the call; `input` outlives it.
-        let output = unsafe { function(input.as_ptr()) };
-        if output.is_null() {
-            return None;
-        }
-        // SAFETY: a non-null result is a NUL-terminated `strdup` string the bridge handed over,
-        // read before it is freed.
-        let text = unsafe { CStr::from_ptr(output) }
-            .to_string_lossy()
-            .into_owned();
-        // SAFETY: freed once, by the bridge's own `free`, and never read again.
-        unsafe { brief_contacts_free(output) };
-        Some(text)
+        // SAFETY: `function` is one of the bridge's JSON functions, which only read their input
+        // during the call and return null or a `strdup` string `brief_contacts_free` frees.
+        unsafe { crate::bridge::bridge_json(input, |input| function(input), brief_contacts_free) }
     }
 
     pub fn search(query: &str) -> Option<String> {

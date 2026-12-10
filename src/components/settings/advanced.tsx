@@ -1,70 +1,29 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { useFinance } from '../../hooks/use-finance'
-import { useFinanceEdits } from '../../hooks/use-finance-edits'
+import { useSettingsSave } from '../../hooks/use-finance-edits'
 import { getAppVersion, getLoginItem, isTauri, setLoginItem } from '../../lib/api'
 import { errorMessage } from '../../lib/errors'
 import { financeSettings } from '../../lib/finance-settings'
-import {
-  getMarketUpdateInterval,
-  marketUpdateIntervals,
-  saveMarketUpdateInterval,
-} from '../../lib/market-preferences'
-import { advancedPreferenceKeys } from '../../lib/settings-preferences'
 import { ExternalLink } from '../external-link'
-import { ChevronRight, Palette, ScrollText, ShieldCheck } from '../icons'
+import { Palette, ScrollText, ShieldCheck } from '../icons'
 import { Keys } from '../keys'
 import {
   SettingsBlock,
   SettingsCard,
-  SettingsResetButton,
   SettingsRow,
   SettingsSection,
   SettingsSwitch,
 } from '../settings-ui'
-import { ChartRangeSelect } from '../ui'
 import { CalendarSyncCard } from './calendar'
-
-export function MarketSection() {
-  const [marketUpdateInterval, setMarketUpdateInterval] = useState(getMarketUpdateInterval)
-  return (
-    <SettingsSection
-      id="market"
-      title="Market data"
-      action={<SettingsResetButton section="market data" keys={advancedPreferenceKeys} />}
-    >
-      <SettingsCard>
-        <SettingsRow
-          id="live-price-updates"
-          title="Live price updates"
-          description="How often quotes redraw."
-        >
-          <ChartRangeSelect
-            label="Live price updates"
-            options={marketUpdateIntervals.map(({ seconds, label, settingsLabel }) => ({
-              value: seconds,
-              label,
-              accessibleLabel: settingsLabel,
-            }))}
-            value={marketUpdateInterval}
-            onValueChange={(seconds) => {
-              saveMarketUpdateInterval(seconds)
-              setMarketUpdateInterval(seconds)
-            }}
-          />
-        </SettingsRow>
-      </SettingsCard>
-    </SettingsSection>
-  )
-}
 
 /** Data stays current without the window open: a daily refresh by this Mac, no server. */
 function BackgroundRefreshCard() {
   const finance = useFinance()
-  const { updateSettings } = useFinanceEdits()
+  const saveRefresh = useSettingsSave('Could not save background refresh')
+  const saveNotifications = useSettingsSave('Could not save notifications')
   const loginItem = useQuery({ queryKey: ['login-item'], queryFn: getLoginItem })
   const queryClient = useQueryClient()
   const enabled = financeSettings(finance.data).backgroundRefresh
@@ -90,12 +49,7 @@ function BackgroundRefreshCard() {
           checked={enabled}
           disabled={unavailable}
           onCheckedChange={(checked) =>
-            void updateSettings((current) => ({ ...current, backgroundRefresh: checked })).catch(
-              (error) =>
-                toast.error('Could not save background refresh', {
-                  description: errorMessage(error),
-                }),
-            )
+            void saveRefresh((current) => ({ ...current, backgroundRefresh: checked }))
           }
         />
       </SettingsRow>
@@ -110,12 +64,7 @@ function BackgroundRefreshCard() {
           checked={financeSettings(finance.data).notifications}
           disabled={unavailable || !enabled}
           onCheckedChange={(checked) =>
-            void updateSettings((current) => ({ ...current, notifications: checked })).catch(
-              (error) =>
-                toast.error('Could not save notifications', {
-                  description: errorMessage(error),
-                }),
-            )
+            void saveNotifications((current) => ({ ...current, notifications: checked }))
           }
         />
       </SettingsRow>
@@ -157,30 +106,27 @@ export function AdvancedSection() {
       <SettingsCard>
         <SettingsBlock id="diagnostics" title="Diagnostics">
           <div className="settings-destination-list">
-            <Link to="/health" className="settings-destination-row">
+            <Link to="/health" className="list-row settings-destination-row">
               <ShieldCheck size={16} aria-hidden="true" />
               <span>
                 <strong>Data health</strong>
                 <small>Freshness, coverage, and reconciliation checks</small>
               </span>
-              <ChevronRight size={15} aria-hidden="true" />
             </Link>
-            <Link to="/logs" className="settings-destination-row">
+            <Link to="/logs" className="list-row settings-destination-row">
               <ScrollText size={16} aria-hidden="true" />
               <span>
                 <strong>Diagnostics</strong>
                 <small>Sync history, runtime state, and source times</small>
               </span>
-              <ChevronRight size={15} aria-hidden="true" />
             </Link>
             {import.meta.env.DEV ? (
-              <Link to="/settings/design" className="settings-destination-row">
+              <Link to="/settings/design" className="list-row settings-destination-row">
                 <Palette size={16} aria-hidden="true" />
                 <span>
                   <strong>Design</strong>
                   <small>Tokens and shared components</small>
                 </span>
-                <ChevronRight size={15} aria-hidden="true" />
               </Link>
             ) : null}
           </div>
@@ -190,10 +136,6 @@ export function AdvancedSection() {
             <div>
               <span>Version</span>
               <strong>{version.data ?? (version.isLoading ? 'Loading…' : 'Unavailable')}</strong>
-            </div>
-            <div>
-              <span>Hosted backend</span>
-              <strong>None</strong>
             </div>
             {/* Places read from bank descriptors use this bundled city list. */}
             <div>

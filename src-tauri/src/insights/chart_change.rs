@@ -10,21 +10,11 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use super::calendar;
-use super::period_changes::Window;
+use super::period_changes::{Window, WINDOWS};
 use super::totals::{group_series_id, GroupHistory};
 use crate::finance_contract::{Point, Snapshot};
 use crate::numeric::round2;
 use crate::settings::FinanceSettings;
-
-/// Each window's length; all time runs from the line's first point.
-pub const WINDOWS: [(Window, i64); 6] = [
-    (Window::Day, 86_400),
-    (Window::Week, 7 * 86_400),
-    (Window::Month, 30 * 86_400),
-    (Window::Quarter, 90 * 86_400),
-    (Window::Year, 365 * 86_400),
-    (Window::All, 0),
-];
 
 /// The chart standing for every account, without the spending cards.
 pub const NET_WORTH: &str = "net-worth";
@@ -33,8 +23,8 @@ pub const NET_WORTH: &str = "net-worth";
 #[serde(rename_all = "camelCase")]
 pub struct RangeChange {
     pub change: f64,
-    /// Of the size of the value where the window starts; zero when that is zero.
-    pub percent: f64,
+    /// Of the size of the value where the window starts; none when that is zero.
+    pub percent: Option<f64>,
 }
 
 /// One chart's change for each window.
@@ -94,13 +84,8 @@ pub fn line(series: &Series, live: &[(i64, f64)], now: i64) -> Vec<(i64, f64)> {
 }
 
 /// The change from the line's value where a window ending `now` starts to its latest point.
-pub fn range_change(points: &[(i64, f64)], window_seconds: i64, now: i64) -> RangeChange {
-    let (Some(first), Some(last)) = (points.first(), points.last()) else {
-        return RangeChange {
-            change: 0.0,
-            percent: 0.0,
-        };
-    };
+pub fn range_change(points: &[(i64, f64)], window_seconds: i64, now: i64) -> Option<RangeChange> {
+    let (first, last) = (points.first()?, points.last()?);
     let boundary = if window_seconds > 0 {
         now - window_seconds
     } else {
@@ -125,14 +110,10 @@ pub fn range_change(points: &[(i64, f64)], window_seconds: i64, now: i64) -> Ran
         before.1 + (after.1 - before.1) * progress
     };
     let change = last.1 - baseline;
-    RangeChange {
+    Some(RangeChange {
         change: round2(change),
-        percent: if baseline == 0.0 {
-            0.0
-        } else {
-            round2(change / baseline.abs() * 100.0)
-        },
-    }
+        percent: (baseline != 0.0).then(|| round2(change / baseline.abs() * 100.0)),
+    })
 }
 
 /// Each chart's change for each window ending `now`, with each chart's live points.
@@ -151,9 +132,13 @@ pub fn changes(
             );
             ChartChanges {
                 series: series.id.clone(),
+                // All time is 0 seconds: it runs from the line's first point.
                 windows: WINDOWS
                     .iter()
-                    .map(|(window, seconds)| (*window, range_change(&points, *seconds, now)))
+                    .filter_map(|(window, days)| {
+                        let seconds = days.map_or(0, |days| days * 86_400);
+                        Some((*window, range_change(&points, seconds, now)?))
+                    })
                     .collect(),
             }
         })
@@ -162,7 +147,12 @@ pub fn changes(
 
 /// The first day a chart counts from: the start the user saved, else the first activity, for
 /// the account or the earliest of the accounts it stands for.
-fn start_date(snapshot: &Snapshot, settings: &FinanceSettings, id: &str) -> Option<NaiveDate> {
+fn start_date(
+    snapshot: &Snapshot,
+    settings: &FinanceSettings,
+    firsts: &BTreeMap<&str, NaiveDate>,
+    id: &str,
+) -> Option<NaiveDate> {
     let ids: Vec<&str> = match id {
         NET_WORTH => snapshot
             .accounts
@@ -178,13 +168,13 @@ fn start_date(snapshot: &Snapshot, settings: &FinanceSettings, id: &str) -> Opti
             .collect(),
         id => vec![id],
     };
-    earliest_start(snapshot, settings, ids)
+    earliest_start(settings, firsts, ids)
 }
 
 /// The earliest start of these accounts.
 fn earliest_start<'a>(
-    snapshot: &Snapshot,
     settings: &FinanceSettings,
+    firsts: &BTreeMap<&str, NaiveDate>,
     ids: impl IntoIterator<Item = &'a str>,
 ) -> Option<NaiveDate> {
     ids.into_iter()
@@ -193,46 +183,46 @@ fn earliest_start<'a>(
                 .account_start_dates
                 .get(account)
                 .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
-                .or_else(|| {
-                    // The account's first activity, or a linked feed account's.
-                    let related = |other: &str| {
-                        other == account
-                            || snapshot
-                                .account_links
-                                .get(other)
-                                .is_some_and(|linked| linked == account)
-                    };
-                    snapshot
-                        .transactions
-                        .iter()
-                        .filter(|transaction| {
-                            transaction.account_id.as_deref().is_some_and(related)
-                        })
-                        .filter_map(|transaction| {
-                            calendar::transaction_date(transaction.posted_date())
-                        })
-                        .chain(
-                            snapshot
-                                .trades
-                                .iter()
-                                .filter(|trade| related(&trade.account_id))
-                                .filter_map(|trade| calendar::transaction_date(&trade.date)),
-                        )
-                        .min()
-                })
+                .or_else(|| firsts.get(account).copied())
         })
         .min()
+}
+
+/// Each account's first activity, its own or a linked feed account's, found in one pass so
+/// every chart's start reads it.
+fn first_activity(snapshot: &Snapshot) -> BTreeMap<&str, NaiveDate> {
+    let mut firsts = BTreeMap::<&str, NaiveDate>::new();
+    let dated = snapshot
+        .transactions
+        .iter()
+        .filter_map(|transaction| {
+            Some((
+                transaction.account_id.as_deref()?,
+                calendar::transaction_date(transaction.posted_date())?,
+            ))
+        })
+        .chain(snapshot.trades.iter().filter_map(|trade| {
+            Some((
+                trade.account_id.as_str(),
+                calendar::transaction_date(&trade.date)?,
+            ))
+        }));
+    for (account, date) in dated {
+        let linked = snapshot.account_links.get(account).map(String::as_str);
+        for id in std::iter::once(account).chain(linked) {
+            firsts
+                .entry(id)
+                .and_modify(|first| *first = (*first).min(date))
+                .or_insert(date);
+        }
+    }
+    firsts
 }
 
 fn daily(points: impl IntoIterator<Item = (String, f64)>) -> Vec<(NaiveDate, f64)> {
     points
         .into_iter()
-        .filter_map(|(date, value)| {
-            Some((
-                NaiveDate::parse_from_str(date.get(..10)?, "%Y-%m-%d").ok()?,
-                value,
-            ))
-        })
+        .filter_map(|(date, value)| Some((calendar::parse_date(date.get(..10)?)?, value)))
         .collect()
 }
 
@@ -246,6 +236,7 @@ pub fn series(
     net_worth: f64,
     groups: &[GroupHistory],
 ) -> Vec<Series> {
+    let firsts = first_activity(snapshot);
     let mut series = vec![Series {
         id: NET_WORTH.into(),
         history: daily(
@@ -253,7 +244,7 @@ pub fn series(
                 .iter()
                 .map(|point| (point.date.clone(), point.value)),
         ),
-        start: start_date(snapshot, settings, NET_WORTH),
+        start: start_date(snapshot, settings, &firsts, NET_WORTH),
         current: net_worth,
     }];
     for performance in &snapshot.brokerage_performance {
@@ -265,7 +256,7 @@ pub fn series(
                     .iter()
                     .map(|point| (point.date.clone(), point.value)),
             ),
-            start: start_date(snapshot, settings, &performance.account_id),
+            start: start_date(snapshot, settings, &firsts, &performance.account_id),
             current: performance.current_value,
         });
     }
@@ -292,7 +283,7 @@ pub fn series(
                     .iter()
                     .map(|point| (point.date.clone(), point.value)),
             ),
-            start: start_date(snapshot, settings, &history.account_id),
+            start: start_date(snapshot, settings, &firsts, &history.account_id),
             current,
         });
     }
@@ -309,8 +300,8 @@ pub fn series(
                     .map(|point| (point.date.clone(), point.value)),
             ),
             start: earliest_start(
-                snapshot,
                 settings,
+                &firsts,
                 group.account_ids.iter().map(String::as_str),
             ),
             current,
@@ -336,31 +327,69 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_starts_at_its_first_activity_or_a_linked_feeds_unless_one_is_saved() {
+        use crate::finance_contract::{Trade, Transaction};
+        let mut snapshot: Snapshot =
+            serde_json::from_str(include_str!("../../../src/data/empty.json")).unwrap();
+        let spent = |account: &str, date: &str| Transaction {
+            account_id: Some(account.into()),
+            date: date.into(),
+            ..Transaction::default()
+        };
+        snapshot.transactions = vec![
+            spent("plaid:feed", "2026-09-02"),
+            spent("cash", "2026-09-03"),
+            spent("cash", "2026-09-06"),
+        ];
+        snapshot.trades = vec![Trade {
+            account_id: "snaptrade:broker".into(),
+            date: "2026-09-05".into(),
+            ..Trade::default()
+        }];
+        snapshot
+            .account_links
+            .insert("plaid:feed".into(), "snaptrade:broker".into());
+        let mut settings = FinanceSettings::default();
+        settings
+            .account_start_dates
+            .insert("other".into(), "2026-09-10".into());
+        let firsts = first_activity(&snapshot);
+        let start = |ids: &[&str]| earliest_start(&settings, &firsts, ids.iter().copied());
+        // The brokerage's feed account had activity before the brokerage itself.
+        assert_eq!(start(&["snaptrade:broker"]), Some(day("2026-09-02")));
+        assert_eq!(start(&["cash"]), Some(day("2026-09-03")));
+        // A saved start wins, and a group starts with its earliest account.
+        assert_eq!(start(&["other"]), Some(day("2026-09-10")));
+        assert_eq!(start(&["cash", "other"]), Some(day("2026-09-03")));
+        assert_eq!(start(&["none"]), None);
+    }
+
+    #[test]
     fn a_window_starts_between_the_points_around_it() {
         // 100 at Sep 1 noon, 200 at Sep 3 noon: a day before Sep 3 noon reads 150.
         let points = [(noon("2026-09-01"), 100.0), (noon("2026-09-03"), 200.0)];
         assert_eq!(
             range_change(&points, 86_400, noon("2026-09-03")),
-            RangeChange {
+            Some(RangeChange {
                 change: 50.0,
-                percent: 33.33,
-            }
+                percent: Some(33.33),
+            })
         );
         // All time runs from the first point; a window before the line starts there too.
-        let all = range_change(&points, 0, noon("2026-09-03"));
-        assert_eq!((all.change, all.percent), (100.0, 100.0));
+        let all = range_change(&points, 0, noon("2026-09-03")).unwrap();
+        assert_eq!((all.change, all.percent), (100.0, Some(100.0)));
         assert_eq!(
-            range_change(&points, 365 * 86_400, noon("2026-09-03")).change,
-            100.0
+            range_change(&points, 365 * 86_400, noon("2026-09-03")).map(|c| c.change),
+            Some(100.0)
         );
-        // Nothing drawn, nothing changed; a zero start has no percent.
-        assert_eq!(range_change(&[], 86_400, 0).change, 0.0);
+        // Nothing drawn has no change, not a zero one; a zero start has no percent.
+        assert_eq!(range_change(&[], 86_400, 0), None);
         assert_eq!(
             range_change(&[(0, 0.0), (10, 5.0)], 0, 10),
-            RangeChange {
+            Some(RangeChange {
                 change: 5.0,
-                percent: 0.0,
-            }
+                percent: None,
+            })
         );
     }
 
@@ -378,7 +407,9 @@ mod tests {
         };
         let now = noon("2026-09-08");
         let percent = |series: &Series, live: &[(i64, f64)], window: i64| {
-            range_change(&line(series, live, now), window, now).percent
+            range_change(&line(series, live, now), window, now)
+                .and_then(|change| change.percent)
+                .unwrap()
         };
         assert_eq!(percent(&series(None), &[], 7 * 86_400), 20.0);
         assert_eq!(percent(&series(None), &[], 30 * 86_400), -20.0);
@@ -394,7 +425,6 @@ mod tests {
         let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
             "updatedAt": "2026-09-08T12:00:00Z", "netWorth": 0, "accounts": [],
             "holdings": [], "transactions": [], "netWorthHistory": [],
-            "spending": { "monthTotal": 0, "categories": [] },
         }))
         .unwrap();
         let settings = FinanceSettings {

@@ -25,8 +25,8 @@ pub struct PeriodDetail {
 #[derive(Clone, Debug, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PeriodView {
-    /// The transactions listed, newest first: someone else's only when counting theirs, and
-    /// for a category only those with spending in it.
+    /// The spending and refunds listed, newest first: someone else's only when counting
+    /// theirs, and for a category only those with spending in it.
     pub transaction_ids: Vec<String>,
     /// The listed transactions by merchant, refunds netting out, largest spending first.
     pub merchants: Vec<Merchant>,
@@ -124,25 +124,31 @@ fn by_name(left: &str, right: &str) -> std::cmp::Ordering {
 }
 
 impl Scope<'_> {
-    /// Whether a transaction belongs on this owner's list: someone else's spending lists only
+    /// Whether a transaction belongs on this owner's list: spending, or a refund or credit set
+    /// against it, never a transfer, payment, or income. Someone else's spending lists only
     /// their purchases, and yours leaves theirs out.
     fn lists(&self, transaction: &Transaction) -> bool {
-        match self.owner {
+        let owned = match self.owner {
             Owner::Me => !transaction.other,
             Owner::Other => transaction.other,
             Owner::All => true,
-        }
+        };
+        let refund = transaction.amount > 0.0
+            && (is_credit(transaction)
+                || transaction.kind() == Some(crate::transaction_policy::Kind::Reimbursement));
+        owned && (refund || spending_for(transaction, self.owner))
     }
 
-    /// Spending from `from` through `through` in whole cents, by transaction and date: whole
-    /// purchases, or with a focus only their parts in it.
+    /// Spending from `from` through `through` in whole cents, by transaction and its day for
+    /// `kind`: whole purchases, or with a focus only their parts in it.
     fn spends(
         &self,
+        kind: PeriodKind,
         from: NaiveDate,
         through: NaiveDate,
         focus: Option<&str>,
     ) -> Vec<(NaiveDate, &Transaction, i64)> {
-        self.activity
+        self.activity(kind)
             .dated
             .iter()
             .filter(|(date, transaction)| {
@@ -164,9 +170,15 @@ impl Scope<'_> {
     }
 
     /// The running total on each day from `from` through `through`.
-    fn running(&self, from: NaiveDate, through: NaiveDate, focus: Option<&str>) -> Vec<f64> {
+    fn running(
+        &self,
+        kind: PeriodKind,
+        from: NaiveDate,
+        through: NaiveDate,
+        focus: Option<&str>,
+    ) -> Vec<f64> {
         let mut by_day = BTreeMap::<NaiveDate, i64>::new();
-        for (date, _, cents) in self.spends(from, through, focus) {
+        for (date, _, cents) in self.spends(kind, from, through, focus) {
             *by_day.entry(date).or_default() += cents;
         }
         let mut total = 0;
@@ -205,10 +217,10 @@ impl Scope<'_> {
 
     /// What `period` lists and paces, for all of it or the category in `focus`.
     fn view(&self, period: &SpendingPeriod, focus: Option<&str>) -> PeriodView {
-        let (start, end) = (period.start, period.end);
-        let calendar = self.calendar(period.kind);
+        let (kind, start, end) = (period.kind, period.start, period.end);
+        let calendar = self.calendar(kind);
         let mut listed = self
-            .activity
+            .activity(kind)
             .dated
             .iter()
             .filter(|(date, transaction)| {
@@ -238,11 +250,12 @@ impl Scope<'_> {
             } else {
                 calendar.last_day(start, end)
             },
-            current: self.running(start, end, focus),
+            current: self.running(kind, start, end, focus),
             previous: if period.kind == PeriodKind::All {
                 Vec::new()
             } else {
                 self.running(
+                    kind,
                     calendar.previous_start(start),
                     start - Duration::days(1),
                     focus,
@@ -252,7 +265,7 @@ impl Scope<'_> {
                 Some(focus) => projected.categories.get(focus).copied(),
                 None => Some(projected.total),
             }),
-            days: self.pace_days(start, end, focus),
+            days: self.pace_days(kind, start, end, focus),
         };
         PeriodView {
             transaction_ids: listed
@@ -265,9 +278,15 @@ impl Scope<'_> {
     }
 
     /// Each day with spending, its purchases largest first.
-    fn pace_days(&self, start: NaiveDate, end: NaiveDate, focus: Option<&str>) -> Vec<PaceDay> {
+    fn pace_days(
+        &self,
+        kind: PeriodKind,
+        start: NaiveDate,
+        end: NaiveDate,
+        focus: Option<&str>,
+    ) -> Vec<PaceDay> {
         let mut days = BTreeMap::<NaiveDate, Vec<(String, i64)>>::new();
-        for (date, transaction, cents) in self.spends(start, end, focus) {
+        for (date, transaction, cents) in self.spends(kind, start, end, focus) {
             days.entry(date)
                 .or_default()
                 .push((transaction.id.clone(), cents));
@@ -361,15 +380,25 @@ impl Scope<'_> {
 }
 
 /// Transactions grouped by merchant, refunds netting out, largest spending first; each keeps
-/// its transactions in the order given.
+/// its transactions in the order given. A refund linked to a listed purchase, such as a
+/// friend's payback, joins that purchase's merchant.
 fn merchants(listed: &[&Transaction]) -> Vec<Merchant> {
+    let merchant_of = listed
+        .iter()
+        .map(|transaction| (transaction.id.as_str(), transaction.merchant.as_str()))
+        .collect::<std::collections::HashMap<_, _>>();
     let mut groups: Vec<(String, String, i64, Vec<String>)> = Vec::new();
     for transaction in listed {
-        let key = transaction.merchant.trim().to_lowercase();
+        let merchant = transaction
+            .refund_of
+            .as_deref()
+            .and_then(|purchase| merchant_of.get(purchase).copied())
+            .unwrap_or(&transaction.merchant);
+        let key = merchant.trim().to_lowercase();
         let index = match groups.iter().position(|group| group.0 == key) {
             Some(index) => index,
             None => {
-                groups.push((key, transaction.merchant.clone(), 0, Vec::new()));
+                groups.push((key, merchant.to_owned(), 0, Vec::new()));
                 groups.len() - 1
             }
         };

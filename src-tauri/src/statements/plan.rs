@@ -14,7 +14,7 @@ use chrono::{Duration, NaiveDate};
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-use super::StatementRow;
+use super::{Amounts, Parsed, StatementRow};
 
 /// One dated amount the provider already reports for the account, in the statement's sign.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +83,9 @@ pub struct Plan<'a> {
     pub reconciliation: Option<Reconciliation<'a>>,
     /// Each provider transaction a statement row describes, at any amount, with that row.
     pub described: Vec<(String, &'a StatementRow)>,
+    /// Which way each statement's amounts run, in the order given. A statement with none is
+    /// left out of everything else here until the user says.
+    pub amounts: Vec<Option<Amounts>>,
 }
 
 /// A posted statement row near the provider's first day may appear there a few days later.
@@ -181,58 +184,122 @@ fn within(row: &StatementRow, activity: &ProviderActivity) -> bool {
         .contains(&activity.date)
 }
 
-/// Each statement's sign against the provider's: −1 for one whose amounts run the other way,
-/// as a card issuer's export listing charges as positive does, when the statement's own total
-/// and balances can't settle it. Judged by the rows the provider reports at the same size in
-/// the same days; a statement with none follows the account's other statements.
-fn signs(statements: &[&[StatementRow]], provider: &[ProviderActivity]) -> Vec<Decimal> {
-    let tallies = statements
-        .iter()
-        .map(|rows| {
-            rows.iter()
-                .filter(|row| !row.pending)
-                .fold((0, 0), |(same, opposite), row| {
-                    let mut sizes = provider.iter().filter(|activity| {
-                        within(row, activity) && activity.amount.abs() == row.amount.abs()
-                    });
-                    match sizes.clone().any(|activity| activity.amount == row.amount) {
-                        true => (same + 1, opposite),
-                        false if sizes.next().is_some() => (same, opposite + 1),
-                        false => (same, opposite),
-                    }
-                })
-        })
-        .collect::<Vec<(usize, usize)>>();
-    let (same, opposite) = tallies.iter().fold((0, 0), |total, tally| {
-        (total.0 + tally.0, total.1 + tally.1)
-    });
-    tallies
-        .iter()
-        .map(|&(own_same, own_opposite)| {
-            let flipped = if own_same + own_opposite > 0 {
-                own_opposite > own_same
-            } else {
-                opposite > same
-            };
-            if flipped {
-                Decimal::NEGATIVE_ONE
-            } else {
-                Decimal::ONE
+/// The side with more votes, as (as printed, reversed); a tie settles nothing.
+fn vote((as_printed, reversed): (usize, usize)) -> Option<Amounts> {
+    match as_printed.cmp(&reversed) {
+        std::cmp::Ordering::Greater => Some(Amounts::AsPrinted),
+        std::cmp::Ordering::Less => Some(Amounts::Reversed),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+/// How the provider's rows at the same size in the same days vote on `rows`' direction.
+fn overlap(rows: &[StatementRow], provider: &[ProviderActivity]) -> (usize, usize) {
+    rows.iter()
+        .filter(|row| !row.pending)
+        .fold((0, 0), |(same, opposite), row| {
+            let mut sizes = provider.iter().filter(|activity| {
+                within(row, activity) && activity.amount.abs() == row.amount.abs()
+            });
+            match sizes.clone().any(|activity| activity.amount == row.amount) {
+                true => (same + 1, opposite),
+                false if sizes.next().is_some() => (same, opposite + 1),
+                false => (same, opposite),
             }
+        })
+}
+
+/// How a card's payment rows vote: a payment always moves money into a card.
+fn payments(rows: &[StatementRow]) -> (usize, usize) {
+    let words = |text: &str| format!(" {} ", words_in_order(text));
+    rows.iter()
+        .filter(|row| {
+            let description = words(&row.description);
+            super::VOCABULARY
+                .card_payments
+                .iter()
+                .any(|phrase| description.contains(&words(phrase)))
+        })
+        .fold((0, 0), |(in_, out), row| {
+            if row.amount.is_sign_positive() {
+                (in_ + 1, out)
+            } else {
+                (in_, out + 1)
+            }
+        })
+}
+
+/// Which way each statement's printed amounts run, in order of authority: the user's answer;
+/// the statement's own figures; then, for a reconciled account, the provider's rows at the
+/// same size in the same days, the account's other statements, and on a card, rows worded as
+/// a payment. Nothing settling it, a card's statement has none and any other reads as
+/// printed. Issuer and how many rows are positive are guesses, so they never count.
+fn directions(
+    parsed: &[&Parsed],
+    provider: &[ProviderActivity],
+    reconcile: bool,
+    card: bool,
+) -> Vec<Option<Amounts>> {
+    // Without its own figures, a statement's rows are as printed.
+    let own = parsed
+        .iter()
+        .map(|parsed| {
+            parsed.answer.or(parsed.figures).or_else(|| {
+                reconcile
+                    .then(|| vote(overlap(&parsed.rows, provider)))
+                    .flatten()
+            })
+        })
+        .collect::<Vec<_>>();
+    own.iter()
+        .enumerate()
+        .map(|(index, known)| {
+            known
+                .or_else(|| {
+                    let siblings = own
+                        .iter()
+                        .enumerate()
+                        .filter(|(other, _)| *other != index)
+                        .filter_map(|(_, amounts)| *amounts)
+                        .fold((0, 0), |(as_printed, reversed), amounts| match amounts {
+                            Amounts::AsPrinted => (as_printed + 1, reversed),
+                            Amounts::Reversed => (as_printed, reversed + 1),
+                        });
+                    reconcile.then(|| vote(siblings)).flatten()
+                })
+                .or_else(|| card.then(|| vote(payments(&parsed[index].rows))).flatten())
+                .or((!card).then_some(Amounts::AsPrinted))
         })
         .collect()
 }
 
 /// Statements are given oldest import first; an earlier statement keeps the rows it shares
 /// with a later one. `reconcile` holds the confirmed row ids of an account whose provider
-/// days are reconciled; without it, rows in those days are taken as reported.
+/// days are reconciled; without it, rows in those days are taken as reported. `card` says
+/// the account is a card, whose statement's direction is never assumed.
 pub fn plan<'a>(
     account_id: &str,
-    statements: &[&'a [StatementRow]],
+    parsed: &[&'a Parsed],
     provider: &[ProviderActivity],
     reconcile: Option<&BTreeSet<String>>,
+    card: bool,
 ) -> Plan<'a> {
     let provider_start = provider.iter().map(|activity| activity.date).min();
+    let amounts = directions(parsed, provider, reconcile.is_some(), card);
+    let signs = parsed
+        .iter()
+        .zip(&amounts)
+        .map(|(parsed, amounts)| amounts.map(|amounts| parsed.sign(amounts)))
+        .collect::<Vec<_>>();
+    // An unsettled statement takes no part until the user says which way it runs.
+    let statements = parsed
+        .iter()
+        .zip(&signs)
+        .map(|(parsed, sign)| match sign {
+            Some(_) => parsed.rows.as_slice(),
+            None => &[],
+        })
+        .collect::<Vec<_>>();
     let mut counts = vec![Counts::default(); statements.len()];
     let mut taken = BTreeMap::<String, usize>::new();
     let mut unique = Vec::new();
@@ -268,11 +335,9 @@ pub fn plan<'a>(
     let near = |row: &StatementRow| {
         provider_start.is_some_and(|start| row.posted_on + Duration::days(BOUNDARY_DAYS) >= start)
     };
-    let signs = match reconcile {
-        Some(_) => signs(statements, provider),
-        None => vec![Decimal::ONE; statements.len()],
+    let signed = |position: usize| {
+        unique[position].1.amount * signs[unique[position].0].unwrap_or(Decimal::ONE)
     };
-    let signed = |position: usize| unique[position].1.amount * signs[unique[position].0];
 
     // Same amount first; then, in the provider's days, one described alike for another amount.
     let mut matched = vec![None; unique.len()];
@@ -351,10 +416,10 @@ pub fn plan<'a>(
             extra: Vec::new(),
         })
     });
-    let amounts = (0..unique.len()).map(signed).collect::<Vec<_>>();
+    let row_amounts = (0..unique.len()).map(signed).collect::<Vec<_>>();
     let mut described = Vec::new();
     for (position, (index, row, id)) in unique.into_iter().enumerate() {
-        let amount = amounts[position];
+        let amount = row_amounts[position];
         let planned = Planned { id, row, amount };
         let in_provider_days = provider_start.is_some_and(|start| row.posted_on >= start);
         if let Some(candidate) = matched[position].or(differs[position]) {
@@ -443,5 +508,6 @@ pub fn plan<'a>(
         provider_start,
         reconciliation,
         described,
+        amounts,
     }
 }

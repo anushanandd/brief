@@ -42,6 +42,7 @@ const detailTokens = [
   'card-padding',
   'control-height',
   'row-height',
+  'row-bleed',
   'control-background',
   'control-border',
   'surface-hover',
@@ -68,7 +69,6 @@ export function DesignPage() {
         title="Design"
         parent={{ label: 'Settings', to: '/settings' }}
         showSnapshot={false}
-        showRefresh={false}
       />
       <div className="design-sections">
         <Card>

@@ -3,6 +3,7 @@ use super::market_stream::{
     stream_snapshot, update_stream_price, ChartFrames, StreamPacing,
 };
 use super::*;
+use crate::session::{self, Session};
 
 impl Providers {
     pub async fn market_snapshots(&self, symbols: Vec<String>) -> Result<MarketSnapshots, String> {
@@ -24,25 +25,17 @@ impl Providers {
         let now = Utc::now();
         let snapshot_request = async {
             let schedule = self.market_schedule(&credentials, now).await?;
-            let (sip, boats) = self.market_access(&symbols[0]).await?;
+            let (sip, boats) = self.market_access(&symbols).await?;
             let feed = holding_market::valuation_feed(schedule.session, sip, boats);
-            let joined = symbols.join(",");
-            let payload = self
-                .alpaca_request(
-                    &credentials,
-                    "/v2/stocks/snapshots",
-                    &[("symbols", joined.as_str()), ("feed", feed)],
-                )
-                .await?;
-            Ok::<_, String>((schedule, payload, feed))
+            let snapshots = self.snapshots_for(&credentials, &symbols, feed).await?;
+            Ok::<_, String>((schedule, snapshots, feed))
         };
         let (result, weekly_references) = tokio::join!(
             snapshot_request,
             self.weekly_reference_closes(&credentials, &symbols, now)
         );
-        let (schedule, payload, feed) = result?;
+        let (schedule, mut snapshots, feed) = result?;
         let session = schedule.session;
-        let mut snapshots = parse_market_snapshots(&payload, feed == "overnight");
         for (symbol, snapshot) in &mut snapshots {
             if let Some(reference) = weekly_references.get(symbol) {
                 snapshot.weekly_change_pct =
@@ -77,6 +70,32 @@ impl Providers {
                 session.history_delay_minutes()
             },
         })
+    }
+
+    /// Each symbol's latest snapshot on `feed`.
+    pub(super) async fn snapshots_for(
+        &self,
+        credentials: &AlpacaCredentials,
+        symbols: &[String],
+        feed: &str,
+    ) -> Result<BTreeMap<String, MarketSnapshot>, String> {
+        let (read, failure) = symbol_by_symbol_if_rejected(symbols, |symbols| async move {
+            let joined = symbols.join(",");
+            self.alpaca_get(
+                credentials,
+                "/v2/stocks/snapshots",
+                &[("symbols", joined.as_str()), ("feed", feed)],
+            )
+            .await
+        })
+        .await;
+        match failure {
+            Some(error) if read.is_empty() => Err(error),
+            _ => Ok(read
+                .iter()
+                .flat_map(|payload| parse_market_snapshots(payload, feed))
+                .collect()),
+        }
     }
 
     pub async fn market_history(
@@ -233,6 +252,7 @@ impl Providers {
                             chart_snapshots: None,
                             chart_as_of: None,
                             latest: true,
+                            backfill: Vec::new(),
                         })?;
                     }
                     continue;
@@ -249,6 +269,7 @@ impl Providers {
                     chart_snapshots: None,
                     chart_as_of: None,
                     latest: true,
+                    backfill: Vec::new(),
                 })?;
             }
             if let Ok(backfill) = self.market_history(&symbols, &market).await {
@@ -416,9 +437,9 @@ impl Providers {
         Ok(corporate_actions::normalized(actions))
     }
 
-    /// Two years of daily closes for each symbol; a symbol Alpaca has none for maps to an empty
-    /// list. A symbol whose request fails is left out, and the whole call fails only when every
-    /// request did.
+    /// Two years of daily closes for each symbol, many symbols to a request; a symbol Alpaca
+    /// has none for maps to an empty list. A group whose pages fail or run out is left out, and
+    /// the whole call fails only when every group did.
     pub(super) async fn sync_security_history_from_alpaca(
         &self,
         credentials: &AlpacaCredentials,
@@ -430,31 +451,61 @@ impl Providers {
             .to_string();
         let mut histories = BTreeMap::new();
         let mut failure = None;
-        for symbol in symbols {
-            let path = format!("/v2/stocks/{symbol}/bars");
-            let payload = self
-                .alpaca_request(
-                    credentials,
-                    &path,
-                    &[
-                        ("timeframe", "1Day"),
-                        ("start", since.as_str()),
-                        ("limit", "1000"),
-                        ("feed", "iex"),
-                        ("adjustment", adjustment),
-                    ],
-                )
-                .await;
-            match payload {
-                Ok(payload) => {
-                    histories.insert(symbol.clone(), parse_alpaca_history(&payload));
-                }
-                Err(error) => failure = failure.or(Some(error)),
-            }
+        for chunk in symbols.chunks(HISTORY_SYMBOLS_PER_REQUEST) {
+            let (read, failed) = symbol_by_symbol_if_rejected(chunk, |symbols| {
+                self.history_group(credentials, symbols, &since, adjustment)
+            })
+            .await;
+            histories.extend(read.into_iter().flatten());
+            failure = failure.or(failed);
         }
         match failure {
             Some(error) if histories.is_empty() => Err(error),
             _ => Ok(histories),
+        }
+    }
+
+    /// Two years of daily closes for one request's symbols, or why there aren't.
+    async fn history_group(
+        &self,
+        credentials: &AlpacaCredentials,
+        symbols: &[String],
+        since: &str,
+        adjustment: &str,
+    ) -> Result<BTreeMap<String, Vec<Value>>, Failure> {
+        let joined = symbols.join(",");
+        let parameters = [
+            ("symbols", joined.as_str()),
+            ("timeframe", "1Day"),
+            ("start", since),
+            ("limit", "10000"),
+            ("feed", "iex"),
+            ("adjustment", adjustment),
+        ];
+        let mut read: BTreeMap<String, Vec<Value>> = symbols
+            .iter()
+            .map(|symbol| (symbol.clone(), Vec::new()))
+            .collect();
+        let complete = self
+            .alpaca_paged(
+                credentials,
+                "/v2/stocks/bars",
+                &parameters,
+                HISTORY_PAGES,
+                |payload| {
+                    for (symbol, bars) in payload["bars"].as_object().into_iter().flatten() {
+                        if let Some(history) = read.get_mut(symbol) {
+                            history.extend(parse_alpaca_history(bars));
+                        }
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
+        if complete {
+            Ok(read)
+        } else {
+            Err(("Alpaca's daily closes ran past the page limit".into(), None))
         }
     }
 
@@ -493,6 +544,7 @@ impl Providers {
             "https://paper-api.alpaca.markets",
             "https://api.alpaca.markets",
         ] {
+            super::pace::ALPACA.take().await;
             let response = self
                 .http
                 .get(format!("{base}/v3/clock"))
@@ -522,8 +574,22 @@ impl Providers {
         path: &str,
         parameters: &[(&str, &str)],
         max_pages: usize,
-        mut page: impl FnMut(&Value) -> Result<(), String>,
+        page: impl FnMut(&Value) -> Result<(), String>,
     ) -> Result<bool, String> {
+        self.alpaca_paged(credentials, path, parameters, max_pages, page)
+            .await
+            .map_err(|(error, _)| error)
+    }
+
+    /// `alpaca_pages`, keeping the status Alpaca rejected a page with.
+    async fn alpaca_paged(
+        &self,
+        credentials: &AlpacaCredentials,
+        path: &str,
+        parameters: &[(&str, &str)],
+        max_pages: usize,
+        mut page: impl FnMut(&Value) -> Result<(), String>,
+    ) -> Result<bool, Failure> {
         let mut token: Option<String> = None;
         let mut seen = BTreeSet::new();
         for _ in 0..max_pages {
@@ -531,8 +597,8 @@ impl Providers {
             if let Some(token) = token.as_deref() {
                 query.push(("page_token", token));
             }
-            let payload = self.alpaca_request(credentials, path, &query).await?;
-            page(&payload)?;
+            let payload = self.alpaca_get(credentials, path, &query).await?;
+            page(&payload).map_err(|error| (error, None))?;
             match payload
                 .get("next_page_token")
                 .and_then(Value::as_str)
@@ -552,9 +618,21 @@ impl Providers {
         path: &str,
         parameters: &[(&str, &str)],
     ) -> Result<Value, String> {
+        self.alpaca_get(credentials, path, parameters)
+            .await
+            .map_err(|(error, _)| error)
+    }
+
+    /// `alpaca_request`, keeping the status Alpaca rejected it with.
+    async fn alpaca_get(
+        &self,
+        credentials: &AlpacaCredentials,
+        path: &str,
+        parameters: &[(&str, &str)],
+    ) -> Result<Value, Failure> {
         let request = self
             .http
-            .get(format!("https://data.alpaca.markets{path}"))
+            .get(format!("{}{path}", self.alpaca_base))
             .header("APCA-API-KEY-ID", &credentials.key_id)
             .header("APCA-API-SECRET-KEY", &credentials.secret_key)
             .query(parameters);
@@ -564,9 +642,50 @@ impl Providers {
                 .await
                 .map_err(|(_, attempts)| {
                     http::observe(&http::ProviderError::network("Alpaca", path, attempts));
-                    "Could not reach Alpaca".to_string()
+                    ("Could not reach Alpaca".to_string(), None)
                 })?;
-        provider_response("Alpaca", path, response).await
+        http::ProviderError::from_response("Alpaca", path, response, 1)
+            .await
+            .map_err(|error| {
+                http::observe(&error);
+                (error.to_string(), error.status())
+            })
+    }
+}
+
+/// A failed Alpaca request: what to say, and the status Alpaca answered with, if it answered.
+pub(super) type Failure = (String, Option<u16>);
+
+/// Whether Alpaca turned a request down for something in it, such as an invalid symbol, rather
+/// than for the keys, the plan, the rate, or itself.
+pub(super) fn rejected_for_its_contents(status: Option<u16>) -> bool {
+    status.is_some_and(|status| (400..500).contains(&status) && !matches!(status, 401 | 403 | 429))
+}
+
+/// What one request for `symbols` read, and its first failure. One invalid symbol rejects a
+/// whole multi-symbol request, so a request rejected for its contents is asked again a symbol
+/// at a time and only the bad symbol is left out; only a rejected request pays for that.
+async fn symbol_by_symbol_if_rejected<'a, T, Asked>(
+    symbols: &'a [String],
+    ask: impl Fn(&'a [String]) -> Asked,
+) -> (Vec<T>, Option<String>)
+where
+    Asked: std::future::Future<Output = Result<T, Failure>>,
+{
+    match ask(symbols).await {
+        Ok(read) => (vec![read], None),
+        Err((_, status)) if symbols.len() > 1 && rejected_for_its_contents(status) => {
+            let mut read = Vec::new();
+            let mut failure = None;
+            for symbol in symbols {
+                match ask(std::slice::from_ref(symbol)).await {
+                    Ok(one) => read.push(one),
+                    Err((error, _)) => failure = failure.or(Some(error)),
+                }
+            }
+            (read, failure)
+        }
+        Err((error, _)) => (Vec::new(), Some(error)),
     }
 }
 
@@ -583,6 +702,9 @@ pub fn normalize_stock_symbols(symbols: Vec<String>) -> Vec<String> {
 const CORPORATE_ACTIONS_AHEAD_DAYS: i64 = 120;
 const CORPORATE_ACTION_SYMBOLS_PER_REQUEST: usize = 50;
 const CORPORATE_ACTION_PAGES: usize = 20;
+/// Two years is about 500 daily bars a symbol, so fifty fill three of Alpaca's 10,000-bar pages.
+const HISTORY_SYMBOLS_PER_REQUEST: usize = 50;
+const HISTORY_PAGES: usize = 6;
 
 /// The symbols whose daily closes price an account's past: Plaid stock-plan holdings, and every
 /// symbol a SnapTrade account holds or changed shares of, so its history can be rebuilt from
@@ -727,8 +849,28 @@ pub(super) fn quote_midpoint(value: &Value) -> Option<f64> {
     (bid.is_finite() && ask.is_finite() && bid > 0.0 && ask > 0.0).then_some((bid + ask) / 2.0)
 }
 
+/// Whether a trade sets the last sale price, by the conditions that never update a minute bar's
+/// close in Alpaca's table (Market Data FAQ, "How are bars aggregated?"); the strictest of a
+/// trade's conditions wins. Extended-hours trades (`T`) count, as they do for a minute bar; odd
+/// lots (`I`) don't, and Alpaca's latest-trade endpoint leaves them out too. `B` is an
+/// average-price trade only on tapes A and B.
+pub(super) fn updates_last(trade: &Value) -> bool {
+    const SKIPPED: [&str; 16] = [
+        "C", "G", "H", "I", "M", "N", "P", "Q", "R", "U", "V", "W", "Z", "4", "7", "9",
+    ];
+    let tape = trade["z"].as_str();
+    !trade["c"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|condition| {
+            SKIPPED.contains(&condition) || (condition == "B" && matches!(tape, Some("A" | "B")))
+        })
+}
+
 pub(super) fn weekly_reference_window(now: DateTime<Utc>) -> (String, String, String) {
-    let target = now.date_naive() - Duration::days(7);
+    let target = session::new_york_date(now) - Duration::days(7);
     (
         target.to_string(),
         (target - Duration::days(7)).to_string(),
@@ -766,8 +908,10 @@ pub(super) fn parse_weekly_reference_closes(
 
 pub(super) fn parse_market_snapshots(
     payload: &Value,
-    prefer_quote: bool,
+    feed: &str,
 ) -> BTreeMap<String, MarketSnapshot> {
+    let prefer_quote = feed == "overnight";
+    let overnight = matches!(feed, "overnight" | "boats");
     let snapshots = payload
         .get("snapshots")
         .unwrap_or(payload)
@@ -776,36 +920,48 @@ pub(super) fn parse_market_snapshots(
         .flatten();
     snapshots
         .filter_map(|(symbol, snapshot)| {
-            let quote_price = snapshot.pointer("/latestQuote").and_then(quote_midpoint);
-            let trade_price = snapshot.pointer("/latestTrade/p").and_then(Value::as_f64);
-            let price = if prefer_quote {
-                quote_price.or(trade_price)
+            let time = |pointer: &str| snapshot.pointer(pointer).and_then(Value::as_str);
+            let quote = snapshot
+                .pointer("/latestQuote")
+                .and_then(quote_midpoint)
+                .map(|price| (price, time("/latestQuote/t")));
+            let trade = snapshot
+                .get("latestTrade")
+                .filter(|trade| updates_last(trade))
+                .and_then(|trade| trade["p"].as_f64())
+                .map(|price| (price, time("/latestTrade/t")));
+            let bar = |name: &str| {
+                snapshot
+                    .pointer(&format!("/{name}/c"))
+                    .and_then(Value::as_f64)
+                    .map(|price| (price, time(&format!("/{name}/t"))))
+            };
+            let (price, at) = if prefer_quote {
+                quote.or(trade)
             } else {
-                trade_price.or(quote_price)
+                trade.or(quote)
             }
-            .or_else(|| snapshot.pointer("/minuteBar/c").and_then(Value::as_f64))
-            .or_else(|| snapshot.pointer("/dailyBar/c").and_then(Value::as_f64))?;
-            let previous_close = snapshot
-                .pointer("/prevDailyBar/c")
-                .and_then(Value::as_f64)
-                .unwrap_or(price);
-            let previous_close_as_of = snapshot
-                .pointer("/prevDailyBar/t")
-                .and_then(Value::as_str)
-                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                .map(|value| (value.with_timezone(&Utc) + Duration::hours(16)).to_rfc3339());
-            let as_of = (if prefer_quote {
-                snapshot.pointer("/latestQuote/t")
-            } else {
-                snapshot.pointer("/latestTrade/t")
-            })
-            .or_else(|| snapshot.pointer("/latestTrade/t"))
-            .or_else(|| snapshot.pointer("/latestQuote/t"))
-            .or_else(|| snapshot.pointer("/minuteBar/t"))
-            .or_else(|| snapshot.pointer("/dailyBar/t"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+            .or_else(|| bar("minuteBar"))
+            .or_else(|| bar("dailyBar"))?;
+            let as_of = at
+                .or_else(|| time("/latestTrade/t"))
+                .or_else(|| time("/latestQuote/t"))
+                .unwrap_or_default()
+                .to_string();
+            // The previous close is the last session's before the one this price trades in;
+            // before the open, `dailyBar` is still the last session's.
+            let trading = session::instant(&as_of).map(|at| Session::trading(at, overnight));
+            let previous = ["dailyBar", "prevDailyBar"]
+                .into_iter()
+                .filter_map(|name| {
+                    let close = bar(name)?;
+                    let day = Session::on(session::date_of(close.1?)?)?;
+                    Some((day, close.0))
+                })
+                .filter(|(day, _)| trading.is_some_and(|trading| *day < trading))
+                .max_by_key(|(day, _)| *day);
+            let previous_close = previous.map_or(price, |(_, close)| close);
+            let previous_close_as_of = previous.map(|(day, _)| day.close().to_rfc3339());
             Some((
                 symbol.clone(),
                 MarketSnapshot {
@@ -861,10 +1017,9 @@ pub(super) fn parse_market_bar_frames(
         .collect()
 }
 
-pub(super) fn parse_alpaca_history(payload: &Value) -> Vec<Value> {
-    payload
-        .get("bars")
-        .and_then(Value::as_array)
+/// One symbol's daily bars as dated closes.
+pub(super) fn parse_alpaca_history(bars: &Value) -> Vec<Value> {
+    bars.as_array()
         .into_iter()
         .flatten()
         .filter_map(|bar| {

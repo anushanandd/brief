@@ -6,20 +6,20 @@ import empty from '../data/empty.json'
 import { detectorLabel, LogsPage } from './logs'
 
 const market = vi.hoisted(() => ({ state: 'active', saved: false }))
+const finance = vi.hoisted(() => ({ accounts: [] as object[] }))
 vi.mock('../components/workspace-header', () => ({ WorkspaceHeader: () => <h1>Diagnostics</h1> }))
 vi.mock('../hooks/use-refresh-finance', () => ({ useFinanceRefreshState: () => false }))
 vi.mock('../hooks/use-finance', () => ({
   useFinance: () => ({
-    data: { ...empty, revision: 1 },
+    data: { ...empty, revision: 1, accounts: [...empty.accounts, ...finance.accounts] },
     integrationStatus: {
       plaid: true,
       snaptrade: true,
       alpaca: true,
       alphaVantage: true,
-      sec: true,
+      sec: false,
     },
     marketSymbols: ['TEST'],
-    runtimeLog: [],
   }),
 }))
 vi.mock('../hooks/use-live-finance', () => ({
@@ -49,7 +49,7 @@ it('reads current market status and observation times and counts every configure
   const html = renderLogs()
   expect(html).toContain('<strong>Live</strong>')
   expect(html).toContain('dateTime="2026-09-18T20:00:00Z"')
-  expect(html.replaceAll('<!-- -->', '')).toContain('5 of 6 configured')
+  expect(html.replaceAll('<!-- -->', '')).toContain('4 of 5 configured')
 })
 
 it('keeps a failed market refresh visible when saved observations remain available', () => {
@@ -75,7 +75,7 @@ it('shows a compact provider failure without exposing raw provider payloads', ()
         providers: [
           {
             provider: 'Plaid',
-            endpoint: '/accounts/balance/get',
+            endpoint: '/accounts/get',
             kind: 'provider',
             httpStatus: 429,
             errorCode: 'INSTITUTION_RATE_LIMIT',
@@ -91,7 +91,7 @@ it('shows a compact provider failure without exposing raw provider payloads', ()
 
   expect(html).toContain('Plaid · INSTITUTION_RATE_LIMIT')
   expect(html).toContain('retry after')
-  expect(html).not.toContain('/accounts/balance/get')
+  expect(html).not.toContain('/accounts/get')
 })
 
 it('shows what each provider used and how long each stage took', () => {
@@ -123,6 +123,23 @@ it('shows what each provider used and how long each stage took', () => {
   expect(html).toContain('fetch 6.4 s · project 0.8 s · save 0.1 s · snapshot 2.4 MB')
 })
 
+it('shows a balance dated to a day on that day, in any time zone', () => {
+  finance.accounts = [
+    {
+      id: 'house',
+      name: 'House',
+      institution: 'Manual',
+      type: 'property',
+      value: 100_000,
+      balanceAsOf: '2026-09-01',
+    },
+  ]
+  const html = renderLogs()
+  finance.accounts = []
+  expect(html).toContain('Sep 1, 2026')
+  expect(html).not.toContain('Aug 31')
+})
+
 it('makes every Diagnostics list a keyboard region whose rows J and K step through', () => {
   market.state = 'active'
   market.saved = false
@@ -152,16 +169,12 @@ it('makes every Diagnostics list a keyboard region whose rows J and K step throu
     ]),
   )
   // Each provider, the quoted symbol, and the refresh are rows.
-  expect(html).toMatch(/class="market-data-row" data-keyboard-row="true" tabindex="-1"/i)
-  expect(html).toMatch(/class="activity-log-row" data-keyboard-row="true" tabindex="-1"/i)
-  expect(html.match(/class="connection-row" data-keyboard-row="true"/g)).toHaveLength(6)
+  expect(html).toMatch(/class="list-row market-data-row" data-keyboard-row="true" tabindex="-1"/i)
+  expect(html).toMatch(/class="list-row activity-log-row" data-keyboard-row="true" tabindex="-1"/i)
+  expect(html.match(/class="list-row connection-row" data-keyboard-row="true"/g)).toHaveLength(5)
 })
 
 it('names each detector whose precision Diagnostics shows, and says when there is none', () => {
-  expect(detectorLabel('rule:bonus', [{ id: 'bonus', name: 'Example bonus' }])).toBe(
-    'Rule · Example bonus',
-  )
-  expect(detectorLabel('chapter:home')).toBe('Chapters · home')
   expect(detectorLabel('category-suggestion')).toBe('Suggested categories')
   expect(renderLogs()).toContain('No answers to Brief’s suggestions yet.')
 })

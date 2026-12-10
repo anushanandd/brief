@@ -111,8 +111,6 @@ pub fn notices(needs: &[AttentionItem], account_name: impl Fn(&str) -> String) -
                 Item::WashWindow { .. }
                 | Item::BenefitReview { .. }
                 | Item::IdleCash { .. }
-                // A rule's note names amounts, which notifications never show.
-                | Item::ProgramNote { .. }
                 | Item::ContributionsToConfirm { .. }
                 | Item::ContributionLimit { .. }
                 // Inferences never notify; they wait beside their transactions.
@@ -168,9 +166,18 @@ pub fn deliver(app: &AppHandle) {
 
 const TRAY_ID: &str = "brief";
 
+/// Whether background refresh is on, as `sync_tray` was last told, so the window's close
+/// handler on the main thread never waits on the storage lock.
+static BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn background_enabled() -> bool {
+    BACKGROUND.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Shows the menu bar item while background refresh keeps the app running without a window,
 /// and removes it otherwise. Safe to call whenever the setting may have changed.
 pub fn sync_tray(app: &AppHandle, enabled: bool) {
+    BACKGROUND.store(enabled, std::sync::atomic::Ordering::SeqCst);
     if !enabled {
         let _ = app.remove_tray_by_id(TRAY_ID);
         return;
@@ -192,7 +199,7 @@ pub fn sync_tray(app: &AppHandle, enabled: bool) {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<AppState>();
-                        if crate::refresh::refresh_finance_snapshot(app.clone(), state, Some(false))
+                        if crate::refresh::refresh_finance_snapshot(app.clone(), state)
                             .await
                             .is_ok()
                         {

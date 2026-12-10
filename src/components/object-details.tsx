@@ -11,7 +11,7 @@ import {
 
 import { useAmountsHidden } from '../hooks/use-amounts-hidden'
 import { useRegisterActions, type AppAction } from '../lib/action-system'
-import { tierLabels } from '../lib/evidence'
+import { tierLabels } from '../lib/objects'
 import { getObject, objectKinds, type ObjectDetail } from '../lib/objects'
 import { X } from './icons'
 import { Button } from './ui'
@@ -70,29 +70,42 @@ function MaskedNumber({ value }: { value: number }) {
 }
 
 function Leaf({ value }: { value: unknown }) {
-  if (value === null || value === undefined) return <span className="raw-null">none</span>
   if (typeof value === 'number') return <MaskedNumber value={value} />
   if (typeof value === 'boolean') return <span>{value ? 'yes' : 'no'}</span>
   return <span>{typeof value === 'string' ? value : JSON.stringify(value)}</span>
 }
 
-/** A stored value as a tree: objects and lists open into their fields; the rest is a leaf. */
+/** Whether a value holds anything: not null, blank, or only empty fields and lists. */
+export const holds = (value: unknown): boolean =>
+  Array.isArray(value)
+    ? value.some(holds)
+    : value && typeof value === 'object'
+      ? Object.values(value).some(holds)
+      : value !== null && value !== undefined && value !== ''
+
+/**
+ * A stored value as a tree: objects and lists open into their fields; the rest is a leaf. A
+ * field that holds nothing is left out, so the tree shows only what was recorded.
+ */
 export function RawTree({ value }: { value: unknown }) {
+  if (!holds(value)) return null
   if (Array.isArray(value)) {
-    if (!value.length) return <span className="raw-null">empty</span>
     return (
       <ol className="raw-list">
-        {value.map((item, index) => (
-          <li key={index}>
-            <RawTree value={item} />
-          </li>
-        ))}
+        {value.flatMap((item, index) =>
+          holds(item) ? (
+            <li key={index}>
+              <RawTree value={item} />
+            </li>
+          ) : (
+            []
+          ),
+        )}
       </ol>
     )
   }
   if (value && typeof value === 'object') {
-    const entries = Object.entries(value)
-    if (!entries.length) return <span className="raw-null">empty</span>
+    const entries = Object.entries(value).filter(([, field]) => holds(field))
     return (
       <dl className="raw-tree">
         {entries.map(([key, field]) => (
@@ -109,17 +122,7 @@ export function RawTree({ value }: { value: unknown }) {
   return <Leaf value={value} />
 }
 
-/** An object's facts, links, record, and provider record. */
-/** A proof step's first evidence, as a link to it; nothing when the step cites none. */
-function EvidenceLink({ id, onShow }: { id: string | undefined; onShow: (id: string) => void }) {
-  if (!id) return null
-  return (
-    <button type="button" className="object-link" onClick={() => onShow(id)}>
-      {id}
-    </button>
-  )
-}
-
+/** An object's facts, links, record, and each source's record of it. */
 export function ObjectDetailsBody({
   detail,
   onShow,
@@ -127,7 +130,7 @@ export function ObjectDetailsBody({
   detail: ObjectDetail
   onShow: (id: string) => void
 }) {
-  const { object, facts, links, provider } = detail
+  const { object, facts, links, sources } = detail
   return (
     <div className="object-details-body">
       {facts.length ? (
@@ -153,34 +156,6 @@ export function ObjectDetailsBody({
                     .filter(Boolean)
                     .join(' · ')}
                 </small>
-                {fact.proof ? (
-                  <details className="rules-why">
-                    <summary>Why</summary>
-                    <ol>
-                      {fact.proof.steps.map((step) => (
-                        <li key={step.says} className={step.met ? 'is-met' : undefined}>
-                          <span aria-label={step.met ? 'Met' : 'Not met'}>
-                            {step.met ? '✓' : '–'}
-                          </span>
-                          <span>
-                            {step.says}
-                            {step.detail ? <small>{step.detail}</small> : null}
-                          </span>
-                          <EvidenceLink id={step.evidence[0]} onShow={onShow} />
-                        </li>
-                      ))}
-                      {fact.proof.unchecked.map((says) => (
-                        <li key={says}>
-                          <span aria-label="No record shows this">?</span>
-                          <span>{says}</span>
-                        </li>
-                      ))}
-                    </ol>
-                    <p className="rules-source">
-                      {fact.proof.name} · {fact.proof.source.url} · read {fact.proof.reviewed}
-                    </p>
-                  </details>
-                ) : null}
               </li>
             ))}
           </ul>
@@ -208,12 +183,12 @@ export function ObjectDetailsBody({
         <h3>Record</h3>
         <RawTree value={object.record} />
       </section>
-      {provider ? (
-        <section>
-          <h3>As the provider sent it</h3>
-          <RawTree value={provider} />
+      {Object.entries(sources ?? {}).map(([source, record]) => (
+        <section key={source}>
+          <h3>As {source} sent it</h3>
+          <RawTree value={record} />
         </section>
-      ) : null}
+      ))}
     </div>
   )
 }
@@ -234,13 +209,11 @@ function ObjectDetailsDialog({
     queryKey: ['object', id],
     queryFn: () => getObject(id ?? ''),
     enabled: Boolean(id),
-    retry: false,
   })
   const detail = query.data
-  const heading = useMemo(
-    () => (detail ? `${objectKinds[detail.object.kind].label}: ${detail.object.title}` : 'Details'),
-    [detail],
-  )
+  const heading = detail
+    ? `${objectKinds[detail.object.kind].label}: ${detail.object.title}`
+    : 'Details'
 
   return (
     <Dialog

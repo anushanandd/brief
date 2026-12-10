@@ -34,13 +34,14 @@ pub(crate) fn ledger_query(
     name: String,
     arguments: Value,
     state: State<'_, AppState>,
-) -> Result<Value, String> {
+) -> Result<foundation_model::ToolCall, String> {
     if name.len() > 64 || arguments.to_string().len() > 2_000 || !arguments.is_object() {
         return Err("Invalid ledger query".into());
     }
     let view = state.storage()?.read_view()?;
-    foundation_model::ToolHost::new(view, chrono::Local::now().date_naive())
-        .query(&name, &arguments)
+    let result = foundation_model::ToolHost::new(view, chrono::Local::now().date_naive())
+        .query(&name, &arguments)?;
+    Ok(foundation_model::ToolCall::new(&name, arguments, result))
 }
 
 #[tauri::command]

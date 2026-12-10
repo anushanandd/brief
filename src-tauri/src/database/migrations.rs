@@ -17,7 +17,8 @@ use super::*;
 
 const DOCUMENTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY CHECK (length(id) = 64),
-    value_json TEXT NOT NULL CHECK (json_valid(value_json))
+    value_json TEXT NOT NULL CHECK (json_valid(value_json)),
+    ordinal INTEGER NOT NULL DEFAULT 0 CHECK (ordinal >= 0)
 ) STRICT;";
 const THESES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS theses (
     ticker TEXT PRIMARY KEY CHECK (length(ticker) BETWEEN 1 AND 12),
@@ -106,10 +107,6 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
                    warnings_json TEXT NOT NULL CHECK (json_valid(warnings_json)), error_code TEXT,
                    details_json TEXT NOT NULL CHECK (json_valid(details_json))
                  ) STRICT;
-                 CREATE TABLE workspace (
-                   id INTEGER PRIMARY KEY CHECK (id = 1),
-                   value_json TEXT NOT NULL CHECK (json_valid(value_json))
-                 ) STRICT;
                  CREATE INDEX sync_runs_finished_at ON sync_runs(finished_at DESC);
                  CREATE TABLE finance_settings (
                    id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -125,7 +122,8 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
                    file_name TEXT NOT NULL CHECK (length(file_name) BETWEEN 1 AND 255),
                    imported_at TEXT NOT NULL,
                    contents BLOB NOT NULL CHECK (length(contents) BETWEEN 1 AND 5242880),
-                   confirmed_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(confirmed_json))
+                   confirmed_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(confirmed_json)),
+                   amounts TEXT CHECK (amounts IS NULL OR amounts IN ('asPrinted', 'reversed'))
                  ) STRICT;
                  CREATE TABLE IF NOT EXISTS market_sessions (
                    session TEXT PRIMARY KEY CHECK (length(session) = 10),
@@ -147,8 +145,6 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
             .and_then(|()| connection.execute_batch(DOCUMENTS_SCHEMA))
             .and_then(|()| connection.execute_batch(super::blobs::SCHEMA))
             .and_then(|()| connection.execute_batch(super::changesets::SCHEMA))
-            .and_then(|()| connection.execute_batch(super::graph::SCHEMA))
-            .and_then(|()| connection.execute_batch(super::research::SCHEMA))
             .and_then(|()| connection.execute_batch(THESES_SCHEMA))
             .and_then(|()| connection.execute_batch(super::summaries::SCHEMA))
             .map_err(db_error);
@@ -156,13 +152,7 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
 
     if version < 3 {
         connection
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS workspace (
-                   id INTEGER PRIMARY KEY CHECK (id = 1),
-                   value_json TEXT NOT NULL CHECK (json_valid(value_json))
-                 ) STRICT;
-                 DROP INDEX IF EXISTS account_links_snaptrade_unique;",
-            )
+            .execute_batch("DROP INDEX IF EXISTS account_links_snaptrade_unique;")
             .map_err(db_error)?;
     }
     if version < 4 {
@@ -316,29 +306,11 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
         .execute_batch(super::blobs::SCHEMA)
         .and_then(|()| connection.execute_batch(super::changesets::SCHEMA))
         .map_err(db_error)?;
-    // Version 21 keeps the object graph read from the view, for search and the raw view.
+    // Versions 21 to 29 kept the object graph in tables; version 30 drops them, below.
+    // Version 22 kept a log of web research; version 26 drops it, since its queries named
+    // the user's cards.
     connection
-        .execute_batch(super::graph::SCHEMA)
-        .map_err(db_error)?;
-    // Version 22 keeps each rule conclusion's proof. The graph is derived, so forgetting its
-    // hash has the next read write it whole.
-    let has_proof = connection
-        .prepare("SELECT 1 FROM pragma_table_info('graph_facts') WHERE name = 'proof_json'")
-        .and_then(|mut statement| statement.exists([]))
-        .map_err(db_error)?;
-    if !has_proof {
-        connection
-            .execute_batch(
-                "ALTER TABLE graph_facts ADD COLUMN proof_json TEXT
-                   CHECK (proof_json IS NULL OR json_valid(proof_json));
-                 DELETE FROM graph_meta;",
-            )
-            .map_err(db_error)?;
-    }
-    // Version 22 also keeps the log of research queries, which the user sees before and after
-    // each one runs.
-    connection
-        .execute_batch(super::research::SCHEMA)
+        .execute_batch("DROP TABLE IF EXISTS research_log; DROP TABLE IF EXISTS research_sources;")
         .map_err(db_error)?;
     // Version 23 kept investment theses. The feature is gone; the table stays so a database
     // that holds them keeps them, and nothing reads or writes it.
@@ -347,7 +319,50 @@ fn migrate_schema(connection: &Connection, version: u32) -> Result<(), String> {
     // it without waiting on market data.
     connection
         .execute_batch(super::summaries::SCHEMA)
-        .map_err(db_error)
+        .map_err(db_error)?;
+    // Version 27 drops the workspace table versions 3 to 26 created, which nothing read or wrote.
+    connection
+        .execute_batch("DROP TABLE IF EXISTS workspace;")
+        .map_err(db_error)?;
+    // Version 28 keeps each document's place in the state, which no field of it gives: a log
+    // begun by an older build holds them in id order, a newer one in import order. Rows saved
+    // before it load in id order.
+    if version < 28 {
+        let has_ordinal = connection
+            .prepare("SELECT 1 FROM pragma_table_info('documents') WHERE name = 'ordinal'")
+            .and_then(|mut statement| statement.exists([]))
+            .map_err(db_error)?;
+        if !has_ordinal {
+            connection
+                .execute_batch(
+                    "ALTER TABLE documents ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0 CHECK (ordinal >= 0);",
+                )
+                .map_err(db_error)?;
+        }
+    }
+    // Version 29 keeps the user's answer to which way a statement's amounts run; files saved
+    // before it have none.
+    let has_amounts = connection
+        .prepare("SELECT 1 FROM pragma_table_info('statement_files') WHERE name = 'amounts'")
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(db_error)?;
+    if !has_amounts {
+        connection
+            .execute(
+                "ALTER TABLE statement_files ADD COLUMN amounts TEXT CHECK (amounts IS NULL OR amounts IN ('asPrinted', 'reversed'))",
+                [],
+            )
+            .map_err(db_error)?;
+    }
+    // Version 30 drops the object graph's tables, which versions 21 to 29 kept: the graph lives
+    // in memory beside the view it is built from.
+    connection
+        .execute_batch(
+            "DROP TABLE IF EXISTS graph_objects; DROP TABLE IF EXISTS graph_links;
+             DROP TABLE IF EXISTS graph_facts; DROP TABLE IF EXISTS graph_meta;",
+        )
+        .map_err(db_error)?;
+    Ok(())
 }
 
 /// Version 5 clears provider messages that versions before it saved, inside the migration's

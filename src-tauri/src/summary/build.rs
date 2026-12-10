@@ -46,19 +46,7 @@ pub(super) fn build(
         .iter()
         .map(|(ticker, (fund, _))| (ticker.clone(), *fund))
         .collect();
-    let shares: BTreeMap<String, Shares> = ledger
-        .held
-        .iter()
-        .filter_map(|security| {
-            let rebuilt = Shares::rebuild(
-                &security.ticker,
-                security.shares,
-                &ledger.trades,
-                period.start,
-            )?;
-            Some((security.ticker.clone(), rebuilt))
-        })
-        .collect();
+    let shares = ledger.shares(period.start);
     let inputs = sessions::Inputs {
         returns: &prices.returns,
         closes: &prices.closes,
@@ -109,7 +97,7 @@ pub(super) fn build(
         corporate_actions: &corporate_actions,
         evidence: &evidence,
         market_news: &market_news,
-        closes: &prices.closes,
+        prices: &prices.prices,
         volumes: &prices.volumes,
         shares: &shares,
         held: &held,
@@ -179,6 +167,7 @@ pub(super) fn build(
     if let Some(today) = summary.today.as_mut() {
         if let Some(ticker) = &ticker {
             today.kind = today_row(ticker).and_then(sessions::session_kind);
+            today.typical_pct = today_row(ticker).and_then(|row| row.sigma);
         }
         for position in &mut today.positions {
             position.kind = today_row(&position.ticker).and_then(sessions::session_kind);
@@ -248,6 +237,49 @@ pub(super) fn build(
             period.end,
         )
     });
+    // A holding's page governs one period, so its brief ends with that period, unless the period
+    // is only the latest session the lines above already told.
+    if let (Some(brief), Some(moved), Some(ticker)) = (
+        summary.brief.as_mut(),
+        summary.period_move.as_ref(),
+        ticker.as_deref(),
+    ) {
+        if period.start < (Session { date: period.end }).previous().date {
+            brief.lines.push(brief::period_line(
+                ticker,
+                period.start,
+                moved,
+                &summary.session,
+            ));
+        }
+    }
+    // Then what others make of it: the press since the period began and, before a report, the
+    // options market. The portfolio names only the holding whose press turned most.
+    if let Some(brief) = summary.brief.as_mut() {
+        match ticker.as_deref() {
+            Some(ticker) => {
+                let press = summary.press.iter().find(|press| press.ticker == ticker);
+                brief
+                    .lines
+                    .extend(press.and_then(|press| {
+                        brief::press_line(press, period.start, &summary.session)
+                    }));
+                let typical = summary.today.as_ref().and_then(|today| today.typical_pct);
+                let expectation = summary
+                    .expectations
+                    .iter()
+                    .find(|expectation| expectation.ticker == ticker);
+                brief.lines.extend(expectation.and_then(|expectation| {
+                    brief::options_line(expectation, typical, &summary.session)
+                }));
+            }
+            None => brief.lines.extend(brief::press_shift(
+                &summary.press,
+                period.start,
+                &summary.session,
+            )),
+        }
+    }
     // Today's summary includes earnings reported in the last two sessions.
     if let Some(brief) = summary.brief.as_mut() {
         let since = Session { date: period.end }.previous().date;
@@ -257,6 +289,7 @@ pub(super) fn build(
             .filter(|digest| digest.reported_on >= since)
             .cloned()
             .collect();
+        brief.changed = told_once(std::mem::take(&mut brief.changed), &summary.earnings);
     }
     trace.stage(
         "brief",
@@ -270,12 +303,8 @@ pub(super) fn build(
             .as_ref()
             .map(|brief| format!("{} headlines", brief.headlines.len())),
     );
-    // Closed sessions are saved for the portfolio with their events; today's waits for the
-    // close.
-    let latest_closed =
-        period.end < summary.session.date || summary.session.state != MarketState::Open;
     let closed = if ticker.is_none() {
-        layers.closed(latest_closed, fresh_events)
+        layers.closed(period, summary.session.now, fresh_events)
     } else {
         Closed::default()
     };
@@ -284,6 +313,36 @@ pub(super) fn build(
         closed,
         held: ledger.held,
     }
+}
+
+/// What changed, each thing told once: a story about an earnings report Brief already tells
+/// from the report itself is left out, and a session's move is measured beside its first event
+/// only, since every event that session shares it.
+pub(super) fn told_once(
+    changed: Vec<ListedEvent>,
+    earnings: &[EarningsDigest],
+) -> Vec<ListedEvent> {
+    let reported = |event: &ListedEvent| {
+        earnings.iter().any(|digest| {
+            event.ticker.as_deref() == Some(digest.ticker.as_str())
+                && (event.session - digest.reported_on).num_days().abs() <= 1
+        })
+    };
+    let mut measured = BTreeSet::new();
+    changed
+        .into_iter()
+        .filter(|event| {
+            !(event.family == eventlog::Family::News
+                && event.subtype.as_deref() == Some("earnings")
+                && reported(event))
+        })
+        .map(|mut event| {
+            if !measured.insert((event.ticker.clone(), event.session)) {
+                event.reaction = None;
+            }
+            event
+        })
+        .collect()
 }
 
 /// The period's sessions in layers: saved ones as they were, the rest filled from closes, and
@@ -341,12 +400,15 @@ impl Layers {
             .collect()
     }
 
-    /// The sessions made this run that are over, with their events, to save.
-    fn closed(self, latest_closed: bool, fresh_events: Vec<Event>) -> Closed {
+    /// The sessions made this run that are over, with their events, to save for the portfolio.
+    /// The latest is saved only once its prices have settled, since the close job records a
+    /// session once and skips it after.
+    fn closed(self, period: Period, now: DateTime<Utc>, fresh_events: Vec<Event>) -> Closed {
+        let settled = Session { date: period.end }.settled(now);
         let sessions: Vec<SessionRecord> = self
             .filled
             .into_iter()
-            .chain(self.latest.into_iter().filter(|_| latest_closed))
+            .chain(self.latest.into_iter().filter(|_| settled))
             .collect();
         let days: BTreeSet<NaiveDate> = sessions.iter().map(|record| record.session).collect();
         Closed {
@@ -375,4 +437,35 @@ fn market_calendar(events: &[Event]) -> Vec<MarketDay> {
             url: event.source.as_ref().and_then(|source| source.url.clone()),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_is_saved_only_once_settled() {
+        let record: SessionRecord = serde_json::from_value(json!({
+            "session": "2026-10-05", "method": sessions::METHOD, "computedAt": "",
+            "marketPct": 0.0, "marketZ": 0.0, "holdings": [], "groups": [],
+            "calibration": { "modeled": 0, "fundGroups": 0, "looseGroups": 0, "notable": 0 },
+        }))
+        .unwrap();
+        let layers = || Layers {
+            saved: BTreeMap::new(),
+            days: Vec::new(),
+            filled: Vec::new(),
+            latest: vec![record.clone()],
+        };
+        let period =
+            Period::through_latest("2026-09-28", "2026-10-05T20:05:00Z".parse().unwrap()).unwrap();
+        let saved = |now: &str| {
+            layers()
+                .closed(period, now.parse().unwrap(), Vec::new())
+                .sessions
+        };
+        // Five minutes after the close, late prints are still arriving.
+        assert!(saved("2026-10-05T20:05:00Z").is_empty());
+        assert_eq!(saved("2026-10-05T20:31:00Z").len(), 1);
+    }
 }

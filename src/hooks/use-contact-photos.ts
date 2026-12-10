@@ -16,7 +16,6 @@ export function useContactPhotos(people: readonly Person[]) {
     queryFn: () => contactPhotos(ids),
     enabled: ids.length > 0,
     staleTime: Infinity,
-    retry: false,
   })
   return photos.data ?? {}
 }

@@ -98,17 +98,14 @@
   color: var(--text-tertiary);
 }
 
+/* Sections sit straight on the page with only a rule above each one and the same space below
+   it, so text lines up with the page title and the gap below sets the space above the next rule.
+   Sections don't set their own padding. */
 .surface-card {
   position: relative;
-  border-top: var(--hairline) solid var(--border-subtle);
   min-width: 0;
-}
-/* Sections sit straight on the page with only a rule above each one. This outranks each
-   section's own padding: text lines up with the page title, and the gap below sets the space
-   above the next rule. */
-:root .surface-card {
-  padding-inline: 0;
-  padding-bottom: 0;
+  padding: var(--card-padding) 0 0;
+  border-top: var(--hairline) solid var(--border-subtle);
 }
 /* The section's own top padding sits below each rule; the gap matches it above. Columns need
    wide gutters with no outline to separate them. A page sets its own header spacing, so it's
@@ -130,6 +127,15 @@
 .section-heading > :first-child {
   min-width: 0;
 }
+/* A section's heading owns the space under it, so every section's content starts the same
+   distance below its title, a list inside a scroll region included. */
+.surface-card > .section-heading {
+  margin-bottom: 12px;
+}
+.surface-card > .section-heading + *,
+.surface-card > .section-heading + [role='region'] > :first-child {
+  margin-top: 0;
+}
 .section-heading h2 {
   margin: 0;
   font-size: var(--type-section);
@@ -137,17 +143,15 @@
   line-height: var(--heading-line);
   letter-spacing: -0.015em;
 }
-/* A control beside a heading overhangs it instead of making it taller, so every card's title
-   sits the same distance from its top edge. */
+/* A control beside a heading centers on the title's line and overhangs it instead of making it
+   taller, whatever its height, so every card's title sits the same distance from its top edge. */
 .section-heading-action {
   display: flex;
+  height: var(--heading-line);
   flex: none;
   align-items: center;
   gap: 8px;
   line-height: var(--heading-line);
-}
-.section-heading-action:has(button, [role='combobox']) {
-  margin-block: calc((var(--heading-line) - var(--button-height)) / 2);
 }
 .section-heading p {
   margin: 4px 0 0;
@@ -172,6 +176,12 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+/* number-flow@0.6.2 pads its digits by twice this above and below (`.number__inner` and each
+   digit), room for their roll; the margin takes it back so a figure's box is its line, as
+   plain text's is, and layouts space figures themselves. */
+number-flow-react {
+  margin-block: calc(round(nearest, calc(var(--number-flow-mask-height, 0.25em) / 2), 1px) * -2);
+}
 .hero-number {
   display: block;
   font-size: var(--type-hero);
@@ -188,25 +198,23 @@
   color: var(--text-tertiary);
   font-size: var(--type-body);
   font-weight: 600;
+  line-height: 1;
 }
 .hero-change-unavailable {
   font-weight: 500;
-}
-.net-worth-card {
-  padding: var(--card-padding) var(--card-padding) var(--card-padding-end);
 }
 .home-balance-header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: flex-start;
-  gap: 0 24px;
+  gap: 8px 24px;
   margin-bottom: 24px;
 }
 .home-balance-main {
   display: grid;
   width: 100%;
   min-width: 0;
-  gap: 0;
+  gap: 8px;
 }
 .home-balance-main:only-child {
   grid-column: 1 / -1;
@@ -225,16 +233,20 @@
   text-align: right;
 }
 .home-balance-header .balance-label {
-  margin-bottom: 4px;
+  margin-bottom: 0;
   white-space: normal;
 }
-.hero-number::part(fraction) {
+/* A plain figure's spans carry the part names, so it reads the same as an animated one. */
+.hero-number::part(fraction),
+.hero-number .fraction {
   color: var(--text-tertiary);
 }
-.hero-number::part(currency) {
+.hero-number::part(currency),
+.hero-number .currency {
   font-weight: 400;
 }
-.hero-number::part(fraction) {
+.hero-number::part(fraction),
+.hero-number .fraction {
   font-size: 0.62em;
   letter-spacing: -0.02em;
 }
@@ -385,7 +397,7 @@
 }
 .spending-bar-tooltip .treemap-tooltip-composition li {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
+  grid-template-columns: var(--mark-size) minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
 }
@@ -401,22 +413,17 @@
 }
 .home-overview-card {
   min-width: 0;
-  padding: var(--card-padding) var(--card-padding) var(--card-padding-end);
 }
 .brokerage-performance-card {
   position: relative;
   overflow: hidden;
-  padding: var(--card-padding) var(--card-padding) var(--card-padding-end);
 }
 .brokerage-performance-card .home-balance-header {
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
-.home-primary-grid,
 .home-secondary-grid {
   display: grid;
   gap: 16px;
-}
-.home-secondary-grid {
   align-items: stretch;
   grid-template-columns: minmax(0, 1fr) repeat(2, var(--companion-card-width));
 }
@@ -439,12 +446,66 @@
   flex-direction: column;
 }
 /* Comparison lines stay visible; their optional Liveline toggles stay out of the layout. */
-.live-performance-chart > div:not(.liveline-chart-canvas) {
+.live-performance-chart > div:not(.liveline-chart-canvas, .holding-session-overlay) {
   display: none !important;
+}
+/* A click on the chart opens it larger. */
+.is-expandable canvas,
+.expands-on-click {
+  cursor: zoom-in;
+}
+/* The days a chart scrolled back in time shows. */
+/* The days a scrolled chart shows hang under its range selector, so they never move anything. */
+.chart-range {
+  position: relative;
+  display: flex;
+}
+.chart-span {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-meta);
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* What else sits under the selector starts below the days' line. */
+.chart-header-aside > .chart-range:not(:last-child),
+.holding-chart-actions:not(:last-child) {
+  margin-bottom: 20px;
+}
+
+/* The expanded chart: the card's content, filling the window it opens in (sized in command.css,
+   after the frame it shares). */
+.chart-dialog-panel {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+}
+.chart-dialog-body {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  padding: 24px;
+}
+.chart-dialog-body .brokerage-chart-viewport,
+.chart-dialog-body .brokerage-chart-slide,
+.chart-dialog-body .brokerage-chart-content {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+.chart-dialog-body .performance-chart {
+  height: auto;
+  min-height: 0;
+  flex: 1 1 auto;
 }
 .brokerage-holdings-card {
   min-width: 0;
-  padding: var(--card-padding) var(--card-padding) var(--card-padding-end);
   align-self: start;
 }
 /* Position tables drop their least decision-relevant columns before Value clips. */
@@ -511,15 +572,8 @@
 .home-holdings-row {
   margin-top: 16px;
 }
-.home-activity-card .financial-activity-row {
-  min-height: 64px;
-}
 .accounts-overview-card {
-  padding: var(--card-padding) var(--card-padding) var(--card-padding-end);
   align-self: start;
-}
-.accounts-overview-card .account-row {
-  min-height: 64px;
 }
 /* A category total that expands to its accounts; the group owns the divider. */
 .account-group {
@@ -532,19 +586,11 @@
   border-bottom: 0;
 }
 .account-group-row {
-  width: 100%;
   border: 0;
   background: transparent;
   color: inherit;
   text-align: left;
   cursor: pointer;
-}
-.account-group-row:hover > svg {
-  transform: none;
-}
-.account-group[data-open] > .account-group-row > svg {
-  color: var(--text-secondary);
-  transform: rotate(180deg);
 }
 .account-row-nested .account-row-name > small {
   text-transform: none;
@@ -552,12 +598,14 @@
 /* Disclosed rows fade in where they open and leave at once; merchant groups and ranked-bar
    details share this. */
 .account-group-accounts,
-.merchant-group-activities {
+.merchant-group-activities,
+.ranked-bars-details {
   transition: opacity var(--duration-quick) var(--ease-out);
 }
 @starting-style {
   .account-group-accounts,
-  .merchant-group-activities {
+  .merchant-group-activities,
+  .ranked-bars-details {
     opacity: 0;
   }
 }
@@ -568,7 +616,8 @@
    child rows center a mark of --mark-size, so the geometry holds for every row kind. */
 .tree-parent,
 .tree-children {
-  --tree-spine: calc(var(--mark-size) / 2 - 0.5px);
+  /* Measured from the row's edge, which sits a bleed before its mark. */
+  --tree-spine: calc(var(--row-bleed) + var(--mark-size) / 2 - 0.5px);
   --tree-indent: calc(var(--mark-size) / 2 + 20px);
   --tree-line: 1px solid var(--border-strong);
   /* Children tuck up under the parent, into the space its row keeps below its mark. */
@@ -605,7 +654,7 @@
   position: absolute;
   top: 0;
   left: calc(var(--tree-spine) - var(--tree-indent));
-  width: calc(var(--tree-indent) - var(--tree-spine) - 6px);
+  width: calc(var(--tree-indent) - var(--tree-spine) + var(--row-bleed) - 6px);
   height: 50%;
   border-bottom: var(--tree-line);
   border-left: var(--tree-line);
@@ -620,11 +669,6 @@
   left: calc(var(--tree-spine) - var(--tree-indent));
   border-left: var(--tree-line);
   content: '';
-}
-@media (prefers-reduced-motion: reduce) {
-  .account-group-row > svg {
-    transition: none;
-  }
 }
 .overview-list {
   margin-top: 12px;
@@ -697,25 +741,196 @@
   max-width: 220px;
   overflow-wrap: break-word;
 }
-.position-security:hover strong {
-  color: var(--accent);
-}
 .financial-activity-list {
   margin-top: 12px;
 }
+/* Every ruled list row is one height, padding and rule, so a list reads the same on any page. */
+.account-row,
+.financial-activity-row,
+.expected-activity-item,
+.spending-benefit-row {
+  min-height: var(--row-height);
+  padding-block: 10px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  font-variant-numeric: tabular-nums;
+}
+:is(.account-row, .financial-activity-row, .expected-activity-item):last-child {
+  border-bottom: 0;
+}
+/* Every list row is a `.list-row`, and this is all of its behavior. It reaches into the gutter, so
+   its wash starts before the first mark while its text lines up with the heading; rows set only
+   their block padding. Under the pointer it washes only when it opens. The row the keyboard
+   reached, the selected row, and the current page take the selection tone. Focus counts only
+   when the keyboard put it there: `[data-pointer]` marks a click as the last input (main.tsx). */
+.list-row {
+  margin-inline: calc(-1 * var(--row-bleed));
+  padding-inline: var(--row-bleed);
+}
+button.list-row {
+  width: calc(100% + 2 * var(--row-bleed));
+}
+.list-row:where(a[href], button, [data-keyboard-open]) {
+  cursor: pointer;
+}
+.list-row:where(a[href], button, [data-keyboard-open]):hover,
+.list-row[data-highlighted] {
+  background: var(--hover-wash);
+}
+.list-row:is([data-selected], [aria-current='page'], :focus:not([data-pointer] *)) {
+  background: var(--sidebar-accent);
+}
+/* A washed row is rounded, as macOS draws a list's selection, and the rules on either side of it
+   hide so they don't run into its corners, whether rows are siblings or each sits in an item.
+   Only a washed row is rounded: a rounded row's rule curls at its ends. */
+.list-row:is(
+  :where(a[href], button, [data-keyboard-open]):hover,
+  [data-highlighted],
+  [data-selected],
+  [aria-current='page'],
+  :focus:not([data-pointer] *)
+),
+li:has(
+  > .list-row:is(
+    :where(a[href], button, [data-keyboard-open]):hover,
+    [data-highlighted],
+    [data-selected],
+    [aria-current='page'],
+    :focus:not([data-pointer] *)
+  )
+) {
+  border-radius: var(--radius-control);
+  border-color: transparent;
+}
+.list-row:has(
+  + .list-row:is(
+    :where(a[href], button, [data-keyboard-open]):hover,
+    [data-highlighted],
+    [data-selected],
+    [aria-current='page'],
+    :focus:not([data-pointer] *)
+  )
+),
+li:has(
+  + li
+    > .list-row:is(
+      :where(a[href], button, [data-keyboard-open]):hover,
+      [data-highlighted],
+      [data-selected],
+      [aria-current='page'],
+      :focus:not([data-pointer] *)
+    )
+),
+li:has(
+    + li
+      > .list-row:is(
+        :where(a[href], button, [data-keyboard-open]):hover,
+        [data-highlighted],
+        [data-selected],
+        [aria-current='page'],
+        :focus:not([data-pointer] *)
+      )
+  )
+  > .list-row {
+  border-bottom-color: transparent;
+}
+.list-row:is(
+    :where(a[href], button, [data-keyboard-open]):hover,
+    [data-highlighted],
+    [data-selected],
+    [aria-current='page'],
+    :focus:not([data-pointer] *)
+  )
+  + .list-row,
+li:has(
+    > .list-row:is(
+      :where(a[href], button, [data-keyboard-open]):hover,
+      [data-highlighted],
+      [data-selected],
+      [aria-current='page'],
+      :focus:not([data-pointer] *)
+    )
+  )
+  + li,
+li:has(
+    > .list-row:is(
+      :where(a[href], button, [data-keyboard-open]):hover,
+      [data-highlighted],
+      [data-selected],
+      [aria-current='page'],
+      :focus:not([data-pointer] *)
+    )
+  )
+  + li
+  > .list-row {
+  border-top-color: transparent;
+}
+/* A table row washes through its cells and rounds through its first and last. */
+tr.list-row[data-keyboard-open] {
+  cursor: pointer;
+}
+tr.list-row[data-keyboard-open]:hover > * {
+  background: var(--hover-wash);
+}
+tr.list-row:is([data-selected], [aria-current='page'], :focus:not([data-pointer] *)) > * {
+  background: var(--sidebar-accent);
+}
+tr.list-row:is(
+    [data-keyboard-open]:hover,
+    [data-selected],
+    [aria-current='page'],
+    :focus:not([data-pointer] *)
+  )
+  > * {
+  border-bottom-color: transparent;
+}
+tr.list-row:is(
+    [data-keyboard-open]:hover,
+    [data-selected],
+    [aria-current='page'],
+    :focus:not([data-pointer] *)
+  )
+  > :first-child {
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
+}
+tr.list-row:is(
+    [data-keyboard-open]:hover,
+    [data-selected],
+    [aria-current='page'],
+    :focus:not([data-pointer] *)
+  )
+  > :last-child {
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+tr.list-row:has(
+    + tr.list-row:is(
+        [data-keyboard-open]:hover,
+        [data-selected],
+        [aria-current='page'],
+        :focus:not([data-pointer] *)
+      )
+  )
+  > * {
+  border-bottom-color: transparent;
+}
+/* Lists that scroll leave room for that reach, and the cards around them don't clip it. */
+.spending-activity-scroll,
+.holding-activity-scroll,
+.analytics-activity-scroll,
+.holding-news-content,
+.activity-log,
+.expected-activity-list,
+.spending-benefits-scroll,
+.people-table-body,
+.trips-places {
+  margin-inline: calc(-1 * var(--row-bleed));
+  padding-inline: var(--row-bleed);
+}
 .financial-activity-row {
   display: grid;
+  grid-template-columns: var(--mark-size) minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  border-bottom: var(--hairline) solid var(--border-subtle);
   font-size: var(--type-body);
-  font-variant-numeric: tabular-nums;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
-  min-height: var(--row-height);
-  padding: 10px 0;
-}
-.financial-activity-row:last-child {
-  border-bottom: 0;
 }
 .financial-activity-copy,
 .financial-activity-meta {
@@ -808,7 +1023,6 @@
 .spending-detail-card {
   min-width: 0;
   margin-bottom: 16px;
-  padding: var(--card-padding) var(--card-padding) var(--card-padding-end);
 }
 .transaction-description {
   white-space: normal;
@@ -870,23 +1084,6 @@
 .transaction-mark.brand-mark img {
   padding: 0;
   object-fit: cover;
-}
-.transaction-mark-interest,
-.transaction-mark-dividend,
-.transaction-mark-income,
-.transaction-mark-refund {
-  background: var(--positive-soft);
-  color: var(--positive);
-}
-.transaction-mark-transfer,
-.transaction-mark-payment,
-.transaction-mark-cash {
-  background: color-mix(in srgb, var(--chart-secondary) 13%, var(--surface-raised));
-  color: var(--chart-secondary);
-}
-.transaction-mark-fee {
-  background: var(--negative-soft);
-  color: var(--negative);
 }
 .brand-mark {
   position: relative;

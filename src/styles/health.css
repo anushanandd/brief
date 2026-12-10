@@ -9,7 +9,6 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--card-padding) 48px;
-  padding: var(--card-padding) 0 0;
 }
 .health-summary-status {
   display: flex;
@@ -90,7 +89,6 @@
 /* One section per severity, its issues as rows. */
 .health-section {
   margin-top: var(--card-padding);
-  padding-top: var(--card-padding);
 }
 .health-section-count {
   color: var(--text-tertiary);
@@ -105,14 +103,10 @@
   grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: start;
   gap: 12px;
-  padding: 16px 0;
+  padding-block: 16px;
 }
 .health-issue + .health-issue {
   border-top: var(--hairline) solid var(--border-subtle);
-}
-/* The issue J and K have reached; Return presses its action. */
-.health-issue:focus {
-  background: var(--sidebar-accent);
 }
 .health-issue:last-child {
   padding-bottom: 0;

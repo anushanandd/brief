@@ -9,7 +9,7 @@ import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 
-import { insights } from '../data/fixtures/insights'
+import { emptyRollup, insights } from '../data/fixtures/insights'
 import periodCardReports from '../data/fixtures/period-card-reports.json'
 
 // Server rendering never runs a query. Rust wrote the seed's reports for the days these cards
@@ -34,7 +34,7 @@ vi.mock('../hooks/use-reports', () => ({
 }))
 import { seedSnapshot, seedSummary } from '../data/fixtures/records'
 import { fromRust } from '../lib/rust-json'
-import type { Insights, PortfolioToday, Statement } from '../lib/schema'
+import type { Insights, Statement } from '../lib/schema'
 import { HoldingsTable } from './holdings-table'
 import {
   InvestmentsAttention,
@@ -167,24 +167,6 @@ const yearWindow: Statement = {
     taxes: 0,
     end: 252300,
   },
-  risk: { drawdownPct: null, volatilityPct: null, beta: null },
-}
-const position = (ticker: string, changePct: number, change: number) => ({
-  ticker,
-  name: ticker,
-  changePct,
-  change,
-  sector: null,
-})
-const notableDay: PortfolioToday = {
-  change: 2803,
-  changePct: 0.68,
-  market: { symbol: 'SPY', name: 'S&P 500', changePct: 0.4 },
-  vsMarket: 'ahead',
-  incomplete: false,
-  positions: [position('BIG', 3.1, 2910), position('SMALL', -0.4, -107)],
-  notable: true,
-  asOf: '2026-09-16T18:00:00Z',
 }
 
 it('states the period as its market gain and return, like every chart', async () => {
@@ -259,7 +241,7 @@ it('lists only decisions, and shows nothing when there are none', async () => {
       earningsWatch: [],
     },
   })
-  expect(html.indexOf('BIG is 23.3% of investments')).toBeLessThan(
+  expect(html.indexOf('BIG is 23.3% of your investments')).toBeLessThan(
     html.indexOf('40 BIG shares go long-term Oct 8'),
   )
   expect(html).toContain('<span class="sensitive-value">$3,900</span> gain')
@@ -270,43 +252,60 @@ it('lists only decisions, and shows nothing when there are none', async () => {
   )
 })
 
-it('lists every holding largest first with today, gain, and sortable columns', async () => {
-  const html = await render(
-    (data) => <HoldingsTable data={data} range="week" today={notableDay} />,
-    {
-      securities: [
-        {
-          ticker: 'SMALL',
-          name: 'Small Co',
-          accounts: 1,
-          value: 900,
-          percent: 9,
-          gain: -40,
-          gainPercent: -4.26,
-        },
-        {
-          ticker: 'BIG',
-          name: 'Big Co Class A',
-          accounts: 2,
-          value: 9100,
-          percent: 91,
-          gain: 2100,
-          gainPercent: 30,
-        },
+const holdingTotal = (ticker: string, name: string, value: number, price: number | null) => ({
+  ticker,
+  name,
+  instrumentKind: null,
+  color: '#fff',
+  quoteEligible: null,
+  valuationNote: null,
+  currency: 'USD',
+  shares: 10,
+  vestedShares: null,
+  value,
+  costBasis: value - 100,
+  unrealizedGain: 100,
+  totalChangePct: 10,
+  averageBasis: null,
+  weight: null,
+  price,
+  dailyChangePct: price == null ? null : 3.1,
+  weeklyChangePct: null,
+  marketAsOf: null,
+  accounts: [],
+})
+
+it('lists the portfolio, retirement, then every holding largest first, marking the one shown', async () => {
+  const html = await render((data) => <HoldingsTable data={data} selected="BIG" value={10000} />, {
+    rollup: emptyRollup({
+      retirement: 5000,
+      holdings: [
+        holdingTotal('SMALL', 'Small Co', 900, null),
+        holdingTotal('BIG', 'Big Co Class A', 9100, 910),
       ],
-    },
-  )
-  expect(html.indexOf('href="/holdings/BIG"')).toBeLessThan(html.indexOf('href="/holdings/SMALL"'))
-  // Names drop their share class; today's move comes from live prices.
+    }),
+  })
+  const order = [
+    'href="/holdings"',
+    'href="/holdings/retirement"',
+    '/holdings/BIG',
+    '/holdings/SMALL',
+  ]
+  const at = order.map((marker) => html.indexOf(marker))
+  expect(at.every((index) => index >= 0)).toBe(true)
+  expect(at).toEqual(at.toSorted((left, right) => left - right))
+  expect(html).toContain('2 holdings')
+  const anchor = (href: string) => html.match(new RegExp(`<a[^>]*href="${href}"[^>]*>`))?.[0]
+  expect(anchor('/holdings/BIG')).toContain('aria-current="page"')
+  expect(anchor('/holdings')).not.toContain('aria-current')
+  // Names drop their share class; a figure Rust doesn't have reads as unavailable.
   expect(html).toContain('Big Co</small>')
   expect(html).toContain('+3.10%')
-  expect(html).toContain('91.0%')
-  // Every column sorts through a registered command.
-  for (const column of ['holding', 'today', 'period', 'value', 'weight', 'gain', 'news'])
+  expect(html).toContain('$9,000')
+  expect(html).toContain('—')
+  for (const column of ['holding', 'price', 'today', 'total', 'cost', 'value'])
     expect(html).toContain(`data-command="investments.sort.${column}"`)
   expect(html).toContain('aria-label="Sort by Value, descending"')
-  // Without the desktop app there is no period change or news, shown as unavailable.
-  expect(html).toContain('<span class="muted">—</span>')
 })
 
 it('compares every period with the S&P 500 and marks the page’s', async () => {
@@ -341,6 +340,7 @@ it('lists what’s coming in the next month and nothing when there is none', asy
         securities: [],
         annualIncome: 0,
         upcoming: [dividend('2026-09-20', '2026-09-30'), dividend('2026-12-20', '2026-12-30')],
+        uncounted: [],
       },
     },
   )
@@ -395,6 +395,7 @@ it('puts gains, the next long-term date, and lots in the Taxes inspector', async
       lots: [
         {
           acquired: '2025-03-10',
+          holdingStart: '2025-03-10',
           units: 5,
           cost: 1000,
           value: 1500,
@@ -402,7 +403,23 @@ it('puts gains, the next long-term date, and lots in the Taxes inspector', async
           longTerm: true,
           longTermOn: '2026-03-11',
         },
-        { acquired: '2026-08-30', units: 2, cost: 700, longTerm: false, longTermOn: '2027-08-31' },
+        {
+          acquired: '2026-08-30',
+          holdingStart: '2026-08-30',
+          units: 2,
+          cost: 700,
+          longTerm: false,
+          longTermOn: '2027-08-31',
+        },
+        // A wash sale's replacement carries the shares it replaced back to when they were bought.
+        {
+          acquired: '2026-06-15',
+          holdingStart: '2025-03-17',
+          units: 1,
+          cost: 100,
+          longTerm: true,
+          longTermOn: '2026-03-18',
+        },
       ],
     },
   ]
@@ -414,12 +431,26 @@ it('puts gains, the next long-term date, and lots in the Taxes inspector', async
   expect(html).toContain('<td class="sensitive-value positive">$500.00</td>')
   expect(html).toContain('Long')
   expect(html).toContain('Short · long Aug 31, 2027')
+  expect(html).toContain('Jun 15, 2026<small>Held from Mar 17, 2025 by a wash sale</small>')
+  expect(html).not.toContain('Held from Mar 10, 2025')
   expect(html).toContain('Unavailable')
-  expect(html).toContain('243 shares untracked; figures cover the rest.')
+  // The count is personal, so screen privacy blurs it.
+  expect(html).toContain(
+    '<span class="sensitive-value">243</span> shares untracked; figures cover the rest.',
+  )
   expect(html).toContain('your broker may differ')
   expect(await render((data) => <SecurityTaxes data={data} ticker="AAPL" />, { lots })).toContain(
     'Needs this holding’s purchases in your activity.',
   )
+  expect(html).not.toContain('leaves out any loss carried')
+  // A sale's tax is stacked on this year's, which can't net a loss carried in it doesn't know.
+  const taxed = await render((data) => <SecurityTaxes data={data} ticker="VTI" />, {
+    lots: lots.map((position) => ({
+      ...position,
+      lots: position.lots.map((lot) => ({ ...lot, estimatedTax: 75 })),
+    })),
+  })
+  expect(taxed).toContain('Tax if sold leaves out any loss carried from last year.')
   const ira = await render((data) => <SecurityTaxes data={data} ticker="VTI" />, {
     lots: lots.map((lot) => ({ ...lot, taxDeferred: true })),
   })

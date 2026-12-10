@@ -29,6 +29,9 @@ pub struct Documents {
     pub outdated: Vec<String>,
     /// Transactions a document confirms: a pay statement's deposit, or a statement row.
     pub evidence: Vec<Evidence>,
+    /// Tax forms another counts in their place: an original a corrected form replaced, or a
+    /// second copy of one form.
+    pub superseded: Vec<String>,
 }
 
 /// A transaction a document states: the same amount, in the account the document names,
@@ -78,6 +81,8 @@ pub struct PredictedBox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub actual: Option<f64>,
+    /// The W-2 states it more than a dollar away from the prediction.
+    pub differs: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, TS)]
@@ -116,11 +121,21 @@ pub struct Keep {
 pub struct Income {
     /// W-2 box 1, or the pay statements' prediction of it.
     pub wages: f64,
+    /// W-2 box 5 the same way.
+    pub medicare_wages: f64,
     /// `w2` once every employer's W-2 is in; `payStatements` otherwise.
     pub wages_from: &'static str,
+    /// Employers seen only in payroll deposits, with no pay statement or W-2, whose wages
+    /// `wages` leaves out.
+    pub uncounted_employers: Vec<String>,
     /// Contractor pay: 1099-NEC box 1, else what arrived from contractors' payers.
     pub self_employment: f64,
-    pub self_employment_tax: f64,
+    /// For last year, the contractor deposits this year may still bring (`tax::still_to_come`).
+    pub self_employment_later: f64,
+    /// Absent in a year whose Social Security wage base isn't in the tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub self_employment_tax: Option<f64>,
     /// Wages and self-employment less half that tax and the standard deduction; absent
     /// without a filing status or the year's tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,7 +144,7 @@ pub struct Income {
 }
 
 /// Whether two names are the same payer: a shared word of four letters or more.
-fn same_payer(left: &str, right: &str) -> bool {
+pub(super) fn same_payer(left: &str, right: &str) -> bool {
     let words = |text: &str| {
         text.to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
@@ -181,6 +196,93 @@ fn day(text: Option<&str>) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(text?, "%Y-%m-%d").ok()
 }
 
+fn is_form(document: &Document, family: &str) -> bool {
+    document
+        .form
+        .as_deref()
+        .is_some_and(|form| form.starts_with(family))
+}
+
+/// One tax form as it counts: its figures, with any correction's laid over them.
+struct Form {
+    document: Document,
+    /// The documents it counts in place of.
+    replaces: Vec<String>,
+}
+
+/// The year's tax forms of one family (`W-2`, `1099-NEC`) as they count. Forms from one payer
+/// with the same box 1 and box 2 are copies of one form; a corrected form replaces the boxes
+/// it states and keeps the rest; two different forms from one payer both count.
+fn forms(documents: &[Document], year: i32, family: &str) -> Vec<Form> {
+    let mut payers = Vec::<(String, Vec<&Document>)>::new();
+    for document in documents.iter().filter(|document| {
+        document.kind == Kind::TaxForm
+            && document.tax_year == Some(year)
+            && is_form(document, family)
+    }) {
+        let issuer = document.issuer.clone().unwrap_or_default();
+        match payers
+            .iter_mut()
+            .find(|(known, _)| same_payer(known, &issuer))
+        {
+            Some((_, group)) => group.push(document),
+            None => payers.push((issuer, vec![document])),
+        }
+    }
+    let cents = |document: &Document, key: &str| document.amount(key).map(minor_units);
+    let mut forms = Vec::new();
+    for (_, group) in payers {
+        let (corrections, originals): (Vec<_>, Vec<_>) =
+            group.into_iter().partition(|document| document.corrected);
+        let mut counted = Vec::<Form>::new();
+        for original in originals {
+            match counted.iter_mut().find(|form| {
+                ["box1", "box2"]
+                    .iter()
+                    .all(|key| cents(&form.document, key) == cents(original, key))
+            }) {
+                Some(form) => form.replaces.push(original.id.clone()),
+                None => counted.push(Form {
+                    document: original.clone(),
+                    replaces: Vec::new(),
+                }),
+            }
+        }
+        for correction in corrections {
+            // shortcut: a correction from a payer with several different forms applies to the
+            // first, until the reader reads the control number that says which.
+            let Some(form) = counted.first_mut() else {
+                counted.push(Form {
+                    document: correction.clone(),
+                    replaces: Vec::new(),
+                });
+                continue;
+            };
+            for field in correction
+                .fields
+                .iter()
+                .filter(|field| field.amount.is_some() || field.text.is_some())
+            {
+                match form
+                    .document
+                    .fields
+                    .iter_mut()
+                    .find(|saved| saved.key == field.key)
+                {
+                    Some(saved) => *saved = field.clone(),
+                    None => form.document.fields.push(field.clone()),
+                }
+            }
+            form.replaces.push(std::mem::replace(
+                &mut form.document.id,
+                correction.id.clone(),
+            ));
+        }
+        forms.extend(counted);
+    }
+    forms
+}
+
 pub struct Inputs<'a> {
     pub documents: &'a [Document],
     pub transactions: &'a [Transaction],
@@ -215,6 +317,12 @@ pub fn documents(inputs: Inputs<'_>, today: NaiveDate) -> Documents {
         years,
         pay,
         evidence,
+        superseded: [today.year(), today.year() - 1]
+            .into_iter()
+            .flat_map(|year| ["W-2", "1099-NEC"].map(|family| forms(documents, year, family)))
+            .flatten()
+            .flat_map(|form| form.replaces)
+            .collect(),
         keep: documents.iter().map(keep).collect(),
         to_review: documents
             .iter()
@@ -353,7 +461,7 @@ fn pay_links(
 }
 
 /// One employer's pay carried to the year's end from its latest pay statement: what the year
-/// has paid and withheld so far, and that plus the statement's own period for each pay period
+/// has paid and withheld so far, and that plus a regular period's pay for each pay period
 /// left. Wages are W-2 box 1 wages (gross less pre-tax benefits, HSA, and 401(k) deferrals).
 #[derive(Clone, Debug, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]
@@ -369,6 +477,8 @@ pub struct PayProjection {
     pub withheld_to_date: f64,
     pub projected_wages: f64,
     pub projected_withholding: f64,
+    /// Box 5: box 1 wages with the 401(k) deferrals added back.
+    pub projected_medicare_wages: f64,
 }
 
 /// Pay periods a year has, from a statement's period: weekly and every two weeks by its
@@ -400,49 +510,88 @@ fn period_of(date: NaiveDate, periods: u32) -> u32 {
     index.clamp(1, periods)
 }
 
-/// Each employer's pay carried to the end of `year` from its latest pay statement that year.
-/// An employer whose statement doesn't print its period, the period's gross and federal
-/// withholding, and their year-to-date amounts can't be carried forward, so the whole
-/// projection is unavailable (`None`) rather than short by that employer.
+/// Each employer's pay carried to the end of `year`: the year so far from its latest pay
+/// statement that year, and regular pay for each period left. Regular pay is the period of
+/// the lower middle of the last three statements that print one, so a bonus or vest counts
+/// once, in the year so far. An employer whose statements don't print a period, the
+/// period's gross and federal withholding, and their year-to-date amounts, or whose latest
+/// statement doesn't balance, can't be carried forward, so the whole projection is
+/// unavailable (`None`) rather than short by that employer.
 pub fn pay_projections(year: i32, documents: &[Document]) -> Option<Vec<PayProjection>> {
-    let mut latest = BTreeMap::<String, &Document>::new();
+    let mut statements = BTreeMap::<String, Vec<&Document>>::new();
     for document in documents.iter().filter(|document| {
         document.kind == Kind::Payslip
             && document.tax_year == Some(year)
             && document.issuer.is_some()
     }) {
         let employer = document.issuer.clone().unwrap_or_default();
-        let key = latest
+        let key = statements
             .keys()
             .find(|known| same_payer(known, &employer))
             .cloned()
             .unwrap_or(employer);
-        match latest.get(&key) {
-            Some(known) if known.date >= document.date => {}
-            _ => {
-                latest.insert(key, document);
-            }
-        }
+        statements.entry(key).or_default().push(document);
     }
-    latest
+    // Box 1 wages for the period or the year so far.
+    let wages = |value: &dyn Fn(&str) -> Option<f64>| -> Option<f64> {
+        let part = |key: &str| value(key).unwrap_or_default();
+        Some(value("gross")? - part("hsa") - part("pretaxBenefits") - part("pretax401k"))
+    };
+    statements
         .into_iter()
-        .map(|(employer, document)| {
-            let periods = periods_per_year(
-                day(document.period_start.as_deref())?,
-                day(document.period_end.as_deref())?,
-            )?;
+        .map(|(employer, mut statements)| {
+            // Two statements on one day are in the order their year-to-date gross grew.
+            statements.sort_by(|left, right| {
+                let key =
+                    |document: &Document| (day(document.date.as_deref()), document.ytd("gross"));
+                key(left)
+                    .partial_cmp(&key(right))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            // A reading that doesn't balance to net pay misread a figure, unless the user has
+            // since looked over every one.
+            let balanced = |document: &Document| {
+                document.reviewed || document.checks.iter().all(|check| check.passed)
+            };
+            let document = *statements.last()?;
+            if !balanced(document) {
+                return None;
+            }
+            let mut recent = statements
+                .iter()
+                .rev()
+                .filter(|statement| balanced(statement))
+                .filter_map(|statement| {
+                    let periods = periods_per_year(
+                        day(statement.period_start.as_deref())?,
+                        day(statement.period_end.as_deref())?,
+                    )?;
+                    Some((
+                        wages(&|key| statement.amount(key))?,
+                        statement.amount("federalWithholding")?,
+                        periods,
+                        statement.amount("pretax401k").unwrap_or_default(),
+                        statement.amount("gross").map(minor_units)
+                            == statement.ytd("gross").map(minor_units),
+                    ))
+                })
+                .take(3)
+                .collect::<Vec<_>>();
+            // The year's first check from an employer may pay part of a period, so it sets
+            // regular pay only when no other statement can.
+            if recent.iter().any(|statement| !statement.4) {
+                recent.retain(|statement| !statement.4);
+            }
+            recent.sort_by(|left, right| left.0.total_cmp(&right.0));
+            let (period_wages, period_withheld, periods, period_deferral, _) =
+                *recent.get(recent.len().checked_sub(1)? / 2)?;
             let date = day(document.date.as_deref())?;
             let period = period_of(date, periods);
             let left = f64::from(periods - period);
-            // Box 1 wages for the period and the year so far.
-            let wages = |value: &dyn Fn(&str) -> Option<f64>| -> Option<f64> {
-                let part = |key: &str| value(key).unwrap_or_default();
-                Some(value("gross")? - part("hsa") - part("pretaxBenefits") - part("pretax401k"))
-            };
             let wages_to_date = wages(&|key| document.ytd(key))?;
-            let period_wages = wages(&|key| document.amount(key))?;
             let withheld_to_date = document.ytd("federalWithholding")?;
-            let period_withheld = document.amount("federalWithholding")?;
+            // Medicare wages keep the 401(k) deferrals box 1 leaves out.
+            let medicare_to_date = wages_to_date + document.ytd("pretax401k").unwrap_or_default();
             Some(PayProjection {
                 employer,
                 document_id: document.id.clone(),
@@ -453,6 +602,9 @@ pub fn pay_projections(year: i32, documents: &[Document]) -> Option<Vec<PayProje
                 withheld_to_date: round2(withheld_to_date),
                 projected_wages: round2(wages_to_date + left * period_wages),
                 projected_withholding: round2(withheld_to_date + left * period_withheld),
+                projected_medicare_wages: round2(
+                    medicare_to_date + left * (period_wages + period_deferral),
+                ),
             })
         })
         .collect()
@@ -480,6 +632,7 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
         }
     }
     let wage_base = super::tax::social_security_wage_base(year);
+    let w2s = forms(documents, year, "W-2");
     latest
         .into_iter()
         .filter_map(|(employer, document)| {
@@ -489,7 +642,6 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
             // leave box 1 only.
             let pretax = ytd("hsa") + ytd("pretaxBenefits");
             let box1 = gross - pretax - ytd("pretax401k");
-            let social = (gross - pretax).min(wage_base.unwrap_or(f64::MAX));
             let mut boxes = vec![
                 ("box1", "Wages, tips, other compensation", box1),
                 (
@@ -497,7 +649,6 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
                     "Federal income tax withheld",
                     ytd("federalWithholding"),
                 ),
-                ("box3", "Social Security wages", social),
                 (
                     "box4",
                     "Social Security tax withheld",
@@ -508,6 +659,13 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
                 ("box16", "State wages", box1),
                 ("box17", "State income tax", ytd("stateWithholding")),
             ];
+            // Box 3 stops at the wage base, so it can't be predicted without one.
+            if let Some(base) = wage_base {
+                boxes.insert(
+                    2,
+                    ("box3", "Social Security wages", (gross - pretax).min(base)),
+                );
+            }
             for (key, label, value) in [
                 (
                     "box12:D",
@@ -521,17 +679,11 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
                     boxes.push((key, label, value));
                 }
             }
-            let w2 = documents.iter().find(|candidate| {
-                candidate.kind == Kind::TaxForm
-                    && candidate
-                        .form
-                        .as_deref()
-                        .is_some_and(|form| form.starts_with("W-2"))
-                    && candidate.tax_year == Some(year)
-                    && candidate
-                        .issuer
-                        .as_deref()
-                        .is_some_and(|issuer| same_payer(issuer, &employer))
+            let w2 = w2s.iter().map(|form| &form.document).find(|candidate| {
+                candidate
+                    .issuer
+                    .as_deref()
+                    .is_some_and(|issuer| same_payer(issuer, &employer))
             });
             Some(W2Prediction {
                 employer,
@@ -539,11 +691,17 @@ fn predictions(year: i32, documents: &[Document]) -> Vec<W2Prediction> {
                 from_date: day(document.date.as_deref())?,
                 boxes: boxes
                     .into_iter()
-                    .map(|(key, label, predicted)| PredictedBox {
-                        key: key.into(),
-                        label: label.into(),
-                        predicted: round2(predicted),
-                        actual: w2.and_then(|w2| w2.amount(key)),
+                    .map(|(key, label, predicted)| {
+                        let actual = w2.and_then(|w2| w2.amount(key));
+                        PredictedBox {
+                            key: key.into(),
+                            label: label.into(),
+                            predicted: round2(predicted),
+                            differs: actual.is_some_and(|actual| {
+                                (minor_units(actual) - minor_units(predicted)).abs() > 100
+                            }),
+                            actual,
+                        }
                     })
                     .collect(),
                 w2: w2.map(|w2| w2.id.clone()),
@@ -563,18 +721,12 @@ fn tax_year(
     let in_year = posted
         .iter()
         .filter(|(date, _)| date.year() == year)
-        .map(|(_, transaction)| *transaction)
         .collect::<Vec<_>>();
-
     // Each employer: one whose pay statements or W-2 Brief has, or whose payroll arrived.
     let mut employers = Vec::<(String, &'static str)>::new();
     for document in documents.iter().filter(|document| {
         document.tax_year == Some(year)
-            && (document.kind == Kind::Payslip
-                || document
-                    .form
-                    .as_deref()
-                    .is_some_and(|form| form.starts_with("W-2")))
+            && (document.kind == Kind::Payslip || is_form(document, "W-2"))
     }) {
         if let Some(issuer) = &document.issuer {
             if !employers.iter().any(|(known, _)| same_payer(known, issuer)) {
@@ -591,17 +743,12 @@ fn tax_year(
     }
     let known_employers = documents
         .iter()
-        .filter(|document| {
-            document.kind == Kind::Payslip
-                || document
-                    .form
-                    .as_deref()
-                    .is_some_and(|form| form.starts_with("W-2"))
-        })
+        .filter(|document| document.kind == Kind::Payslip || is_form(document, "W-2"))
         .filter_map(|document| document.issuer.clone())
         .collect::<Vec<_>>();
-    let mut contractors = BTreeMap::<String, i64>::new();
-    for transaction in in_year.iter().filter(|transaction| {
+    // Each contractor's pay in cents, and for last year the part still to come this year.
+    let mut contractors = BTreeMap::<String, (i64, i64)>::new();
+    for (date, transaction) in in_year.iter().filter(|(_, transaction)| {
         transaction.kind() == Some(TransactionKind::Income) && transaction.amount > 0.0
     }) {
         let Some(name) = payer(transaction) else {
@@ -618,12 +765,30 @@ fn tax_year(
                 employers.push((name, "Payroll deposits"));
             }
         } else if !known_employers.iter().any(|known| same_payer(known, &name)) {
+            let later = year == today.year() - 1
+                && super::tax::still_to_come(
+                    *date,
+                    today,
+                    posted
+                        .iter()
+                        .filter(|(other, deposit)| {
+                            other.year() == today.year()
+                                && deposit.amount > 0.0
+                                && deposit.kind() == Some(TransactionKind::Income)
+                                && payer(deposit).is_some_and(|other| same_payer(&other, &name))
+                        })
+                        .map(|(other, _)| *other),
+                );
             let key = contractors
                 .keys()
                 .find(|known| same_payer(known, &name))
                 .cloned()
                 .unwrap_or(name);
-            *contractors.entry(key).or_default() += minor_units(transaction.amount);
+            let paid = contractors.entry(key).or_default();
+            paid.0 += minor_units(transaction.amount);
+            if later {
+                paid.1 += minor_units(transaction.amount);
+            }
         }
     }
     let predictions = predictions(year, documents);
@@ -649,19 +814,11 @@ fn income(
     documents: &[Document],
     predictions: &[W2Prediction],
     employers: &[(String, &'static str)],
-    contractors: &BTreeMap<String, i64>,
+    contractors: &BTreeMap<String, (i64, i64)>,
     filing_status: Option<&str>,
 ) -> Option<Income> {
-    let w2s = documents
-        .iter()
-        .filter(|document| {
-            document.tax_year == Some(year)
-                && document
-                    .form
-                    .as_deref()
-                    .is_some_and(|form| form.starts_with("W-2"))
-        })
-        .collect::<Vec<_>>();
+    let w2s = forms(documents, year, "W-2");
+    let w2s = w2s.iter().map(|form| &form.document).collect::<Vec<_>>();
     let all_in = !employers.is_empty()
         && employers.iter().all(|(employer, _)| {
             w2s.iter().any(|w2| {
@@ -670,12 +827,23 @@ fn income(
                     .is_some_and(|issuer| same_payer(issuer, employer))
             })
         });
-    let (wages, social_wages, wages_from) = if all_in {
-        (
-            w2s.iter().filter_map(|w2| w2.amount("box1")).sum::<f64>(),
-            w2s.iter().filter_map(|w2| w2.amount("box3")).sum::<f64>(),
-            "w2",
-        )
+    let uncounted_employers = employers
+        .iter()
+        .filter(|(employer, _)| {
+            !predictions
+                .iter()
+                .any(|prediction| same_payer(&prediction.employer, employer))
+                && !w2s.iter().any(|w2| {
+                    w2.issuer
+                        .as_deref()
+                        .is_some_and(|issuer| same_payer(issuer, employer))
+                })
+        })
+        .map(|(employer, _)| employer.clone())
+        .collect::<Vec<_>>();
+    let (wages, social_wages, medicare_wages, wages_from) = if all_in {
+        let sum = |key: &str| w2s.iter().filter_map(|w2| w2.amount(key)).sum::<f64>();
+        (sum("box1"), sum("box3"), sum("box5"), "w2")
     } else {
         let predicted = |key: &str| {
             predictions
@@ -695,31 +863,17 @@ fn income(
                 })
             })
             .collect::<Vec<_>>();
-        (
-            predicted("box1")
+        let both = |key: &str| {
+            predicted(key)
                 + unpredicted
                     .iter()
-                    .filter_map(|w2| w2.amount("box1"))
-                    .sum::<f64>(),
-            predicted("box3")
-                + unpredicted
-                    .iter()
-                    .filter_map(|w2| w2.amount("box3"))
-                    .sum::<f64>(),
-            "payStatements",
-        )
+                    .filter_map(|w2| w2.amount(key))
+                    .sum::<f64>()
+        };
+        (both("box1"), both("box3"), both("box5"), "payStatements")
     };
-    let nec = documents
-        .iter()
-        .filter(|document| {
-            document.kind == Kind::TaxForm
-                && document.tax_year == Some(year)
-                && document
-                    .form
-                    .as_deref()
-                    .is_some_and(|form| form.starts_with("1099-NEC"))
-        })
-        .collect::<Vec<_>>();
+    let nec = forms(documents, year, "1099-NEC");
+    let nec = nec.iter().map(|form| &form.document).collect::<Vec<_>>();
     let arrived = contractors
         .iter()
         .filter(|(name, _)| {
@@ -729,36 +883,41 @@ fn income(
                     .is_some_and(|issuer| same_payer(issuer, name))
             })
         })
-        .map(|(_, cents)| from_minor(*cents))
+        .map(|(_, (cents, _))| from_minor(*cents))
         .filter(|paid| *paid >= 100.0)
         .sum::<f64>();
+    // Deposits are dated where a 1099-NEC isn't, so every contractor's later pay counts.
+    let self_employment_later = from_minor(
+        contractors
+            .values()
+            .filter(|(cents, _)| *cents >= 10_000)
+            .map(|(_, later)| later)
+            .sum(),
+    );
     let self_employment = nec
         .iter()
         .filter_map(|form| form.amount("box1"))
         .sum::<f64>()
         + arrived;
-    if wages <= 0.0 && self_employment <= 0.0 {
+    if wages <= 0.0 && self_employment <= 0.0 && uncounted_employers.is_empty() {
         return None;
     }
-    // Self-employment tax: 15.3% of 92.35% of net earnings, the Social Security part only up to
-    // what the year's wages left of the wage base; none under $400.
-    let net = self_employment * 0.9235;
-    let self_employment_tax = if net < 400.0 {
-        0.0
-    } else {
-        let room = super::tax::social_security_wage_base(year)
-            .map_or(net, |base| (base - social_wages).max(0.0));
-        round2(net.min(room) * 0.124 + net * 0.029)
-    };
+    let self_employment_tax = super::tax::self_employment_tax(year, self_employment, social_wages);
+    // Wages left out make the taxable income unknown, not low.
     let taxable_income = filing_status
+        .filter(|_| uncounted_employers.is_empty())
         .and_then(|status| super::tax::standard_deduction(year, status))
-        .map(|deduction| {
+        .zip(self_employment_tax)
+        .map(|(deduction, self_employment_tax)| {
             round2((wages + self_employment - self_employment_tax / 2.0 - deduction).max(0.0))
         });
     Some(Income {
         wages: round2(wages),
+        medicare_wages: round2(medicare_wages),
         wages_from,
+        uncounted_employers,
         self_employment: round2(self_employment),
+        self_employment_later,
         self_employment_tax,
         taxable_income,
     })
@@ -829,14 +988,7 @@ pub fn needs(
     }
     for year in &documents.years {
         for prediction in &year.predictions {
-            let differs = prediction
-                .boxes
-                .iter()
-                .filter(|item| {
-                    item.actual
-                        .is_some_and(|actual| (actual - item.predicted).abs() > 1.0)
-                })
-                .count();
+            let differs = prediction.boxes.iter().filter(|item| item.differs).count();
             if let (Some(w2), true) = (&prediction.w2, differs > 0) {
                 needs.push(AttentionItem {
                     id: format!("w2-differs:{w2}"),

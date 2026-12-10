@@ -96,23 +96,34 @@ fn word(text: &str, terms: &[&str]) -> bool {
 /// What a transaction is. `cards` are the card products whose issuer statement credits are
 /// known, since those credits are told apart by their descriptors.
 pub fn classify(t: &Transaction, cards: &crate::insights::benefits::Catalog) -> Classification {
-    if t.amount > 0.0 && cards.is_issuer_credit(&t.descriptors()) {
-        // A card statement credit repays benefit spending, whatever Plaid's category says.
-        return Classification {
-            mark: Mark::Refund,
-            kind: Kind::Reimbursement,
-            spending: false,
-            credit: true,
-            zelle: false,
-            others_spending: false,
-        };
-    }
-    classify_by_code(t).unwrap_or_else(|| classify_by_name(t))
+    issuer_credit(t, cards)
+        .or_else(|| classify_by_code(t))
+        .unwrap_or_else(|| classify_by_name(t, false))
+}
+
+/// What a transaction is under a category chosen by hand, by rule or by suggestion: that
+/// category's name decides, since Plaid's code and the merchant's words describe Plaid's.
+fn classify_chosen(t: &Transaction, cards: &crate::insights::benefits::Catalog) -> Classification {
+    issuer_credit(t, cards).unwrap_or_else(|| classify_by_name(t, true))
+}
+
+/// A card statement credit repays benefit spending, whatever Plaid's category says.
+fn issuer_credit(
+    t: &Transaction,
+    cards: &crate::insights::benefits::Catalog,
+) -> Option<Classification> {
+    (t.amount > 0.0 && cards.is_issuer_credit(&t.descriptors())).then_some(Classification {
+        mark: Mark::Refund,
+        kind: Kind::Reimbursement,
+        spending: false,
+        credit: true,
+        zelle: false,
+        others_spending: false,
+    })
 }
 
 /// Plaid's detailed code decides the meaning of a provider-categorized transaction. Refunds
-/// and credits in spending categories, unknown codes, and manual or rule categories (whose
-/// detail is cleared before classification) use the name and text policy below.
+/// and credits in spending categories and unknown codes use the name and text policy below.
 fn classify_by_code(t: &Transaction) -> Option<Classification> {
     let code = t.category_detail.as_deref()?;
     let kind = crate::financial_engine::categories::kind_for(code)?;
@@ -131,6 +142,8 @@ fn classify_by_code(t: &Transaction) -> Option<Classification> {
         CodeKind::Payment => (Mark::Payment, Kind::Transfer, false),
         CodeKind::Fee if outflow => (Mark::Fee, Kind::Fee, true),
         CodeKind::Tax if outflow => (Mark::Initial, Kind::Tax, true),
+        // A tax refund nets against the tax paid: never income, never spending.
+        CodeKind::Tax => (Mark::Refund, Kind::Tax, false),
         CodeKind::Expense if outflow => (Mark::Initial, Kind::Expense, true),
         _ => return None,
     };
@@ -144,76 +157,98 @@ fn classify_by_code(t: &Transaction) -> Option<Classification> {
     })
 }
 
-fn classify_by_name(t: &Transaction) -> Classification {
+/// The name and text policy. A `chosen` category is read alone; a provider's is read with the
+/// merchant, its code and its description.
+fn classify_by_name(t: &Transaction, chosen: bool) -> Classification {
     let category = t.category.to_lowercase();
-    let merchant = t.merchant.to_lowercase();
-    let text = format!("{category} {merchant}");
+    let text = if chosen {
+        category.clone()
+    } else {
+        format!("{category} {}", t.merchant.to_lowercase())
+    };
     let zelle = mentions_zelle(t);
     let to_person = category == PEOPLE_CATEGORY.to_lowercase();
-    let spending =
-        t.amount < 0.0 && (to_person || !contains(&text, &["income", "transfer", "payment"]));
+    // These words name how money moved, not what it paid for: money out by them is spending,
+    // unless pairing finds its other leg on one of your accounts.
+    let by_rail = t.amount < 0.0
+        && (contains(&text, &["autopay", "bill payment"]) || word(&text, &["wire", "ach"]))
+        && !contains(&text, &["transfer", "credit card payment", "loan payment"]);
+    let purchase = t.amount < 0.0
+        && (to_person || by_rail || !contains(&text, &["income", "transfer", "payment"]));
     // Plaid's v2 taxonomy reports loan proceeds separately; they are borrowed money moving
     // between accounts, never income or spending.
     let loan_disbursement = category == "loan disbursements";
-    let mark =
-        if category == "transfer" || category == "transfers" || loan_disbursement || to_person {
-            Mark::Transfer
-        } else if category == "reimbursement" {
-            Mark::Refund
-        } else if text.contains("interest") || word(&text, &["apy"]) {
-            Mark::Interest
-        } else if contains(
-            &text,
-            &["dividend", "capital gain", "investment distribution"],
-        ) {
-            Mark::Dividend
-        } else if category == "income" {
-            Mark::Income
-        } else if contains(
-            &text,
-            &[
-                "refund",
-                "reimbursement",
-                "cashback",
-                "cash back",
-                "reversal",
-                "credit adjustment",
-            ],
-        ) {
-            Mark::Refund
-        } else if word(&text, &["fee", "fees"]) || contains(&text, &["overdraft", "service charge"])
-        {
-            Mark::Fee
-        } else if text.contains("cash withdrawal") || word(&text, &["atm"]) {
-            Mark::Cash
-        } else if contains(
-            &text,
-            &[
-                "credit card payment",
-                "loan payment",
-                "autopay",
-                "bill payment",
-            ],
-        ) {
-            Mark::Payment
-        } else if text.contains("transfer") || word(&text, &["wire", "ach"]) {
-            Mark::Transfer
-        } else if contains(
-            &text,
-            &["income", "paycheck", "salary", "payroll", "direct deposit"],
-        ) {
-            Mark::Income
-        } else {
-            Mark::Initial
-        };
+    // A store's sales tax is part of a purchase, never tax paid to a government.
+    let sales_tax = text.contains("sales tax");
+    // A federal or state refund a bank didn't tag, by the descriptor tax agencies send.
+    let tax_refund = t.amount > 0.0 && !sales_tax && contains(&text, &["tax ref", "tax rfd"]);
+    let mark = if tax_refund {
+        Mark::Refund
+    } else if category == "transfer" || category == "transfers" || loan_disbursement || to_person {
+        Mark::Transfer
+    } else if category == "reimbursement" {
+        Mark::Refund
+    } else if text.contains("interest") || word(&text, &["apy"]) {
+        Mark::Interest
+    } else if contains(
+        &text,
+        &["dividend", "capital gain", "investment distribution"],
+    ) {
+        Mark::Dividend
+    } else if category == "income" {
+        Mark::Income
+    } else if contains(
+        &text,
+        &[
+            "refund",
+            "reimbursement",
+            "cashback",
+            "cash back",
+            "reversal",
+            "credit adjustment",
+        ],
+    ) {
+        Mark::Refund
+    } else if word(&text, &["fee", "fees"]) || contains(&text, &["overdraft", "service charge"]) {
+        Mark::Fee
+    } else if text.contains("cash withdrawal") || word(&text, &["atm"]) {
+        Mark::Cash
+    } else if by_rail {
+        Mark::Initial
+    } else if contains(
+        &text,
+        &[
+            "credit card payment",
+            "loan payment",
+            "autopay",
+            "bill payment",
+        ],
+    ) {
+        Mark::Payment
+    } else if text.contains("transfer") || word(&text, &["wire", "ach"]) {
+        Mark::Transfer
+    } else if contains(
+        &text,
+        &["income", "paycheck", "salary", "payroll", "direct deposit"],
+    ) {
+        Mark::Income
+    } else {
+        Mark::Initial
+    };
     let category = category.trim();
-    let detail = format!(
-        "{text} {} {}",
-        t.category_detail.as_deref().unwrap_or(""),
-        t.description.as_deref().unwrap_or("")
-    )
-    .to_lowercase();
-    let kind = if to_person && spending {
+    let detail = if chosen {
+        text.clone()
+    } else {
+        format!(
+            "{text} {} {}",
+            t.category_detail.as_deref().unwrap_or(""),
+            t.description.as_deref().unwrap_or("")
+        )
+        .to_lowercase()
+    };
+    let kind = if tax_refund {
+        Kind::Tax
+    } else if to_person && purchase {
         Kind::Expense
     } else if category == "reimbursement" {
         Kind::Reimbursement
@@ -238,7 +273,7 @@ fn classify_by_name(t: &Transaction) -> Classification {
     .contains(&category)
     {
         Kind::Fee
-    } else if word(&detail, &["tax", "taxes"]) || detail.contains("withholding") {
+    } else if (word(&detail, &["tax", "taxes"]) && !sales_tax) || detail.contains("withholding") {
         Kind::Tax
     } else {
         match mark {
@@ -247,11 +282,14 @@ fn classify_by_name(t: &Transaction) -> Classification {
             Mark::Interest => Kind::Interest,
             Mark::Fee => Kind::Fee,
             Mark::Transfer | Mark::Payment => Kind::Transfer,
-            _ if spending => Kind::Expense,
+            _ if purchase => Kind::Expense,
             _ => Kind::Other,
         }
     };
-    let credit = t.amount > 0.0 && (mark == Mark::Refund || word(&text, &["credit"]));
+    // Decided by the kind, so a row is never both a transfer and spending.
+    let spending = t.amount < 0.0 && matches!(kind, Kind::Expense | Kind::Fee | Kind::Tax);
+    let credit =
+        t.amount > 0.0 && !tax_refund && (mark == Mark::Refund || word(&text, &["credit"]));
     Classification {
         credit,
         mark,
@@ -464,10 +502,7 @@ pub fn suggest_categories(
         }
         let t = &mut transactions[index];
         let provider = std::mem::replace(&mut t.category, category);
-        // A chosen category is classified by its name, as a manual one is.
-        let detail = t.category_detail.take();
-        let classification = classify(t, cards);
-        t.category_detail = detail;
+        let classification = classify_chosen(t, cards);
         // A suggestion only moves a purchase between spending categories. One that made it a
         // transfer or income would need pairing and refunds read again, so it isn't made.
         if classification.kind != Kind::Expense {
@@ -555,16 +590,18 @@ pub enum PeopleSource {
 }
 
 /// Applies saved edits, then classifies every transaction: on each read, and without edits
-/// when a refresh projects. A legacy row that carries only an account name
-/// takes that account's ID when exactly one account has the name.
+/// when a refresh projects. `accounts` are each account's id, name and type. A legacy row that
+/// carries only an account name takes that account's ID when exactly one account has the name.
 pub fn apply<'a>(
     transactions: &mut [Transaction],
-    accounts: impl IntoIterator<Item = (&'a str, &'a str)>,
+    accounts: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
     annotations: &BTreeMap<String, Annotation>,
     cards: &crate::insights::benefits::Catalog,
 ) {
     let mut names = BTreeMap::<&str, Option<&str>>::new();
-    for (id, name) in accounts {
+    let mut types = BTreeMap::<&str, &str>::new();
+    for (id, name, kind) in accounts {
+        types.insert(id, kind);
         if id != "all" {
             names
                 .entry(name)
@@ -585,6 +622,10 @@ pub fn apply<'a>(
                 .as_ref()
                 .and_then(|pending| annotations.get(pending))
         });
+        // A committed row carries the last read's category; decide again from the provider's.
+        if let Some(original) = t.provider_category.take() {
+            t.category = original;
+        }
         let (category, source) = match annotation.and_then(|a| a.category.as_ref()) {
             Some(category) => (category.clone(), CategorySource::Manual),
             None if payment_to_person(t) => (PEOPLE_CATEGORY.to_owned(), CategorySource::Provider),
@@ -647,12 +688,8 @@ pub fn apply<'a>(
         if let Some(purchase) = linked {
             refunds.push((index, purchase.clone()));
         }
-        // A category chosen by hand or rule is classified by its name, not Plaid's code.
         let mut classification = if edited {
-            let detail = t.category_detail.take();
-            let classification = classify(t, cards);
-            t.category_detail = detail;
-            classification
+            classify_chosen(t, cards)
         } else {
             classify(t, cards)
         };
@@ -664,7 +701,7 @@ pub fn apply<'a>(
         t.benefit_credit = (t.amount > 0.0).then(|| cards.credit_identity(t)).flatten();
     }
     link_refunds(transactions, refunds);
-    pair_transfers(transactions);
+    pair_transfers(transactions, &types);
 }
 
 /// A linked refund repays its purchase: it takes that purchase's category, unless one was
@@ -709,6 +746,103 @@ pub(crate) fn link_refunds(transactions: &mut [Transaction], refunds: Vec<(usize
     }
 }
 
+/// Your share of each purchase paybacks are linked to: the purchase less the paybacks that are
+/// yours, never past zero. A payback marked someone else's never left your spending, and a
+/// purchase made for someone else has no share of yours. Insights assign it on read rather
+/// than `apply`, which a refresh's projection also runs, so committed rows never carry it.
+pub(crate) fn your_shares(transactions: &mut [Transaction]) {
+    use crate::numeric::{from_minor, minor_units};
+    let mut repaid = BTreeMap::<String, i64>::new();
+    for t in transactions.iter() {
+        if let Some(purchase) = &t.refund_of {
+            *repaid.entry(purchase.clone()).or_default() +=
+                if t.other { 0 } else { minor_units(t.amount) };
+        }
+    }
+    for t in transactions.iter_mut() {
+        t.your_share = repaid
+            .get(&t.id)
+            .filter(|_| t.amount < 0.0 && !t.other)
+            .map(|cents| from_minor((minor_units(t.amount) + cents).min(0)));
+    }
+}
+
+/// One side of a possible move between your accounts.
+struct Leg {
+    index: usize,
+    date: chrono::NaiveDate,
+    account: String,
+    cents: i64,
+    /// Already a transfer; otherwise a leg the provider filed as something else.
+    transfer: bool,
+    /// A payment to a card or loan.
+    payment: bool,
+    /// Filed as something else on a credit account.
+    card: bool,
+}
+
+/// `t` as a leg, when it can be one. A leg the provider filed as income, spending or "Other"
+/// can be only when nothing says it is what it was filed as: no merchant Plaid named, an
+/// account you pay, no wages, and on a card only money in.
+fn leg(index: usize, t: &Transaction, types: &BTreeMap<&str, &str>) -> Option<Leg> {
+    let classification = t.classification.as_ref()?;
+    let kind = &classification.kind;
+    let cents = crate::numeric::minor_units(t.amount);
+    let code = t.category_detail.as_deref();
+    let payment_app = classification.zelle
+        || t.category == PEOPLE_CATEGORY
+        || code.is_some_and(|code| code.ends_with("_FROM_APPS"));
+    let transfer = *kind == Kind::Transfer && classification.mark != Mark::Cash;
+    let account = t.account_id.clone()?;
+    let card = types.get(account.as_str()) == Some(&"credit");
+    let filed = t.category_source == Some(CategorySource::Provider)
+        && !crate::merchants::plaid_named(t)
+        && !t.paid_by_someone_else()
+        && (!card || cents > 0)
+        && match kind {
+            Kind::Income => {
+                cents > 0
+                    && code.is_none_or(|code| {
+                        code.starts_with("INCOME_OTHER")
+                            || ["INCOME_CONTRACTOR", "INCOME_GIG_ECONOMY"].contains(&code)
+                    })
+            }
+            Kind::Expense => cents < 0,
+            Kind::Other => true,
+            _ => false,
+        };
+    let date = crate::insights::calendar::parse_date(t.posted_date())?;
+    ((transfer || filed) && !payment_app && !t.pending && !t.other && cents != 0).then_some(Leg {
+        index,
+        date,
+        account,
+        cents,
+        transfer,
+        payment: classification.mark == Mark::Payment,
+        card: card && !transfer,
+    })
+}
+
+impl Leg {
+    /// Whether `arrived` can be the other half of this sent leg, apart from its amount: two
+    /// transfers first, then (`mixed`) a transfer and a filed leg, where a card's filed inflow
+    /// takes only a payment.
+    fn pairs_with(&self, arrived: &Leg, mixed: bool) -> bool {
+        let (filed, transfer) = if self.transfer {
+            (arrived, self)
+        } else {
+            (self, arrived)
+        };
+        arrived.account != self.account
+            && (arrived.date - self.date).num_days().abs() <= TRANSFER_SETTLEMENT_DAYS
+            && if mixed {
+                self.transfer != arrived.transfer && (!filed.card || transfer.payment)
+            } else {
+                self.transfer && arrived.transfer
+            }
+    }
+}
+
 /// Pairs the two legs of each move between two of your accounts, so every reader agrees which
 /// transactions are one movement of money: net worth counts it once while its legs post on
 /// different days, Data health knows a card received its payment, and the renderer links the
@@ -720,55 +854,25 @@ pub(crate) fn link_refunds(transactions: &mut [Transaction], refunds: Vec<(usize
 /// "Other". Such a leg pairs only with a leg that is already a transfer, after transfers have
 /// paired with each other, and becomes a transfer itself, unless its category was chosen by
 /// hand or by rule. Cash withdrawals, money through a payment app (which is with a person), and
-/// someone else's money never pair.
-fn pair_transfers(transactions: &mut [Transaction]) {
-    struct Leg {
-        index: usize,
-        date: chrono::NaiveDate,
-        account: String,
-        cents: i64,
-        transfer: bool,
-    }
+/// someone else's money never pair. `types` are the accounts' types.
+fn pair_transfers(transactions: &mut [Transaction], types: &BTreeMap<&str, &str>) {
     for t in transactions.iter_mut() {
         t.transfer_pair_id = None;
     }
     let mut legs = transactions
         .iter()
         .enumerate()
-        .filter_map(|(index, t)| {
-            let classification = t.classification.as_ref()?;
-            let kind = &classification.kind;
-            let cents = crate::numeric::minor_units(t.amount);
-            let payment_app = classification.zelle
-                || t.category == PEOPLE_CATEGORY
-                || t.category_detail
-                    .as_deref()
-                    .is_some_and(|code| code.ends_with("_FROM_APPS"));
-            let transfer = *kind == Kind::Transfer && classification.mark != Mark::Cash;
-            let filed = t.category_source == Some(CategorySource::Provider)
-                && match kind {
-                    Kind::Income => cents > 0,
-                    Kind::Expense => cents < 0,
-                    Kind::Other => true,
-                    _ => false,
-                };
-            let date = chrono::NaiveDate::parse_from_str(t.posted_date(), "%Y-%m-%d").ok()?;
-            let account = t.account_id.clone()?;
-            ((transfer || filed) && !payment_app && !t.pending && !t.other && cents != 0).then_some(
-                Leg {
-                    index,
-                    date,
-                    account,
-                    cents,
-                    transfer,
-                },
-            )
-        })
+        .filter_map(|(index, t)| leg(index, t, types))
         .collect::<Vec<_>>();
     // Provider order isn't stable, so legs pair in date order and ties fall to the id.
     legs.sort_by(|left, right| {
         (left.date, &transactions[left.index].id).cmp(&(right.date, &transactions[right.index].id))
     });
+    // A leg's other half has the opposite amount, so each leg scans only those, still in leg order.
+    let mut by_cents = std::collections::HashMap::<i64, Vec<usize>>::new();
+    for (position, leg) in legs.iter().enumerate() {
+        by_cents.entry(leg.cents).or_default().push(position);
+    }
     let mut paired = vec![false; legs.len()];
     let mut pairs = Vec::new();
     for mixed in [false, true] {
@@ -776,19 +880,12 @@ fn pair_transfers(transactions: &mut [Transaction]) {
             if paired[out] || legs[out].cents > 0 {
                 continue;
             }
-            let Some(into) = (0..legs.len())
-                .filter(|&into| {
-                    let (sent, arrived) = (&legs[out], &legs[into]);
-                    !paired[into]
-                        && arrived.cents == -sent.cents
-                        && arrived.account != sent.account
-                        && (arrived.date - sent.date).num_days().abs() <= TRANSFER_SETTLEMENT_DAYS
-                        && if mixed {
-                            sent.transfer != arrived.transfer
-                        } else {
-                            sent.transfer && arrived.transfer
-                        }
-                })
+            let Some(into) = by_cents
+                .get(&-legs[out].cents)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&into| !paired[into] && legs[out].pairs_with(&legs[into], mixed))
                 .min_by_key(|&into| (legs[into].date - legs[out].date).num_days().abs())
             else {
                 continue;

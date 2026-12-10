@@ -1,40 +1,31 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { setFinanceSnapshot } from '../../hooks/use-finance'
 import { useFinance } from '../../hooks/use-finance'
-import { useFinanceEdits } from '../../hooks/use-finance-edits'
 import { useFindPlaces } from '../../hooks/use-find-places'
 import {
   authenticateSensitiveAction,
   eraseFinanceState,
   exportFinanceBackup,
-  exportSettingsFile,
   getFoundationModelStatus,
-  getLocalModels,
   inspectFinanceBackup,
   isTauri,
-  readSettingsFile,
   restoreFinanceBackup,
 } from '../../lib/api'
+import { localDateKey } from '../../lib/dates'
 import { errorMessage } from '../../lib/errors'
 import { exportLotsCsv, exportUpcomingCalendar } from '../../lib/exports'
-import { financeSettings } from '../../lib/finance-settings'
 import { countOf, formatUpdatedAt } from '../../lib/format'
-import { getExternalLogosEnabled, saveExternalLogosEnabled } from '../../lib/logos'
+import { saveExternalLogosEnabled, useExternalLogosEnabled } from '../../lib/logos'
 import { getPrivacyPreferences, savePrivacyPreferences } from '../../lib/privacy-preferences'
 import type { BackupInfo } from '../../lib/schema'
+import { dataPreferenceKeys } from '../../lib/settings-preferences'
+import { CalendarDays, Download, Fingerprint, MapPinned, Trash2, Upload } from '../icons'
 import {
-  dataPreferenceKeys,
-  exportSettingsPreferences,
-  importSettingsPreferences,
-  parseSettingsPreferences,
-} from '../../lib/settings-preferences'
-import { FilterSelect } from '../filter-select'
-import { CalendarDays, Download, Fingerprint, MapPinned, Trash2, Upload, X } from '../icons'
-import {
+  InlineConfirm,
   SettingsBlock,
   SettingsCard,
   SettingsResetButton,
@@ -70,7 +61,6 @@ export function DataSection() {
     <SettingsSection id="data" title="Backup & data">
       <SettingsCard>
         <FinancialBackup />
-        <PreferencesFile />
         <Exports />
         <DataFolder />
         <Places />
@@ -94,16 +84,18 @@ function FinancialBackup() {
   // Seals the documents' key into the backup, so another Mac can open them.
   const [passphrase, setPassphrase] = useState('')
   const [restorePassphrase, setRestorePassphrase] = useState('')
+  const restoreTrigger = useRef<HTMLButtonElement>(null)
 
   const exportBackup = () =>
     runTask(setBusy, 'export', 'Could not save backup', async () => {
-      await authenticateSensitiveAction()
-      const date = new Date().toISOString().slice(0, 10)
+      const date = localDateKey(Date.now() / 1000)
       const path = await save({
         defaultPath: `Brief ${date}.briefbackup`,
         filters: [{ name: 'Brief backup', extensions: ['briefbackup'] }],
       })
       if (!path) return
+      // After the panel, so the authorization can't run out while a name is chosen.
+      await authenticateSensitiveAction()
       await exportFinanceBackup(path, passphrase)
       setPassphrase('')
       toast.success('Financial backup saved')
@@ -123,7 +115,7 @@ function FinancialBackup() {
   const restoreBackup = (path: string) =>
     runTask(setBusy, 'restore', 'Could not restore backup', async () => {
       await authenticateSensitiveAction()
-      const snapshot = await restoreFinanceBackup(path, restorePassphrase)
+      const { snapshot, lockedDocuments } = await restoreFinanceBackup(path, restorePassphrase)
       setFinanceSnapshot(queryClient, snapshot)
       setPendingRestore(null)
       setRestorePassphrase('')
@@ -131,10 +123,15 @@ function FinancialBackup() {
         queryClient.invalidateQueries({ queryKey: ['transaction-annotations'] }),
         queryClient.invalidateQueries({ queryKey: ['provider-connections'] }),
         queryClient.invalidateQueries({ queryKey: ['data-health'] }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio-performance'] }),
-        queryClient.invalidateQueries({ queryKey: ['market-snapshots'] }),
       ])
-      toast.success('Backup restored')
+      toast.success(
+        'Backup restored',
+        lockedDocuments
+          ? {
+              description: `Originals of ${countOf(lockedDocuments, 'document')} open only on the Mac that saved them.`,
+            }
+          : undefined,
+      )
     })
 
   return (
@@ -153,6 +150,7 @@ function FinancialBackup() {
             {busy === 'export' ? 'Saving…' : 'Save backup'}
           </Button>
           <Button
+            ref={restoreTrigger}
             icon={Upload}
             size="compact"
             disabled={!isTauri() || busy !== null}
@@ -172,7 +170,6 @@ function FinancialBackup() {
           <span>Passphrase for documents on another Mac (optional, 8 or more characters)</span>
           <input
             type="password"
-            className="settings-number-input"
             autoComplete="new-password"
             aria-label="Backup passphrase for documents"
             value={passphrase}
@@ -181,7 +178,24 @@ function FinancialBackup() {
         </label>
       ) : null}
       {pendingRestore ? (
-        <div className="backup-confirmation" role="group" aria-label="Confirm backup restore">
+        <InlineConfirm
+          label="Confirm backup restore"
+          className="backup-confirmation"
+          pending={busy === 'restore'}
+          onCancel={() => setPendingRestore(null)}
+          returnFocus={() => restoreTrigger.current}
+          actions={
+            <Button
+              icon={Fingerprint}
+              size="compact"
+              variant="destructive"
+              disabled={busy === 'restore'}
+              onClick={() => void restoreBackup(pendingRestore.path)}
+            >
+              {busy === 'restore' ? 'Authenticating…' : 'Authenticate and restore'}
+            </Button>
+          }
+        >
           <div>
             <strong>Replace current local financial data?</strong>
             <p>
@@ -196,7 +210,6 @@ function FinancialBackup() {
                 <span>Its documents were saved on another Mac. Enter the backup’s passphrase:</span>
                 <input
                   type="password"
-                  className="settings-number-input"
                   aria-label="Backup passphrase"
                   value={restorePassphrase}
                   onChange={(event) => setRestorePassphrase(event.target.value)}
@@ -209,80 +222,9 @@ function FinancialBackup() {
               </small>
             ) : null}
           </div>
-          <div className="settings-button-group">
-            <Button
-              icon={X}
-              size="compact"
-              disabled={busy === 'restore'}
-              onClick={() => setPendingRestore(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              icon={Fingerprint}
-              size="compact"
-              variant="destructive"
-              disabled={busy === 'restore'}
-              onClick={() => void restoreBackup(pendingRestore.path)}
-            >
-              {busy === 'restore' ? 'Authenticating…' : 'Authenticate and restore'}
-            </Button>
-          </div>
-        </div>
+        </InlineConfirm>
       ) : null}
     </SettingsBlock>
-  )
-}
-
-/** These settings as a file, to move them to another Mac. */
-function PreferencesFile() {
-  const [busy, setBusy] = useState<'export' | 'import' | null>(null)
-
-  const exportPreferences = () =>
-    runTask(setBusy, 'export', 'Could not export preferences', async () => {
-      const path = await save({
-        defaultPath: 'Brief preferences.briefsettings',
-        filters: [{ name: 'Brief preferences', extensions: ['briefsettings'] }],
-      })
-      if (!path) return
-      await exportSettingsFile(path, JSON.stringify(exportSettingsPreferences(), null, 2))
-      toast.success('Preferences exported')
-    })
-
-  const importPreferences = () =>
-    runTask(setBusy, 'import', 'Could not import preferences', async () => {
-      const path = await open({
-        multiple: false,
-        directory: false,
-        filters: [{ name: 'Brief preferences', extensions: ['briefsettings', 'json'] }],
-      })
-      if (!path) return
-      const file = parseSettingsPreferences(JSON.parse(await readSettingsFile(path)))
-      importSettingsPreferences(file)
-      window.location.reload()
-    })
-
-  return (
-    <SettingsRow id="preferences-file" title="Preferences file" description="These settings only.">
-      <span className="settings-button-group">
-        <Button
-          icon={Download}
-          size="compact"
-          disabled={!isTauri() || busy !== null}
-          onClick={() => void exportPreferences()}
-        >
-          {busy === 'export' ? 'Exporting…' : 'Export'}
-        </Button>
-        <Button
-          icon={Upload}
-          size="compact"
-          disabled={!isTauri() || busy !== null}
-          onClick={() => void importPreferences()}
-        >
-          {busy === 'import' ? 'Importing…' : 'Import…'}
-        </Button>
-      </span>
-    </SettingsRow>
   )
 }
 
@@ -382,13 +324,13 @@ function EraseData() {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
   const [erasing, setErasing] = useState<'erase' | null>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
 
   const eraseData = () =>
     runTask(setErasing, 'erase', 'Could not erase local data', async () => {
       await authenticateSensitiveAction()
       const snapshot = await eraseFinanceState()
       setFinanceSnapshot(queryClient, snapshot)
-      queryClient.removeQueries({ queryKey: ['market-snapshots'] })
       queryClient.removeQueries({ queryKey: ['provider-connections'] })
       queryClient.removeQueries({ queryKey: ['sync-runs'] })
       setConfirming(false)
@@ -403,6 +345,7 @@ function EraseData() {
       action={
         confirming ? null : (
           <Button
+            ref={trigger}
             icon={Trash2}
             size="compact"
             variant="destructive"
@@ -414,17 +357,12 @@ function EraseData() {
       }
     >
       {confirming ? (
-        <div className="connection-confirmation" role="group" aria-label="Erase local data">
-          <p>This can’t be undone without a backup.</p>
-          <div>
-            <Button
-              icon={X}
-              size="compact"
-              disabled={erasing !== null}
-              onClick={() => setConfirming(false)}
-            >
-              Cancel
-            </Button>
+        <InlineConfirm
+          label="Erase local data"
+          pending={erasing !== null}
+          onCancel={() => setConfirming(false)}
+          returnFocus={() => trigger.current}
+          actions={
             <Button
               icon={Trash2}
               size="compact"
@@ -434,8 +372,10 @@ function EraseData() {
             >
               {erasing ? 'Erasing…' : 'Authenticate and erase'}
             </Button>
-          </div>
-        </div>
+          }
+        >
+          <p>This can’t be undone without a backup.</p>
+        </InlineConfirm>
       ) : null}
     </SettingsBlock>
   )
@@ -447,7 +387,7 @@ export function PrivacySection() {
     queryFn: getFoundationModelStatus,
     staleTime: Number.POSITIVE_INFINITY,
   })
-  const [externalLogosEnabled, setExternalLogosEnabled] = useState(getExternalLogosEnabled)
+  const externalLogosEnabled = useExternalLogosEnabled()
   const [privacy, setPrivacy] = useState(getPrivacyPreferences)
   const updatePrivacy = (next: typeof privacy) => {
     savePrivacyPreferences(next)
@@ -470,10 +410,7 @@ export function PrivacySection() {
             labelledBy="external-logos-title"
             describedBy="external-logos-description"
             checked={externalLogosEnabled}
-            onCheckedChange={(checked) => {
-              saveExternalLogosEnabled(checked)
-              setExternalLogosEnabled(checked)
-            }}
+            onCheckedChange={saveExternalLogosEnabled}
           />
         </SettingsRow>
         <SettingsRow id="hide-on-launch" title="Hide values when Brief opens">
@@ -510,54 +447,7 @@ export function PrivacySection() {
                 (foundationModel.isLoading ? 'Checking…' : 'Unavailable'))}
           </span>
         </SettingsRow>
-        <LocalModelRow />
       </SettingsCard>
     </SettingsSection>
-  )
-}
-
-/**
- * An Ollama model on this Mac that reads long documents whole: earnings releases and calls.
- * Off by default; Brief reaches it only on the loopback address.
- */
-function LocalModelRow() {
-  const finance = useFinance()
-  const { updateSettings } = useFinanceEdits()
-  const chosen = financeSettings(finance.data).localModel ?? ''
-  const local = useQuery({ queryKey: ['local-models'], queryFn: getLocalModels, staleTime: 60_000 })
-  const models = local.data?.models ?? []
-  const options = [
-    { value: '', label: 'Off' },
-    ...models.map((name) => ({ value: name, label: name })),
-    // A saved model Ollama no longer lists stays visible, so it can be turned off.
-    ...(chosen && !models.includes(chosen)
-      ? [{ value: chosen, label: `${chosen} (not found)` }]
-      : []),
-  ]
-  return (
-    <SettingsRow
-      id="local-model"
-      title="Local model"
-      description={
-        local.data?.running === false
-          ? 'Reads whole earnings releases and calls on this Mac. Start Ollama to choose a model.'
-          : 'Reads whole earnings releases and calls on this Mac, through Ollama.'
-      }
-    >
-      <FilterSelect
-        label="Local model"
-        value={chosen}
-        options={options}
-        disabled={!isTauri() || Boolean(finance.data?.recovery)}
-        onValueChange={(value) =>
-          void updateSettings((current) => ({
-            ...current,
-            localModel: value || undefined,
-          })).catch((error) =>
-            toast.error('Could not save the local model', { description: errorMessage(error) }),
-          )
-        }
-      />
-    </SettingsRow>
   )
 }

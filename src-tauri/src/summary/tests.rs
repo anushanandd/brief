@@ -20,7 +20,7 @@ fn synthetic_report() -> PeriodReport {
     .collect();
     let snapshot = json!({
         "updatedAt": "2026-09-30T21:00:00Z", "netWorth": 11_480.5, "accounts": [],
-        "netWorthHistory": [], "spending": { "monthTotal": 0, "categories": [] },
+        "netWorthHistory": [],
         "brokeragePerformance": [
             { "accountId": "total", "name": "Combined", "institution": "1 account",
               "currentValue": 11_480.5, "performanceMethod": "time-weighted", "points": points },
@@ -101,6 +101,91 @@ fn dividend(id: &str, date: &str, merchant: &str, amount: f64, account: &str) ->
 /// A JSON snapshot as the typed contract reads it.
 fn typed(snapshot: &Value) -> Snapshot {
     serde_json::from_value(snapshot.clone()).unwrap()
+}
+
+#[test]
+fn the_summary_never_reads_a_split_as_a_loss() {
+    // Ten shares became a hundred on October 7; the quote is already split.
+    let split = [CorporateAction::Split {
+        symbol: "TEST".into(),
+        ex_date: day("2026-10-07"),
+        old_rate: 1.0,
+        new_rate: 10.0,
+    }];
+    let market = MarketSnapshots {
+        snapshots: BTreeMap::from([(
+            "TEST".to_string(),
+            MarketSnapshot {
+                symbol: "TEST".into(),
+                price: 101.0,
+                previous_close: 1_000.0,
+                previous_close_as_of: Some("2026-10-06T20:00:00Z".into()),
+                daily_change_pct: -89.9,
+                weekly_change_pct: None,
+                weekly_reference_price: None,
+                weekly_reference_date: None,
+                as_of: "2026-10-07T18:00:00Z".into(),
+            },
+        )]),
+        session: "Regular market".into(),
+        feed: "iex".into(),
+        delay_minutes: 0,
+        as_of: Some("2026-10-07T18:00:00Z".into()),
+        next_transition_at: None,
+        poll_interval_ms: None,
+        history_feed: "iex".into(),
+        history_delay_minutes: 0,
+    };
+    let holding = |shares: f64, price: f64| {
+        typed(&json!({
+            "updatedAt": "2026-10-07T00:00:00Z", "netWorth": 0.0, "accounts": [],
+            "netWorthHistory": [],
+            "brokeragePerformance": [], "transactions": [], "trades": [],
+            "holdings": [{
+                "ticker": "TEST", "name": "Test", "accountId": "brokerage", "shares": shares,
+                "price": price, "value": shares * price, "costBasis": null,
+                "dailyChangePct": null, "totalChangePct": null, "color": "#000000",
+            }],
+        }))
+    };
+    // Saved before the broker reports the new shares: no move rather than a 90% fall.
+    let stale = usable_quotes(&market, &holding(10.0, 1_000.0), &split);
+    assert!(holding_today("TEST", None, &stale).is_none());
+    // Once it does, the day is measured from the close restated in new shares.
+    let refreshed = usable_quotes(&market, &holding(100.0, 100.0), &split);
+    let today = holding_today("TEST", None, &refreshed).unwrap();
+    assert!((today.change_pct.unwrap() - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn shares_rebuild_from_the_accounts_whose_shares_are_counted() {
+    let holding = |account: &str, shares: Option<f64>| {
+        json!({
+            "ticker": "TEST", "name": "Test", "accountId": account, "shares": shares,
+            "price": 10.0, "value": 100.0, "costBasis": null, "dailyChangePct": null,
+            "totalChangePct": null, "color": "#000000",
+        })
+    };
+    let mut elsewhere = trade("b", "BUY", "2026-09-10", "TEST", -50.0, None);
+    elsewhere.account_id = "unreported".into();
+    let snapshot = typed(&json!({
+        "updatedAt": "2026-09-30T00:00:00Z", "netWorth": 0.0, "accounts": [],
+        "netWorthHistory": [],
+        "brokeragePerformance": [], "transactions": [],
+        "holdings": [holding("brokerage", Some(10.0)), holding("unreported", None)],
+        "trades": [trade("a", "BUY", "2026-09-05", "TEST", -50.0, None), elsewhere],
+    }));
+    let shares = Ledger::from_snapshot(&snapshot).shares(day("2026-09-01"));
+    // Ten held where shares are reported, five bought there on the 5th; the account that
+    // reports none doesn't count toward the ten, so its trade doesn't either.
+    assert_eq!(shares["TEST"].at(day("2026-09-01")), 5.0);
+    // A closed position's trades still count: it holds none now.
+    let mut closed = trade("c", "SELL", "2026-09-20", "TEST", 50.0, None);
+    closed.account_id = "closed".into();
+    let mut snapshot = snapshot;
+    snapshot.trades.push(closed);
+    let shares = Ledger::from_snapshot(&snapshot).shares(day("2026-09-01"));
+    assert_eq!(shares["TEST"].at(day("2026-09-01")), 10.0);
 }
 
 fn article(headline: &str, at: &str, tags: Vec<NewsTag>, url: &str) -> MarketNewsArticle {
@@ -291,9 +376,7 @@ fn native_summary_contract_matches_the_renderer_fixture() {
             reaction_pct: Some(6.1),
             reaction_typical_pct: Some(2.6),
             expected_move_pct: Some(7.9),
-            call_guidance: vec!["We expect revenue growth to continue next quarter.".into()],
-            call_guidance_by: Some("local:example".into()),
-            line: brief::earnings_line("TEST", Some(0.42), Some(0.38), Some((6.1, 2.6))),
+            line: brief::earnings_line("TEST", Some(0.42), Some(0.38), Some((6.1, 2.6, 2))),
         }],
         expectations: vec![Expectation {
             ticker: "TEST".into(),
@@ -310,19 +393,17 @@ fn native_summary_contract_matches_the_renderer_fixture() {
             next_report: Some("2026-12-17".into()),
             expected_move_pct: Some(8.4),
         }],
-        insiders: vec![InsiderTrade {
-            date: "2026-09-14".into(),
-            filed_at: "2026-09-16T20:00:00+00:00".into(),
-            name: "Doe Jane A".into(),
-            role: "Chief Executive Officer".into(),
-            side: "sell".into(),
-            shares: 1200.0,
-            price: Some(110.5),
-            value: Some(132600.0),
-            planned: true,
-            url:
-                "https://www.sec.gov/Archives/edgar/data/1/000000000026000002/xslF345X05/form4.xml"
-                    .into(),
+        press: vec![Press {
+            ticker: "TEST".into(),
+            stories: 6,
+            read: 5,
+            positive: 1,
+            negative: 3,
+            mixed: 1,
+            neutral: 0,
+            before_read: 10,
+            before_negative_pct: Some(30.0),
+            before_positive_pct: Some(50.0),
         }],
         today: Some(TodayMove {
             as_of: Some("2026-09-30T19:59:00+00:00".into()),
@@ -339,6 +420,7 @@ fn native_summary_contract_matches_the_renderer_fixture() {
                 change_pct: 0.5,
             }),
             kind: Some("ownMove"),
+            typical_pct: Some(1.1),
             positions: vec![TodayPosition {
                 ticker: "TEST".into(),
                 change_pct: 2.4,
@@ -425,7 +507,6 @@ fn an_earnings_digest_matches_its_quarter_and_measures_the_stocks_own_answer() {
         }),
         release: None,
         expected_move_pct: Some(5.0),
-        call_guidance: None,
     };
     let evidence = [holding(
         "TEST",
@@ -453,7 +534,6 @@ fn an_earnings_digest_matches_its_quarter_and_measures_the_stocks_own_answer() {
     // Unread, the release claims no guidance; the move priced in before it is kept.
     assert!(!digest.release_read && digest.guidance.is_empty());
     assert_eq!(digest.expected_move_pct, Some(5.0));
-    assert!(digest.call_guidance.is_empty() && digest.call_guidance_by.is_none());
     // A report outside the period stays off the portfolio summary but shows on the holding.
     let later = period(day("2026-10-05"), day("2026-10-30"));
     assert!(earnings_digests(&reports, &evidence, later, None).is_empty());
@@ -623,7 +703,7 @@ fn logged(evidence: &[Evidence], window: Period, per_symbol: usize) -> Vec<Liste
         .iter()
         .map(|holding| holding.ticker.clone())
         .collect();
-    let (closes, volumes, shares) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let (prices, volumes, shares) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let accounts = BTreeSet::new();
     let sources = eventlog::Sources {
         trades: &[],
@@ -632,7 +712,7 @@ fn logged(evidence: &[Evidence], window: Period, per_symbol: usize) -> Vec<Liste
         corporate_actions: &[],
         evidence,
         market_news: &[],
-        closes: &closes,
+        prices: &prices,
         volumes: &volumes,
         shares: &shares,
         held: &held,
@@ -666,6 +746,115 @@ fn holding(
         filings,
         own: own.unwrap_or_default(),
     }
+}
+
+#[test]
+fn the_press_counts_stances_read_in_the_period_against_the_weeks_before() {
+    use crate::providers::reading::Stance;
+    let story = |url: &str, at: &str| article("TEST news", at, Vec::new(), url);
+    let mut passing = story("https://example.com/passing", "2026-09-29T12:00:00Z");
+    passing.relevance = 20;
+    let evidence = vec![holding(
+        "TEST",
+        vec![
+            story("https://example.com/a", "2026-09-29T12:00:00Z"),
+            story("https://example.com/b", "2026-09-28T12:00:00Z"),
+            story("https://example.com/c", "2026-09-27T12:00:00Z"),
+            story("https://example.com/unread", "2026-09-26T12:00:00Z"),
+            passing,
+            story("https://example.com/old1", "2026-09-10T12:00:00Z"),
+            story("https://example.com/old2", "2026-09-09T12:00:00Z"),
+        ],
+        Vec::new(),
+        None,
+    )];
+    let stances = BTreeMap::from([(
+        "TEST".to_owned(),
+        BTreeMap::from([
+            ("https://example.com/a".to_owned(), Stance::Negative),
+            ("https://example.com/b".to_owned(), Stance::Negative),
+            ("https://example.com/c".to_owned(), Stance::Positive),
+            ("https://example.com/passing".to_owned(), Stance::Negative),
+            ("https://example.com/old1".to_owned(), Stance::Positive),
+            ("https://example.com/old2".to_owned(), Stance::Negative),
+        ]),
+    )]);
+    let since = "2026-09-25T20:00:00Z".parse().unwrap();
+    let [press] = press::press(&evidence, &stances, since, Some("TEST"))
+        .try_into()
+        .unwrap();
+    // A story only passing the company by isn't its press; an unread one counts, unread.
+    assert_eq!(
+        (press.stories, press.read, press.negative, press.positive),
+        (4, 3, 2, 1)
+    );
+    assert_eq!(
+        (press.before_read, press.before_negative_pct),
+        (2, Some(50.0))
+    );
+    assert!(press::press(&evidence, &stances, since, Some("OTHER")).is_empty());
+}
+
+#[test]
+fn what_changed_tells_a_report_once_and_a_sessions_move_once() {
+    let evidence = vec![holding(
+        "TEST",
+        vec![
+            article(
+                "TEST beats estimates",
+                "2026-09-21T12:00:00Z",
+                vec![NewsTag::Earnings],
+                "https://example.com/beat",
+            ),
+            article(
+                "TEST names a CFO",
+                "2026-09-21T13:00:00Z",
+                vec![NewsTag::Leadership],
+                "https://example.com/cfo",
+            ),
+            article(
+                "TEST opens a plant",
+                "2026-09-21T14:00:00Z",
+                vec![NewsTag::Deal],
+                "https://example.com/plant",
+            ),
+        ],
+        Vec::new(),
+        Some(own_with("2026-01-01", 280, &[("2026-09-21", 4.2)])),
+    )];
+    let changed = logged(&evidence, period(day("2026-08-31"), day("2026-09-30")), 3);
+    let measured = |events: &[ListedEvent]| events.iter().filter(|e| e.reaction.is_some()).count();
+    assert!(
+        measured(&changed) > 1,
+        "the log measures every event of the session"
+    );
+    let digest = EarningsDigest {
+        ticker: "TEST".into(),
+        reported_on: day("2026-09-21"),
+        fiscal_date_ending: None,
+        report_time: None,
+        eps: None,
+        eps_estimate: None,
+        surprise_pct: None,
+        revenue: None,
+        guidance: Vec::new(),
+        guidance_by: None,
+        release_read: false,
+        release_url: None,
+        filing_url: None,
+        reaction_pct: None,
+        reaction_typical_pct: None,
+        expected_move_pct: None,
+        line: Vec::new(),
+    };
+    let told = build::told_once(changed.clone(), &[digest]);
+    // The report is told from its source, so the story about it is left out.
+    assert!(!titles(&told).contains(&"TEST beats estimates"));
+    assert!(titles(&told).contains(&"TEST names a CFO"));
+    // The session's move is measured once, beside its first event.
+    assert_eq!(measured(&told), 1);
+    // Without a report told, the earnings story stays.
+    assert!(titles(&build::told_once(changed, &[])).contains(&"TEST beats estimates"));
 }
 
 #[test]

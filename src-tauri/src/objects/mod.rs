@@ -4,10 +4,8 @@
 //! it changes only when they do. Search, the raw view, the readable folder, and later rules
 //! read it; nothing writes to it but `graph`.
 //!
-//! The graph is saved whole to `graph_objects`, `graph_links`, and `graph_facts` when it
-//! changes, as derived data: never in the change log, and cleared by erasure. A read of one
-//! object compares those rows with the graph built from the view and rewrites any that
-//! drifted before answering, so the raw view never shows what the view doesn't hold.
+//! The graph is never saved: `Storage` builds it once per derived view and keeps it beside the
+//! view, so the raw view never shows what the view doesn't hold.
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -43,14 +41,10 @@ pub enum Kind {
     /// A news story about a holding. Search finds stories in the news cache; they are not
     /// part of the finance graph.
     Story,
-    /// A span of your life with a cause: a job, a home, accounts opened together.
-    Chapter,
-    /// A published rule, such as a bank's engagement bonus, with its source.
-    Program,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 15] = [
+    pub const ALL: [Kind; 13] = [
         Kind::Account,
         Kind::Transaction,
         Kind::Holding,
@@ -64,8 +58,6 @@ impl Kind {
         Kind::Bill,
         Kind::Benefit,
         Kind::Story,
-        Kind::Chapter,
-        Kind::Program,
     ];
 
     pub fn name(self) -> &'static str {
@@ -83,8 +75,6 @@ impl Kind {
             Kind::Bill => "bill",
             Kind::Benefit => "benefit",
             Kind::Story => "story",
-            Kind::Chapter => "chapter",
-            Kind::Program => "program",
         }
     }
 
@@ -157,12 +147,6 @@ pub enum Relation {
     Benefit,
     /// A transaction on a trip's days.
     Trip,
-    /// A chapter a record belongs to, by a record that ties it there.
-    Chapter,
-    /// A record that defines a chapter.
-    Anchor,
-    /// A rule a chapter enables.
-    Program,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, TS)]
@@ -174,7 +158,7 @@ pub struct Link {
     pub to: String,
 }
 
-/// How a fact is known; the four are never mixed.
+/// How a fact is known; the three are never mixed.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename = "FactTier")]
@@ -183,10 +167,7 @@ pub enum Tier {
     Observed,
     /// Arithmetic or a date read from observed facts.
     Derived,
-    /// A cited rule whose every condition observed records meet; it carries its proof.
-    Explained,
-    /// A pattern no rule settles, or a rule with a condition no record shows; yours to
-    /// confirm or dismiss.
+    /// A pattern Brief infers; yours to confirm or dismiss.
     Suggested,
 }
 
@@ -214,10 +195,6 @@ pub struct Fact {
     #[ts(optional)]
     pub grade: Option<Grade>,
     pub tier: Tier,
-    /// Why a rule's conclusion holds, for an Explained or Suggested fact a rule reached.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub proof: Option<crate::evidence::Proof>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -230,7 +207,7 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// The SHA-256 of the graph, which says whether its tables hold it.
+    /// The SHA-256 of the graph, which says whether search's index holds it.
     pub fn hash(&self) -> Result<String, String> {
         serde_json::to_vec(self)
             .map(|bytes| crate::database::sha256(&bytes))
@@ -246,15 +223,19 @@ pub struct Detail {
     pub object: Object,
     pub links: Vec<Link>,
     pub facts: Vec<Fact>,
-    /// The record as its provider sent it, for accounts and transactions a provider reported.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "Record<string, unknown>")]
-    pub provider: Option<Value>,
+    /// Each source's own record of it, by source name (Plaid, SnapTrade, Apple Wallet), as
+    /// saved in that source's cache.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(optional, type = "Record<string, Record<string, unknown>>")]
+    pub sources: BTreeMap<String, Value>,
 }
 
-/// The record a provider sent for an account or transaction, as saved in its cache.
-pub fn provider_record(state: &FinanceState, object: &Object) -> Option<Value> {
-    let key = object.id.split_once(':')?.1;
+/// The records each source sent for an account, transaction, or trade, as saved in its cache.
+pub fn source_records(state: &FinanceState, object: &Object) -> BTreeMap<String, Value> {
+    let mut sources = BTreeMap::new();
+    let Some((_, key)) = object.id.split_once(':') else {
+        return sources;
+    };
     let find = |records: &[Value], field: &str, id: &str| {
         records
             .iter()
@@ -263,23 +244,58 @@ pub fn provider_record(state: &FinanceState, object: &Object) -> Option<Value> {
     };
     let plaid = state.provider_data.plaid.as_ref();
     let snaptrade = state.provider_data.snaptrade.as_ref();
-    match (object.kind, key.split_once(':')) {
-        (Kind::Account, Some(("plaid", id))) => plaid.and_then(|data| {
-            find(&data.accounts, "account_id", id)
-                .or_else(|| find(&data.investment_accounts, "account_id", id))
-        }),
-        (Kind::Account, Some(("snaptrade", id))) => {
-            snaptrade.and_then(|data| find(&data.accounts, "id", id))
-        }
+    let provider = match (object.kind, key.split_once(':')) {
+        (Kind::Account, Some(("plaid", id))) => plaid
+            .and_then(|data| {
+                find(&data.accounts, "account_id", id)
+                    .or_else(|| find(&data.investment_accounts, "account_id", id))
+            })
+            .map(|record| ("Plaid", record)),
+        (Kind::Account, Some(("snaptrade", id))) => snaptrade
+            .and_then(|data| find(&data.accounts, "id", id))
+            .map(|record| ("SnapTrade", record)),
         (Kind::Transaction, Some(("snaptrade", rest))) => {
-            let (account, activity) = rest.split_once(':')?;
-            snaptrade.and_then(|data| find(data.activities.get(account)?, "id", activity))
+            rest.split_once(':').and_then(|(account, activity)| {
+                snaptrade
+                    .and_then(|data| find(data.activities.get(account)?, "id", activity))
+                    .map(|record| ("SnapTrade", record))
+            })
         }
-        (Kind::Transaction, None) => {
-            plaid.and_then(|data| find(&data.transactions, "transaction_id", key))
-        }
+        // A trade keeps SnapTrade's activity id, in whichever account it was made.
+        (Kind::Trade, _) => snaptrade
+            .and_then(|data| {
+                data.activities
+                    .values()
+                    .find_map(|activities| find(activities, "id", key))
+            })
+            .map(|record| ("SnapTrade", record)),
+        (Kind::Transaction, None) => plaid
+            .and_then(|data| find(&data.transactions, "transaction_id", key))
+            .map(|record| ("Plaid", record)),
         _ => None,
+    };
+    if let Some((source, record)) = provider {
+        sources.insert(source.to_owned(), record);
     }
+    // Wallet's record: the one a transaction matched, or the one it stands in for.
+    let wallet_id = object
+        .record
+        .pointer("/wallet/recordId")
+        .and_then(Value::as_str)
+        .or_else(|| key.strip_prefix("wallet:"));
+    if let (Kind::Transaction, Some(id), Some(wallet)) =
+        (object.kind, wallet_id, state.provider_data.wallet.as_ref())
+    {
+        if let Some(row) = wallet.rows.iter().find(|row| row.id == id) {
+            let mut saved = record(row);
+            // Saved in ten-thousandths, as Wallet keeps it; read in the account's currency.
+            if let Some(amount) = rust_decimal::prelude::ToPrimitive::to_f64(&row.amount()) {
+                saved["amount"] = json!(amount);
+            }
+            sources.insert("Apple Wallet".to_owned(), saved);
+        }
+    }
+    sources
 }
 
 /// The key an organization's name gives: its words, lowercased, joined by `-`. The same name
@@ -491,6 +507,7 @@ pub fn graph(state: &FinanceState, view: &View) -> Graph {
                 "importedAt": statement.imported_at,
                 "bytes": statement.contents.len(),
                 "confirmedRows": statement.confirmed_rows,
+                "amounts": statement.amounts,
             }),
         });
         builder.link(
@@ -544,50 +561,6 @@ pub fn graph(state: &FinanceState, view: &View) -> Graph {
             }
             for person in &trip.companions {
                 builder.link(&id, Relation::Person, person.clone());
-            }
-        }
-        for program in &insights.evidence.programs {
-            builder.add(Object {
-                id: Kind::Program.id(&program.id),
-                kind: Kind::Program,
-                title: program.name.clone(),
-                subtitle: Some(program.organization.clone()),
-                date: Some(program.reviewed.to_string()),
-                amount: None,
-                text: program.summary.clone(),
-                record: record(program),
-            });
-        }
-        for chapter in &insights.evidence.chapters {
-            let id = Kind::Chapter.id(&chapter.id);
-            builder.add(Object {
-                id: id.clone(),
-                kind: Kind::Chapter,
-                title: chapter.title.clone(),
-                subtitle: Some(match chapter.end {
-                    Some(end) => format!("{} to {end}", chapter.start),
-                    None => format!("Since {}", chapter.start),
-                }),
-                date: Some(chapter.start.to_string()),
-                amount: None,
-                text: format!("{:?}", chapter.kind).to_lowercase(),
-                record: record(chapter),
-            });
-            for anchor in &chapter.anchors {
-                for evidence in &anchor.evidence {
-                    builder.link(&id, Relation::Anchor, evidence.clone());
-                }
-            }
-            // A member only timing suggests stays in the chapter's record, not a link.
-            for member in chapter
-                .members
-                .iter()
-                .filter(|member| member.tier == Tier::Observed)
-            {
-                builder.link(&member.id, Relation::Chapter, id.clone());
-            }
-            for program in &chapter.programs {
-                builder.link(&id, Relation::Program, Kind::Program.id(program));
             }
         }
         let mut bills = BTreeSet::new();

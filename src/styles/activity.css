@@ -80,7 +80,6 @@
   max-height: 100%;
   min-height: 0;
   align-self: start;
-  padding: var(--card-padding) 12px var(--card-padding-end);
   flex-direction: column;
   transition:
     opacity var(--duration-modal) var(--ease-out),
@@ -93,7 +92,6 @@
   }
 }
 .activity-filter-card > .section-heading {
-  margin-bottom: 12px;
   padding: 0 8px;
 }
 .activity-filter-body {
@@ -202,7 +200,7 @@
 .activity-filter-row:hover {
   background: var(--hover-wash);
 }
-.activity-filter-row:focus {
+.activity-filter-row:focus:not([data-pointer] *) {
   background: var(--sidebar-accent);
 }
 .activity-filter-option {
@@ -364,44 +362,33 @@
   flex: 0 1 auto;
   min-height: 0;
 }
-/* The total sits on the ledger's own columns, pinned to the foot of the scrolling rows, so its
-   figure ends exactly where the amounts do whichever columns show. Its rule says more rows sit
-   behind it, so the list's fade gives way rather than fading the total. */
-.financial-activity-footer {
-  position: sticky;
-  bottom: 0;
-  display: grid;
-  min-height: var(--row-height-compact);
-  padding: 4px 8px;
-  align-items: center;
-  border-top: var(--hairline) solid var(--border-subtle);
-  background: var(--background);
-}
-.activity-page-list[data-more-below]:has(.financial-activity-footer) {
-  mask-image: none;
-}
-.activity-total-label {
-  grid-column: 1;
-  padding: 0 12px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-/* From the mark to the last column, ending with the figure; it wraps rather than clipping. */
-.activity-total-figures {
+/* Under the scrolling rows rather than over them, so it needs no fill of its own; its insets
+   line the count up with the dates and the net with the amounts. */
+.activity-total {
   display: flex;
-  min-width: 0;
-  grid-column: 2 / -1;
+  flex: none;
   flex-wrap: wrap;
   align-items: baseline;
-  justify-content: flex-end;
-  gap: 4px 12px;
-}
-.activity-total-figures > .financial-activity-amount {
-  font-weight: 600;
-}
-.activity-total-note {
+  gap: 4px 24px;
+  padding: 10px 8px 10px 20px;
+  border-top: var(--hairline) solid var(--border-subtle);
   color: var(--text-tertiary);
   font-size: var(--type-meta);
+}
+.activity-total-count {
+  margin-right: auto;
+}
+.activity-total-currency {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+}
+.activity-total-part > .financial-activity-amount {
+  font-variant-numeric: tabular-nums;
+}
+.activity-total-part > strong.financial-activity-amount {
+  font-weight: 600;
 }
 .activity-page-list .financial-activity-list {
   margin-top: 0;
@@ -414,8 +401,7 @@
   min-width: 0;
 }
 .financial-activity-header,
-.financial-activity-row-columns,
-.financial-activity-footer {
+.financial-activity-row-columns {
   /* Every row paints up front: skipping off-screen rows left blank gaps during fast scrolls. */
   min-width: max(100%, var(--activity-grid-width, 850px));
   grid-template-columns: var(
@@ -429,6 +415,10 @@
 .financial-activity-table[data-hidden-columns~='category'] [data-column='category'],
 .financial-activity-table[data-hidden-columns~='account'] [data-column='account'] {
   display: none;
+}
+/* The ledger's rows line up with its header, so they don't reach into the gutter. */
+.list-row.financial-activity-row-columns {
+  margin-inline: 0;
 }
 .activity-page-list .financial-activity-row-columns {
   min-height: 52px;
@@ -490,13 +480,6 @@
 .financial-activity-cell-text > small {
   color: var(--text-tertiary);
   font-size: var(--type-meta);
-}
-.financial-activity-row.is-openable {
-  cursor: pointer;
-  transition: background-color var(--duration-quick) var(--ease-out);
-}
-.financial-activity-row.is-openable:hover {
-  background: var(--hover-wash);
 }
 .financial-activity-open {
   position: absolute;
@@ -650,17 +633,12 @@
 .analytics-activities-card {
   display: flex;
   flex-direction: column;
-  padding-bottom: 12px;
 }
 .analytics-activities-card > .section-heading {
   flex: none;
 }
 .analytics-activity-scroll {
   min-width: 0;
-}
-
-.analytics-activities-card > .section-heading {
-  margin-bottom: 8px;
 }
 
 .ledger-select-trigger {
@@ -749,12 +727,12 @@
 }
 .ledger-select-item {
   display: grid;
-  min-height: 36px;
-  padding: 0 8px 0 10px;
+  min-height: 32px;
+  padding: 0 8px;
   grid-template-columns: minmax(0, 1fr) 16px;
   align-items: center;
   gap: 8px;
-  border-radius: calc(var(--radius-control) - 2px);
+  border-radius: var(--radius-inner);
   color: var(--text-secondary);
   font-size: var(--type-meta);
   outline: 0;

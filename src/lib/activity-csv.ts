@@ -1,7 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
-
 import { activityLocationText, activityMethod, type ActivityItem } from './activity'
-import { isTauri } from './api'
+import { csvRow, saveExport } from './exports'
 
 export function activityCsv(activities: ActivityItem[]) {
   return (
@@ -33,16 +31,7 @@ export function activityCsv(activities: ActivityItem[]) {
         item.pending,
       ]),
     ]
-      .map((row) =>
-        row
-          .map((value) => {
-            let text = value == null ? '' : String(value)
-            // Quote fields and prevent spreadsheet applications from executing provider text.
-            if (typeof value === 'string' && /^[\s]*[=+\-@\t\r]/.test(text)) text = `'${text}`
-            return `"${text.replaceAll('"', '""')}"`
-          })
-          .join(','),
-      )
+      .map(csvRow)
       .join('\r\n') + '\r\n'
   )
 }
@@ -64,13 +53,5 @@ export async function downloadActivityCsv(
   const contents = activityCsv(
     accountId === 'all' ? activities : activities.filter((item) => item.accountId === accountId),
   )
-  const filename = activityCsvFilename(accountName)
-  if (isTauri()) return invoke<boolean>('export_finance_csv', { contents, filename })
-  const url = URL.createObjectURL(new Blob([contents], { type: 'text/csv;charset=utf-8' }))
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-  return true
+  return saveExport(contents, activityCsvFilename(accountName), 'text/csv;charset=utf-8')
 }

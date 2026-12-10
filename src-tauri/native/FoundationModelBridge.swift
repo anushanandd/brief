@@ -136,13 +136,6 @@ struct MerchantName: Encodable {
 
 @available(macOS 26.0, *)
 @Generable
-struct ChapterQuery: Encodable {
-  @Guide(description: "A move, job, employer, or state, for that chapter's dates alone.")
-  var name: String?
-}
-
-@available(macOS 26.0, *)
-@Generable
 struct Horizon: Encodable {
   @Guide(description: "How many days ahead to include, from 1 to 60.")
   var days: Int?
@@ -214,7 +207,7 @@ private func ledgerTools(_ host: LedgerHost) -> [any Tool] {
       host: host),
     LedgerTool<DateRange>(
       name: "cashFlow",
-      description: "Totals income, spending, fees, taxes, and net cash flow for a date range.",
+      description: "Totals income, spending (fees and taxes included), and net cash flow for a date range.",
       host: host),
     LedgerTool<TransactionSearch>(
       name: "searchTransactions",
@@ -231,7 +224,7 @@ private func ledgerTools(_ host: LedgerHost) -> [any Tool] {
     LedgerTool<NoArguments>(
       name: "monthPlan",
       description:
-        "Shows this month's spending against targets, cash, upcoming bills, and runway.",
+        "Shows this month's spending against what is typical, cash, and runway.",
       host: host),
     LedgerTool<RowLimit>(
       name: "topHoldings",
@@ -255,14 +248,6 @@ private func ledgerTools(_ host: LedgerHost) -> [any Tool] {
     LedgerTool<NoArguments>(
       name: "dividendIncome",
       description: "Shows expected yearly dividend income and announced upcoming dividends.",
-      host: host),
-    LedgerTool<NoArguments>(
-      name: "explanations",
-      description: "Explains bank and employer rules applied, such as a bonus offsetting a fee.",
-      host: host),
-    LedgerTool<ChapterQuery>(
-      name: "chapters",
-      description: "Lists jobs and homes with dates, and where the user works and lives now.",
       host: host),
   ]
 }
@@ -359,8 +344,8 @@ public func briefFoundationModelGenerate(
       let tools = ledgerTools(host).filter { offered.contains($0.name) }
       let session = LanguageModelSession(tools: tools, instructions: instructions)
       // Greedy sampling gives the same answer to the same question over the same data, for a
-      // given version of the on-device model. Xcode 27 renames `sampling:` to `samplingMode:`, but
-      // CI builds with Xcode 26, which has only `sampling:`.
+      // given version of the on-device model. Xcode 27 renames `sampling:` to `samplingMode:`; the
+      // old name still builds with Xcode 26 and 27.
       let options = GenerationOptions(sampling: .greedy)
       let reply: Reply
       do {
@@ -373,7 +358,6 @@ public func briefFoundationModelGenerate(
         let results = host.gathered
           .sorted { $0.count > $1.count }
           .prefix(2)
-          .map { String($0.prefix(2_000)) }
         let answering = LanguageModelSession(instructions: instructions)
         reply = try await answering.respond(
           to: """
@@ -470,6 +454,21 @@ struct SentencePicks {
 }
 
 @available(macOS 26.0, *)
+@Generable
+enum StoryStance: String {
+  case positive, negative, mixed, neutral
+}
+
+@available(macOS 26.0, *)
+@Generable
+struct StoryReading {
+  @Guide(description: "The story's stance toward the company named, from its text alone.")
+  var stance: StoryStance
+  @Guide(description: "The number of the sentence that best states the story's main point, or 0.")
+  var sentence: Int
+}
+
+@available(macOS 26.0, *)
 private func json(_ object: Any) -> String {
   guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
   else { return "{}" }
@@ -511,11 +510,16 @@ public func briefFoundationModelRead(
           to: inputText, generating: SentencePick.self, options: options
         ).content
         result = json(["sentence": pick.sentence])
-      case "guidance", "benefit":
+      case "guidance":
         let picks = try await session.respond(
           to: inputText, generating: SentencePicks.self, options: options
         ).content
         result = json(["sentences": picks.sentences])
+      case "story":
+        let reading = try await session.respond(
+          to: inputText, generating: StoryReading.self, options: options
+        ).content
+        result = json(["stance": reading.stance.rawValue, "sentence": reading.sentence])
       default:
         throw NSError(
           domain: "Brief", code: 1,

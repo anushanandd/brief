@@ -15,7 +15,7 @@ fn event(id: &str, session: &str) -> crate::summary::Event {
 }
 
 /// A synthetic session record as saved: one holding, one fund group.
-fn session_record(session: &str, method: u32) -> crate::summary::SessionRecord {
+pub(super) fn session_record(session: &str, method: u32) -> crate::summary::SessionRecord {
     serde_json::from_value(serde_json::json!({
         "session": session, "method": method, "computedAt": "2026-10-06T21:00:00+00:00",
         "marketPct": -0.9, "marketZ": -1.1,
@@ -95,7 +95,7 @@ fn closed_sessions_persist_by_date_are_replaced_only_by_a_new_method_and_are_era
     assert_eq!(calibration.sessions, 2);
     assert_eq!(calibration.fund_groups, 1.0);
     // Erasure clears them with the rest of the finance data.
-    storage.erase().unwrap();
+    storage.erase(Vec::new()).unwrap();
     assert!(storage
         .database
         .market_sessions(day("2026-10-01"), day("2026-10-09"))
@@ -144,7 +144,7 @@ fn saved_summaries_keep_the_latest_per_scope_drop_old_ones_and_are_erased() {
             .unwrap(),
         None
     );
-    storage.erase().unwrap();
+    storage.erase(Vec::new()).unwrap();
     assert_eq!(
         storage.saved_summary(None, day("2026-10-09")).unwrap(),
         None

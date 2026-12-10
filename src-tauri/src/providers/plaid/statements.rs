@@ -97,7 +97,7 @@ impl Providers {
         http::count_request("Plaid", false);
         let response = self
             .http
-            .post(format!("https://production.plaid.com{ENDPOINT}"))
+            .post(format!("{}{ENDPOINT}", self.plaid_base))
             .header("PLAID-CLIENT-ID", &credentials.client_id)
             .header("PLAID-SECRET", &credentials.secret)
             .json(&json!({ "access_token": access_token, "statement_id": statement_id }))

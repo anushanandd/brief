@@ -21,12 +21,11 @@ use crate::insights::reconcile::{self, PeriodReport, Shares};
 use crate::numeric::minor_units;
 use crate::providers::closes::{self, DailyCloses};
 use crate::providers::fundamentals::Fundamentals;
-use crate::providers::insiders::InsiderTrade;
 use crate::providers::news::{Benchmark, MARKET_FUND, RELEVANT};
 pub use crate::providers::portfolio::modeled;
 use crate::providers::portfolio::{held_securities, HeldSecurity};
 use crate::providers::*;
-use crate::session::{self, MarketState, Period, Session, SessionClock};
+use crate::session::{self, Period, Session, SessionClock};
 
 mod brief;
 mod build;
@@ -37,6 +36,7 @@ mod headlines;
 mod layers;
 mod ledger;
 mod moves;
+mod press;
 #[cfg(test)]
 pub(crate) mod preview;
 pub mod saved;
@@ -52,6 +52,7 @@ pub use eventlog::{Event, ListedEvent, Quiet};
 use events::coverage;
 use ledger::Ledger;
 use moves::{holding_today, notable_moves, period_move, portfolio_today_move};
+pub use press::Press;
 #[cfg(test)]
 pub use sessions::FundRate;
 pub use sessions::{calibration, CalibrationSummary, SessionRecord, METHOD};
@@ -143,6 +144,8 @@ struct Saved {
     reports: Vec<(String, earnings::SavedReport)>,
     /// What analysts and the options market expect of each stock.
     expectations: Vec<Expectation>,
+    /// The stance a model read in each stock's stories, by stock and link.
+    stances: BTreeMap<String, BTreeMap<String, reading::Stance>>,
 }
 
 /// Latest prices for the modeled stocks, their benchmarks, and the rest of the portfolio.
@@ -312,6 +315,8 @@ fn holding_period_move(
 #[derive(Default)]
 struct Prices {
     closes: DailyCloses,
+    /// Closes adjusted for splits only (`closes::Closes::prices`).
+    prices: DailyCloses,
     returns: BTreeMap<String, layers::Returns>,
     volumes: BTreeMap<String, BTreeMap<NaiveDate, f64>>,
 }
@@ -357,8 +362,15 @@ async fn prepare_summary(
         causes,
         reports,
         expectations,
+        stances,
     } = saved_evidence(providers, &stocks, period).await?;
     summary.expectations = expectations;
+    summary.press = press::press(
+        &evidence,
+        &stances,
+        Session { date: period.start }.close(),
+        ticker.as_deref(),
+    );
     trace.stage(
         "evidence",
         "ok",
@@ -380,6 +392,8 @@ async fn prepare_summary(
         &sectors,
         &ledger.held,
         ticker.as_deref(),
+        snapshot,
+        &kept.corporate_actions,
     )
     .await;
     trace.stage(
@@ -434,14 +448,7 @@ async fn prepare_summary(
     };
     let mut prepared = build::build(gathered, snapshot, period, &ticker, kept, trace);
     if let Some(ticker) = &ticker {
-        company_detail(
-            providers,
-            &mut prepared.summary,
-            ticker,
-            &prepared.held,
-            period.start,
-        )
-        .await;
+        company_detail(providers, &mut prepared.summary, ticker, &prepared.held).await;
     }
     Ok(prepared)
 }
@@ -460,8 +467,12 @@ async fn saved_evidence(
         causes: BTreeMap::new(),
         reports: Vec::new(),
         expectations: Vec::new(),
+        stances: BTreeMap::new(),
     };
     for symbol in stocks {
+        saved
+            .stances
+            .insert(symbol.clone(), reading::saved_stances(&cache, symbol));
         let company = cache.company(symbol)?.0;
         if let Some(sector) = company
             .as_ref()
@@ -514,6 +525,8 @@ async fn quotes(
     sectors: &Sectors,
     held: &[HeldSecurity],
     ticker: Option<&str>,
+    snapshot: &Snapshot,
+    actions: &[CorporateAction],
 ) -> Quotes {
     let held: Vec<HeldSecurity> = held
         .iter()
@@ -535,9 +548,19 @@ async fn quotes(
     let snapshots = providers
         .market_snapshots(normalize_stock_symbols(quoted))
         .await
-        .map(|snapshots| snapshots.snapshots)
+        .map(|market| usable_quotes(&market, snapshot, actions))
         .unwrap_or_default();
     Quotes { snapshots, held }
+}
+
+/// The quotes the summary may read, by the portfolio's own rule for a split the saved shares
+/// don't show yet (`market::live_market`).
+fn usable_quotes(
+    market: &MarketSnapshots,
+    snapshot: &Snapshot,
+    actions: &[CorporateAction],
+) -> BTreeMap<String, MarketSnapshot> {
+    crate::market::live_market(market, snapshot, actions).snapshots
 }
 
 /// Daily closes for every symbol measured, from a year before the period's first session
@@ -555,12 +578,13 @@ async fn history(
         .max(end - Duration::days(MAX_HISTORY_DAYS));
     let closes::Closes {
         series: mut closes,
+        mut prices,
         volumes,
         truncated,
     } = providers
         .daily_closes(normalize_stock_symbols(symbols), from, end)
         .await?;
-    for (symbol, series) in &mut closes {
+    for (symbol, series) in closes.iter_mut().chain(prices.iter_mut()) {
         if let Some(snapshot) = snapshots.get(symbol) {
             closes::overlay_latest(series, snapshot.price, &snapshot.as_of);
         }
@@ -572,6 +596,7 @@ async fn history(
     Ok((
         Prices {
             closes,
+            prices,
             returns,
             volumes,
         },
@@ -579,19 +604,13 @@ async fn history(
     ))
 }
 
-/// A holding's insider trades and latest reported quarter. EDGAR not configured or
-/// unreachable leaves insiders out; funds and other non-company holdings have no quarters.
+/// A holding's latest reported quarter; funds and other non-company holdings have none.
 async fn company_detail(
     providers: &Providers,
     summary: &mut InvestmentSummary,
     ticker: &str,
     held: &[HeldSecurity],
-    start: NaiveDate,
 ) {
-    summary.insiders = providers
-        .insider_trades(ticker, start)
-        .await
-        .unwrap_or_default();
     let fund = held.iter().any(|security| {
         security.ticker == ticker && portfolio::fund_or_other(security.kind.as_deref())
     });
@@ -664,8 +683,6 @@ pub async fn investment_summary(
     .await
 }
 
-/// How long after a session's close its prices still move: the close job waits as long.
-const SETTLE_MINUTES: i64 = 30;
 /// While prices move, a saved summary stands for a quarter hour.
 const MOVING_STEP_SECONDS: i64 = 15 * 60;
 
@@ -697,8 +714,7 @@ pub async fn inputs_key(
         }
     }
     let saved = saved_evidence(providers, &modeled(&ledger.held, ticker), period).await?;
-    let settled = now >= Session { date: clock.date }.close() + Duration::minutes(SETTLE_MINUTES);
-    let market = if settled {
+    let market = if (Session { date: clock.date }).settled(now) {
         format!("settled {}", clock.date)
     } else {
         format!("moving {}", now.timestamp().div_euclid(MOVING_STEP_SECONDS))
@@ -744,7 +760,7 @@ const HOLDING_REPORT_DAYS: i64 = 120;
 
 /// Each saved earnings report in reach, newest first: the period's for the portfolio, the
 /// latest for a holding. Its reaction is the stock's own move (its `own` layer) over the first
-/// session that could react and the next.
+/// session that could react and the next, or the first alone until the next has a record.
 fn earnings_digests(
     reports: &[(String, earnings::SavedReport)],
     evidence: &[Evidence],
@@ -798,6 +814,7 @@ fn earnings_digests(
                         .map(|(_, sigma)| sigma * sigma)
                         .sum::<f64>()
                         .sqrt(),
+                    own.len(),
                 )
             });
             let eps = quarter.and_then(|quarter| quarter.reported_eps);
@@ -826,16 +843,10 @@ fn earnings_digests(
                 release_read: report.release.is_some(),
                 release_url: report.release.as_ref().map(|release| release.url.clone()),
                 filing_url: report.filing.as_ref().map(|filing| filing.url.clone()),
-                reaction_pct: reaction.map(|(pct, _)| (pct * 100.0).round() / 100.0),
+                reaction_pct: reaction.map(|(pct, ..)| (pct * 100.0).round() / 100.0),
                 reaction_typical_pct: reaction
-                    .map(|(_, typical)| (typical * 100.0).round() / 100.0),
+                    .map(|(_, typical, _)| (typical * 100.0).round() / 100.0),
                 expected_move_pct: report.expected_move_pct,
-                call_guidance: report
-                    .call_guidance
-                    .as_ref()
-                    .map(|(sentences, _)| sentences.clone())
-                    .unwrap_or_default(),
-                call_guidance_by: report.call_guidance.as_ref().map(|(_, by)| by.clone()),
                 line: brief::earnings_line(symbol, eps, estimate, reaction),
             })
         })
@@ -934,16 +945,13 @@ fn day_brief(
             .map(|security| (security.ticker.clone(), security.name.clone()))
             .collect::<Vec<_>>(),
     );
-    // Stories from the previous session's close until the next session opens.
-    let session_day = Session { date: day };
     let picked = headlines::pick(
         stories,
         &names,
         &movers,
         today.market.as_ref().map(|market| market.change_pct),
         causes,
-        session_day.previous().close(),
-        session_day.next().open(),
+        Session { date: day },
     );
     let changed = changed(events, &picked.movers);
     Brief {

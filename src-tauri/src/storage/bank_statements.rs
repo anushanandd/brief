@@ -58,20 +58,41 @@ impl Storage {
             .database
             .bank_statement_contents(id)?
             .ok_or("That statement isn't saved")?;
+        self.write_opened(
+            &file_name(&statement),
+            &contents,
+            "Could not prepare the statement",
+        )
+    }
+
+    /// Writes `contents` to a private file named `name` in the opened-copies directory, which
+    /// is cleared first so only the latest copy is ever on disk.
+    pub(super) fn write_opened(
+        &self,
+        name: &str,
+        contents: &[u8],
+        failure: &str,
+    ) -> Result<PathBuf, String> {
         let directory = self.opened_directory()?;
         if directory.exists() {
-            fs::remove_dir_all(&directory).map_err(|_| "Could not clear the previous statement")?;
+            fs::remove_dir_all(&directory).map_err(|_| failure.to_owned())?;
         }
-        fs::create_dir_all(&directory).map_err(|_| "Could not prepare the statement")?;
+        fs::create_dir_all(&directory).map_err(|_| failure.to_owned())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
-                .map_err(|_| "Could not prepare the statement")?;
+                .map_err(|_| failure.to_owned())?;
         }
-        let path = directory.join(file_name(&statement));
-        crate::files::write_private(&path, &contents, "Could not prepare the statement")?;
+        let path = directory.join(name);
+        crate::files::write_private(&path, contents, failure)?;
         Ok(path)
+    }
+
+    /// Deletes the decrypted copy a viewer was given, as launch and quit do, so an original
+    /// never outlives the session that opened it.
+    pub(crate) fn clear_opened_copies(directory: &std::path::Path) {
+        let _ = fs::remove_dir_all(directory.join(OPENED_DIRECTORY));
     }
 
     pub(super) fn opened_directory(&self) -> Result<PathBuf, String> {
@@ -135,7 +156,7 @@ mod tests {
         assert_eq!(fs::read(&august).unwrap(), b"%PDF-august");
         assert!(storage.open_copy("missing").is_err());
 
-        storage.erase().unwrap();
+        storage.erase(Vec::new()).unwrap();
         assert!(storage.bank_statements().unwrap().is_empty());
         assert!(!august.exists());
         drop(storage);

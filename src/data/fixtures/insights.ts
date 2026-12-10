@@ -10,9 +10,8 @@ import type {
 export const emptyInsightDetails = {
   credit: { cards: [], balance: 0, limit: 0, cardsWithoutLimit: 0 },
   anomalies: { duplicates: [], unusual: [] },
-  trips: { trips: [], years: [], home: [] },
-  people: { people: [], sent: 0, suggestions: [] },
-  recurringCheck: { available: false, ended: [], unforecast: [] },
+  trips: { trips: [], years: [], bases: [] },
+  people: { people: [], sent: 0, received: 0, suggestions: [] },
   taxes: {
     years: [],
     harvest: [],
@@ -21,7 +20,7 @@ export const emptyInsightDetails = {
     tablesVersion: '',
     sources: [],
   },
-  dividends: { securities: [], annualIncome: 0, upcoming: [] },
+  dividends: { securities: [], annualIncome: 0, upcoming: [], uncounted: [] },
   retirement: {
     year: 2026,
     ira: [],
@@ -31,14 +30,14 @@ export const emptyInsightDetails = {
     savings: [],
     uncounted: [],
   },
-  documents: { years: [], pay: [], keep: [], toReview: 0, outdated: [], evidence: [] },
-  evidence: {
-    explanations: [],
-    alerts: [],
-    chapters: [],
-    now: {},
-    residency: [],
-    programs: [],
+  documents: {
+    years: [],
+    pay: [],
+    keep: [],
+    toReview: 0,
+    outdated: [],
+    evidence: [],
+    superseded: [],
   },
   agenda: [],
   flows: [],
@@ -71,6 +70,7 @@ export function insights(overrides: Partial<Insights> = {}): Insights {
   return {
     today: '2026-09-18',
     computedAt: '2026-09-18T12:00:00Z',
+    forecastStale: false,
     expected: [],
     spending: [],
     benefitProducts: [{ id: 'example-card', name: 'Example Card' }],
@@ -81,7 +81,7 @@ export function insights(overrides: Partial<Insights> = {}): Insights {
     ],
     benefitRulesVersion: '2026-01-01',
     benefitTermsReviewed: 'Jan 1, 2026',
-    subscriptions: { monthly: 0, items: [] },
+    subscriptions: { monthly: 0, creditedMonthly: 0, netMonthly: 0, items: [] },
     refundSuggestions: [],
     plan: {
       monthStart: '2026-09-01',
@@ -90,16 +90,7 @@ export function insights(overrides: Partial<Insights> = {}): Insights {
       spent: 0,
       projected: 0,
       categories: [],
-      coverage: {
-        cash: 0,
-        cashIncomplete: false,
-        expectedOutflows: 0,
-        expectedInflows: 0,
-        afterOutflows: 0,
-        horizonDays: 30,
-      },
     },
-    attention: [],
     brief: { needs: [] },
     cash: {
       horizonDays: 90,

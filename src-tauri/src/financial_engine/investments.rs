@@ -351,12 +351,11 @@ pub(super) fn performance_record(
             }
         })
         .collect::<Vec<_>>();
-    let performance_method = if !comparisons_available {
-        "value-only"
-    } else if source == "estimated" {
-        "modified-dietz"
-    } else {
+    // Rebuilt and reported histories are measured the same way; `history_source` says which.
+    let performance_method = if comparisons_available {
         "time-weighted"
+    } else {
+        "value-only"
     };
     Performance {
         account_id: account.id,
@@ -415,25 +414,19 @@ fn combined_dates(accounts: &[Performance]) -> BTreeSet<String> {
     }
 }
 
-/// How the combined history measures performance: time-weighted only when every account is,
-/// value-only when any account can't be compared with a benchmark.
+/// How the combined history measures performance: value-only when any account can't be compared
+/// with a benchmark. Snapshots saved before Nov 14, 2026 call a rebuilt history "modified-dietz".
 fn combined_method(accounts: &[Performance]) -> &'static str {
-    let methods = accounts
-        .iter()
-        .map(|account| account.performance_method.as_deref())
-        .collect::<Vec<_>>();
-    let comparisons_available = methods
-        .iter()
-        .all(|method| matches!(method, Some("time-weighted" | "modified-dietz")));
-    if !comparisons_available {
-        "value-only"
-    } else if methods
-        .iter()
-        .all(|method| *method == Some("time-weighted"))
-    {
+    let comparable = accounts.iter().all(|account| {
+        matches!(
+            account.performance_method.as_deref(),
+            Some("time-weighted" | "modified-dietz")
+        )
+    });
+    if comparable {
         "time-weighted"
     } else {
-        "modified-dietz"
+        "value-only"
     }
 }
 
@@ -450,6 +443,10 @@ pub(super) fn combined_performance(accounts: &[Performance]) -> Vec<Performance>
             .collect::<Option<Vec<_>>>()
             .map(|values| values.into_iter().sum::<Decimal>())
     };
+    let sorted = accounts
+        .iter()
+        .map(|account| account.points.is_sorted_by_key(|point| &point.date))
+        .collect::<Vec<_>>();
     let mut previous_value: Option<Decimal> = None;
     let points = dates
         .into_iter()
@@ -458,12 +455,9 @@ pub(super) fn combined_performance(accounts: &[Performance]) -> Vec<Performance>
             // point has no market change of its own; the account's next point reports it.
             let account_points = accounts
                 .iter()
-                .filter_map(|account| {
-                    account
-                        .points
-                        .iter()
-                        .rev()
-                        .find(|point| point.date <= date)
+                .zip(&sorted)
+                .filter_map(|(account, &sorted)| {
+                    last_on_or_before(&account.points, sorted, &date, |point| &point.date)
                         .map(|point| (point, point.date == date))
                 })
                 .collect::<Vec<_>>();
@@ -579,9 +573,10 @@ fn cash_activity(
         ("cash", "qualified dividend") => ("Dividend", "Dividend", Some("qualified")),
         ("cash", "non-qualified dividend") => ("Dividend", "Dividend", Some("nonQualified")),
         ("cash", "dividend") => ("Dividend", "Dividend", None),
-        // Fund distributions: long-term ones are taxed like qualified dividends.
+        // Fund distributions: long-term ones are 1099-DIV box 2a, a long-term gain; short-term
+        // ones are ordinary dividends.
         ("cash", "long-term capital gain") => {
-            ("Capital gain distribution", "Dividend", Some("qualified"))
+            ("Capital gain distribution", "Dividend", Some("capitalGain"))
         }
         ("cash", "short-term capital gain") => (
             "Capital gain distribution",
@@ -609,39 +604,26 @@ fn cash_activity(
 
 /// Maps Plaid's investment transaction types to trades and to the dividend, interest, fee,
 /// tax, and transfer rows SnapTrade activity produces. Plaid's amount is positive when cash
-/// leaves the account; Brief's is positive when it arrives. Cancelled and cancelling records,
-/// non-USD records, and in-kind transfers are left out.
+/// leaves the account; Brief's is positive when it arrives. Non-USD records and in-kind
+/// transfers are left out, and `records` hold no cancelled ones.
 pub(super) fn plaid_investment_activity(
-    plaid: &crate::providers::PlaidData,
+    records: &[PlaidInvestmentTransaction],
     included: &BTreeSet<&str>,
     securities: &BTreeMap<String, PlaidSecurity>,
     accounts: &[&PlaidAccount],
-    warnings: &mut Vec<String>,
 ) -> InvestmentActivity {
-    let records = parse_records::<PlaidInvestmentTransaction>(
-        &plaid.investment_transactions,
-        "Plaid investment transaction",
-        warnings,
-    );
-    let cancelled = records
-        .iter()
-        .filter_map(|record| record.cancel_transaction_id.as_deref())
-        .collect::<BTreeSet<_>>();
     let mut activity = InvestmentActivity {
         trades: Vec::new(),
         transactions: Vec::new(),
     };
-    for record in &records {
+    for record in records {
         let kind = record.kind.to_ascii_lowercase();
         let subtype = record
             .subtype
             .as_deref()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if !included.contains(record.account_id.as_str())
-            || kind == "cancel"
-            || cancelled.contains(record.investment_transaction_id.as_str())
-        {
+        if !included.contains(record.account_id.as_str()) {
             continue;
         }
         let account = accounts

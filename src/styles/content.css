@@ -99,18 +99,10 @@
 
 .account-row {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto 16px;
-  min-height: var(--row-height);
-  padding: 10px 0;
+  grid-template-columns: var(--mark-size) minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  border-bottom: var(--hairline) solid var(--border-subtle);
   font-size: var(--type-body);
-  font-variant-numeric: tabular-nums;
-}
-
-.account-row:last-child {
-  border-bottom: 0;
 }
 
 .account-row-name,
@@ -142,29 +134,15 @@
   font-size: var(--type-meta);
 }
 
-.account-row > svg {
-  color: var(--text-tertiary);
-  transition:
-    color var(--duration-quick) var(--ease-out),
-    transform var(--duration-quick) var(--ease-out);
-}
-.account-row:hover > svg {
-  color: var(--text-secondary);
-  transform: translateX(2px);
-}
-
-.account-row:hover .account-row-name > strong {
-  color: var(--accent);
-}
-
-/* Room for row hover to bleed, given back in the margin so cells align with the heading. Tables
-   never scroll sideways: each drops its least needed columns as its container narrows. */
+/* Rows reach into the gutter as every washed row does, and their end cells give it back, so the
+   cells line up with the heading. Tables never scroll sideways: each drops its least needed
+   columns as its container narrows. */
 .financial-table-scroll {
-  width: calc(100% + 8px);
+  width: calc(100% + 2 * var(--row-bleed));
   max-width: none;
   min-width: 0;
-  margin: 12px -4px 0;
-  padding: 4px;
+  margin: 12px calc(-1 * var(--row-bleed)) 0;
+  padding: 4px 0;
   container: financial-table / inline-size;
 }
 
@@ -179,7 +157,9 @@
 
 .financial-table {
   width: 100%;
-  border-collapse: collapse;
+  /* Separate, so a washed row's end cells can round. */
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: var(--type-body);
   font-variant-numeric: tabular-nums;
 }
@@ -218,6 +198,12 @@
 .financial-table th:last-child,
 .financial-table td:last-child {
   padding-right: 0;
+}
+.financial-table-scroll > .financial-table :is(th, td):first-child {
+  padding-left: var(--row-bleed);
+}
+.financial-table-scroll > .financial-table :is(th, td):last-child {
+  padding-right: var(--row-bleed);
 }
 
 .financial-table tbody tr:last-child > * {

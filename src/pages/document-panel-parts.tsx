@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useState, type Ref } from 'react'
+import { useRef, useState, type Ref } from 'react'
 import { toast } from 'sonner'
 
 import { FilterSelect } from '../components/filter-select'
@@ -66,8 +66,14 @@ export function DocumentDetails({
             aria-label="Tax year"
             defaultValue={document.taxYear ?? ''}
             onBlur={(event) => {
-              const year = Number(event.target.value)
-              if (event.target.value && year !== document.taxYear) onChange({ taxYear: year })
+              const text = event.target.value.trim()
+              if (!text || Number(text) === document.taxYear) return
+              if (!/^\d{4}$/.test(text)) {
+                event.target.value = String(document.taxYear ?? '')
+                toast.error('Enter a year such as 2026')
+                return
+              }
+              onChange({ taxYear: Number(text) })
             }}
           />
         </label>
@@ -102,9 +108,7 @@ export function DocumentDetails({
           />
         </label>
       </div>
-      <p className="documents-file" title={document.fileName}>
-        {document.fileName}
-      </p>
+      <p className="documents-file">{document.fileName}</p>
     </details>
   )
 }
@@ -115,7 +119,7 @@ export function DocumentFigures({
   onChange,
 }: {
   document: BriefDocument
-  onChange: (change: DocumentChange) => void
+  onChange: (change: DocumentChange) => Promise<boolean>
 }) {
   if (!document.fields.length) return null
   const payslip = document.kind === 'payslip'
@@ -132,11 +136,7 @@ export function DocumentFigures({
             key={field.key}
             field={field}
             payslip={payslip}
-            onChange={(next) =>
-              onChange({
-                fields: document.fields.map((item) => (item.key === next.key ? next : item)),
-              })
-            }
+            onChange={(next) => onChange({ field: next })}
           />
         ))}
       </ul>
@@ -152,19 +152,26 @@ function FieldRow({
 }: {
   field: DocumentField
   payslip: boolean
-  onChange: (field: DocumentField) => void
+  onChange: (field: DocumentField) => Promise<boolean>
 }) {
   const [draft, setDraft] = useState<{ amount?: string; ytd?: string }>({})
-  const commitValue = (key: 'amount' | 'ytd') => {
+  // The text being saved, so Return and the blur after it save once.
+  const saving = useRef<string>(undefined)
+  const clear = (key: 'amount' | 'ytd', text: string) =>
+    setDraft((current) => (current[key] === text ? { ...current, [key]: undefined } : current))
+  const commitValue = async (key: 'amount' | 'ytd') => {
     const text = draft[key]
-    setDraft((current) => ({ ...current, [key]: undefined }))
-    if (text === undefined) return
+    if (text === undefined || `${key}:${text}` === saving.current) return
     const value = text.trim() === '' ? undefined : Number(text.replace(/[$,\s]/g, ''))
     if (value !== undefined && !Number.isFinite(value)) {
+      clear(key, text)
       toast.error('Enter an amount')
       return
     }
-    onChange({ ...field, [key]: value, edited: true, uncertain: false })
+    saving.current = `${key}:${text}`
+    const saved = await onChange({ ...field, [key]: value, edited: true, uncertain: false })
+    saving.current = undefined
+    if (saved) clear(key, text)
   }
   const doubtful = field.uncertain && !field.edited
   const input = (key: 'amount' | 'ytd', label: string) => (
@@ -176,9 +183,9 @@ function FieldRow({
       value={draft[key] ?? (field[key] != null ? field[key].toFixed(2) : '')}
       placeholder="—"
       onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.value }))}
-      onBlur={() => commitValue(key)}
+      onBlur={() => void commitValue(key)}
       onKeyDown={(event) => {
-        if (event.key === 'Enter') commitValue(key)
+        if (event.key === 'Enter') void commitValue(key)
       }}
     />
   )
@@ -254,7 +261,7 @@ export function PayPrediction({
       </header>
       <ul className="documents-fields">
         {prediction.boxes.map((item) => {
-          const differs = item.actual != null && Math.abs(item.actual - item.predicted) > 1
+          const { differs } = item
           return (
             <li
               key={item.key}

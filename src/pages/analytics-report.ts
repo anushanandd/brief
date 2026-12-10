@@ -1,5 +1,5 @@
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, type Dispatch, type SetStateAction } from 'react'
 
 import { useAmountsHidden } from '../hooks/use-amounts-hidden'
 import { useGraphWindowShortcuts } from '../hooks/use-graph-window-shortcuts'
@@ -18,43 +18,29 @@ import {
   pageReportRequest,
   resolvedAnalyticsSearch,
 } from '../lib/analytics'
-import { localDateKey } from '../lib/dates'
+import { snapshotToday } from '../lib/dates'
 import { financeSettings } from '../lib/finance-settings'
 import {
   chartPeriodSeconds,
   graphWindows,
   useChosenGraphWindow,
+  useGraphEnd,
   useGraphWindow,
   type ChartPeriod,
 } from '../lib/graph-preferences'
-import { getExternalLogosEnabled } from '../lib/logos'
+import { useExternalLogosEnabled } from '../lib/logos'
 import type { FinanceSnapshot } from '../lib/schema'
 import { resolveSpendingAccount } from '../lib/spending'
 
 // One fixed order everywhere a chart is listed.
 const orderedCharts = analyticsCharts.map(({ id }) => id)
 
-/** Today's local date, kept current across midnight and whenever the window regains focus. */
-function useLocalDay() {
-  const [day, setDay] = useState(() => localDateKey(Date.now() / 1000))
-  useEffect(() => {
-    const update = () => setDay(localDateKey(Date.now() / 1000))
-    const timer = globalThis.setInterval(update, 60_000)
-    globalThis.addEventListener('focus', update)
-    return () => {
-      globalThis.clearInterval(timer)
-      globalThis.removeEventListener('focus', update)
-    }
-  }, [])
-  return day
-}
-
 /**
  * The route's search with its range resolved: the URL's, else the range chosen on any page
  * this session, else the report's default. Choosing a range, by control or shortcut, shares it
  * with the other pages and clears custom dates.
  */
-function useAnalyticsSearch() {
+function useAnalyticsSearch(data: FinanceSnapshot, today: string) {
   const routeSearch = useSearch({ from: '/analytics' })
   const navigate = useNavigate({ from: '/analytics' })
   const [, setSharedWindow] = useGraphWindow()
@@ -70,18 +56,32 @@ function useAnalyticsSearch() {
     },
     [navigate, search, setSharedWindow],
   )
-  useGraphWindowShortcuts(
-    useCallback(
-      (next) => {
-        const current = chartPeriodSeconds(search.range ?? 'month')
-        const seconds = typeof next === 'function' ? next(current) : next
-        const range = graphWindows.find(({ secs }) => secs === seconds)?.name
-        if (range) setRange(range)
-      },
-      [search.range, setRange],
-    ),
+  const setWindow = useCallback<Dispatch<SetStateAction<number>>>(
+    (next) => {
+      const current = chartPeriodSeconds(search.range ?? 'month')
+      const seconds = typeof next === 'function' ? next(current) : next
+      const range = graphWindows.find(({ secs }) => secs === seconds)?.name
+      if (range) setRange(range)
+    },
+    [search.range, setRange],
   )
-  return { search, navigate, setRange }
+  // A trailing period scrolls back through the saved activity; custom dates and Benefits'
+  // calendar year don't.
+  const first = useMemo(
+    () =>
+      data.transactions.reduce<string | undefined>((earliest, transaction) => {
+        // Reports date a purchase by the day it was made (decision 0029).
+        const date = transaction.date.slice(0, 10)
+        return !earliest || date < earliest ? date : earliest
+      }, undefined),
+    [data.transactions],
+  )
+  const fixed =
+    Boolean(search.from || search.to) ||
+    analyticsDefinition(search.chart ?? analyticsCharts[0].id).benefits
+  const scroll = useMemo(() => (fixed ? undefined : { today, first }), [fixed, today, first])
+  useGraphWindowShortcuts(setWindow, scroll)
+  return { search, navigate, setRange, setWindow, scroll }
 }
 
 /**
@@ -90,20 +90,25 @@ function useAnalyticsSearch() {
  */
 export function useAnalyticsReport(data: FinanceSnapshot) {
   // Reports end on the day the insights were computed for, the same day Spending and Home
-  // use, so one strip never shows two months. The clock takes over only without insights.
-  const clock = useLocalDay()
-  const today = data.insights?.today ?? clock
-  const { search, navigate, setRange } = useAnalyticsSearch()
+  // use, so one strip never shows two months.
+  const today = snapshotToday(data)
+  const { search, navigate, setRange, setWindow, scroll } = useAnalyticsSearch(data, today)
+  const [graphEnd] = useGraphEnd()
   const selected = search.chart ?? analyticsCharts[0].id
   const definition = analyticsDefinition(selected)
   // Benefits runs on one calendar year of its own; the strip keeps the period it shares.
   const benefitsYear = definition.benefits ? benefitYear(search, today) : undefined
-  const request = pageReportRequest(search, selected, today)
+  // Scrolled back in time, the period ends on the page's end day.
+  const end = scroll ? graphEnd : undefined
+  const request = {
+    ...pageReportRequest(search, selected, today),
+    ...(end ? { to: end } : {}),
+  }
   const settings = financeSettings(data)
   const spendingAccountId = settings.spendingAccountId ?? ''
   const spendingAccount = resolveSpendingAccount(data.accounts, spendingAccountId)
   const names = settings.accountNames
-  const externalLogosEnabled = getExternalLogosEnabled()
+  const externalLogosEnabled = useExternalLogosEnabled()
   // Rust reads every report over the window and accounts, and this one in full.
   const reportsQuery = useReports(data, request)
   const reports = reportsQuery.data ?? undefined
@@ -167,6 +172,10 @@ export function useAnalyticsReport(data: FinanceSnapshot) {
     search,
     navigate,
     setRange,
+    setWindow,
+    scroll,
+    /** Whether the report is the trailing period, though Rust reads an end day as custom. */
+    custom: reportWindow.custom && !end,
     selected,
     definition,
     benefitsYear,

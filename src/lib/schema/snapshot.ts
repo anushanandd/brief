@@ -9,7 +9,6 @@ import type { CardRules } from '../bindings/CardRules'
 import type { Classification } from '../bindings/Classification'
 import type { FinanceSettings } from '../bindings/FinanceSettings'
 import type { FinanceSnapshot as View } from '../bindings/FinanceSnapshot'
-import type { Program } from '../bindings/Program'
 
 export type { CardRules }
 export type { Document as BriefDocument } from '../bindings/Document'
@@ -73,8 +72,11 @@ const personSchema = z.object({
   matchNames: z.array(z.string()).optional(),
 })
 
-/** Settings as the renderer edits, stores, and imports them; Rust validates them again. */
-export const financeSettingsSchema: z.ZodType<FinanceSettings> = z.object({
+/**
+ * Settings as the renderer edits, stores, and imports them; Rust validates them again. Every
+ * key Rust has must appear here, since parsing drops the keys it doesn't name.
+ */
+const financeSettingsShape = {
   spendingAccountId: z.string().optional(),
   /** More cards used for spending; like the saved one, they stay out of the accounts total. */
   spendingCards: z.array(z.string()).optional(),
@@ -129,7 +131,7 @@ export const financeSettingsSchema: z.ZodType<FinanceSettings> = z.object({
     .object({
       /** Only decides catch-up eligibility. */
       birthYear: z.number().int().optional(),
-      /** Monthly costs to add to today's spending, such as rent after moving out. */
+      /** Monthly costs to add to today's spending, such as a new rent. */
       plannedMonthly: z.number().nonnegative().optional(),
       /** Roth IRA contributions made before the account's history in Brief. */
       earlierContributions: z.record(z.string(), z.number().nonnegative()).optional(),
@@ -138,7 +140,6 @@ export const financeSettingsSchema: z.ZodType<FinanceSettings> = z.object({
     })
     .optional(),
   plaidInvestmentTransactions: z.boolean().default(false),
-  plaidRecurring: z.boolean().default(false),
   appleWallet: z.boolean().default(false),
   people: z.array(personSchema).default([]),
   /** Who went on a trip, saved against the trip's transactions because trip ids move. */
@@ -147,39 +148,14 @@ export const financeSettingsSchema: z.ZodType<FinanceSettings> = z.object({
     .default([]),
   /** Where Brief writes its readable copy; off when absent. */
   dataFolder: z.object({ path: z.string(), masked: z.boolean() }).optional(),
-  /** Your word on detected chapters, with any title and dates. */
-  chapters: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        status: z.enum(['confirmed', 'dismissed']),
-        title: z.string().optional(),
-        start: z.iso.date().optional(),
-        end: z.iso.date().optional(),
-      }),
-    )
+  /** Your answer to each suggested category, by suggestion. */
+  categoryReviews: z
+    .record(z.string(), z.object({ category: z.string(), accepted: z.boolean() }))
     .optional(),
-  /** Chapters planned ahead, with their expected monthly costs. */
-  plannedChapters: z
-    .array(
-      z.object({
-        id: z.string().startsWith('planned:'),
-        title: z.string().min(1),
-        start: z.iso.date(),
-        end: z.iso.date().optional(),
-        costs: z
-          .array(z.object({ label: z.string().min(1), monthly: z.number().nonnegative() }))
-          .optional(),
-      }),
-    )
-    .optional(),
-  /** Your word on Suggested explanations, by explanation id. */
-  explanationReviews: z.record(z.string(), z.enum(['confirmed', 'dismissed'])).optional(),
-  /** Rules approved from research; Rust checks each as it checks its own. */
-  programs: z
-    .array(z.custom<Program>((value) => typeof value === 'object' && value !== null))
-    .optional(),
+  // shortcut: unused since Exa was removed; drop with the Phase 3 storage change.
   research: z.boolean().default(false),
-  /** An Ollama model on this Mac that reads long documents; Rust checks the name. */
+  /** Unused since Ollama was removed; it goes with Phase 3's storage changes. */
   localModel: z.string().max(100).optional(),
-})
+} satisfies Record<keyof FinanceSettings, z.ZodType>
+
+export const financeSettingsSchema: z.ZodType<FinanceSettings> = z.object(financeSettingsShape)

@@ -1,12 +1,13 @@
 //! macOS Calendar, with full access through EventKit. Brief keeps one calendar of its own,
 //! "Brief", matched to the agenda, and reads the user's other calendars for the Calendar page
 //! and trips. It writes only to its own calendar, and only events whose link it made. What it
-//! reads is never saved or logged, and never reaches insights.
-use std::sync::Mutex;
+//! reads is never saved or logged. Only flights and stays from the user's own calendars reach
+//! insights, where trips read them; the trips are saved, the events never are.
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use chrono::{Duration, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use ts_rs::TS;
 
 use crate::insights::agenda::{AgendaItem, AgendaKind};
@@ -524,7 +525,7 @@ pub fn plan_sync(
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::ffi::{c_char, c_void};
 
     use tokio::sync::oneshot;
 
@@ -578,39 +579,24 @@ mod macos {
         Ok(access())
     }
 
-    fn owned(output: *mut c_char) -> Option<String> {
-        if output.is_null() {
-            return None;
-        }
-        // SAFETY: a non-null result is a NUL-terminated `strdup` string the bridge handed over,
-        // read before it is freed.
-        let text = unsafe { CStr::from_ptr(output) }
-            .to_string_lossy()
-            .into_owned();
-        // SAFETY: freed once, by the bridge's own `free`, and never read again.
-        unsafe { brief_calendar_free(output) };
-        Some(text)
-    }
-
     /// Calls a bridge function with JSON and returns its owned JSON.
     pub fn call(
         input: &str,
         function: unsafe extern "C" fn(*const c_char) -> *mut c_char,
     ) -> Option<String> {
-        let input = CString::new(input).ok()?;
-        // SAFETY: `function` is one of the bridge's JSON functions, which only read the
-        // NUL-terminated `input` during the call; `input` outlives it.
-        owned(unsafe { function(input.as_ptr()) })
+        // SAFETY: `function` is one of the bridge's JSON functions, which only read their input
+        // during the call and return null or a `strdup` string `brief_calendar_free` frees.
+        unsafe { crate::bridge::bridge_json(input, |input| function(input), brief_calendar_free) }
     }
 
     pub fn sources() -> Option<String> {
-        // SAFETY: takes nothing; `owned` takes the string it returns.
-        owned(unsafe { brief_calendar_sources() })
+        // SAFETY: takes nothing and returns null or a `strdup` string `brief_calendar_free` frees.
+        unsafe { crate::bridge::bridge_json("", |_| brief_calendar_sources(), brief_calendar_free) }
     }
 
     pub fn list() -> Option<String> {
-        // SAFETY: takes nothing; `owned` takes the string it returns.
-        owned(unsafe { brief_calendar_list() })
+        // SAFETY: as for `sources`.
+        unsafe { crate::bridge::bridge_json("", |_| brief_calendar_list(), brief_calendar_free) }
     }
 
     pub fn ensure(request: &str) -> Option<String> {
@@ -681,6 +667,133 @@ async fn ensure(
         Ensured::Found(info) => Some(info),
         Ensured::Missing { .. } => None,
     })
+}
+
+/// How long travel events are kept in memory before Calendar is read again.
+const TRAVEL_REFRESH: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const TRAVEL_YEARS: i64 = 12;
+
+/// Travel events as last read; `generation` rises each time a read changed them, so a view's
+/// key hashes the number rather than the events.
+#[derive(Clone, Debug, Default)]
+pub struct Travel {
+    pub generation: u64,
+    pub events: Arc<Vec<Event>>,
+}
+
+#[derive(Default)]
+struct TravelCache {
+    read: Option<std::time::Instant>,
+    reading: bool,
+    travel: Travel,
+}
+
+impl TravelCache {
+    /// Whether to read Calendar now: not while a read runs, nor within an hour of the last.
+    fn start(&mut self) -> bool {
+        let due = !self.reading
+            && self
+                .read
+                .is_none_or(|read| read.elapsed() >= TRAVEL_REFRESH);
+        self.reading |= due;
+        due
+    }
+
+    /// Keeps what a read found, and says whether it changed; one that panicked keeps the last
+    /// events for the hour. EventKit returns events in no set order, and an event spanning two
+    /// searches comes back from both.
+    fn finish(&mut self, events: Option<Vec<Event>>) -> bool {
+        self.reading = false;
+        self.read = Some(std::time::Instant::now());
+        let events = events.map(|mut events| {
+            events.sort_by(|a, b| (&a.start, &a.id).cmp(&(&b.start, &b.id)));
+            events.dedup();
+            events
+        });
+        let Some(events) = events.filter(|events| *events != *self.travel.events) else {
+            return false;
+        };
+        self.travel = Travel {
+            generation: self.travel.generation + 1,
+            events: Arc::new(events),
+        };
+        true
+    }
+}
+
+static TRAVEL: LazyLock<Mutex<TravelCache>> = LazyLock::new(Default::default);
+/// Told when travel changed, so the page reads a view with it; set by `start`.
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+fn travel_cache() -> std::sync::MutexGuard<'static, TravelCache> {
+    TRAVEL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The flights and stays in calendars named for an email account: the main calendar of each
+/// of the user's own accounts. Shared calendars are left out, since they carry other people's
+/// travel. Never waits on Calendar, so it's safe under the storage lock: it returns what was
+/// last read, and reads again in the background at most hourly, never without access. Kept
+/// only in memory.
+pub fn travel() -> Travel {
+    if access() != Access::Allowed {
+        return Travel::default();
+    }
+    let mut cache = travel_cache();
+    if cache.start() {
+        std::thread::spawn(|| {
+            let events = std::panic::catch_unwind(read_travel).ok();
+            if travel_cache().finish(events) {
+                if let Some(app) = APP.get() {
+                    let _ = app.emit("finance-snapshot-updated", ());
+                }
+            }
+        });
+    }
+    cache.travel.clone()
+}
+
+#[cfg(target_os = "macos")]
+fn read_travel() -> Vec<Event> {
+    let Some(calendars) =
+        macos::list().and_then(|text| serde_json::from_str::<Vec<ListedCalendar>>(&text).ok())
+    else {
+        return Vec::new();
+    };
+    let ids = calendars
+        .into_iter()
+        .filter(|calendar| calendar.title.contains('@'))
+        .map(|calendar| calendar.id)
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let today = Local::now().date_naive();
+    let mut events = Vec::new();
+    let mut start = today - Duration::days(365 * TRAVEL_YEARS);
+    while start <= today {
+        // An EventKit search spans at most four years. Every event, since the cap is for the
+        // page's reads, and no attendees, since trips never read them.
+        let end = (start + Duration::days(3 * 365)).min(today);
+        let request = serde_json::json!({
+            "start": start, "end": end, "calendarIds": ids, "notes": false,
+            "attendees": false, "all": true,
+        })
+        .to_string();
+        if let Some(found) =
+            macos::events(&request).and_then(|text| serde_json::from_str::<Vec<Event>>(&text).ok())
+        {
+            events.extend(found.into_iter().filter(|event| {
+                crate::insights::trips::reservations::named_like_one(&event.title)
+            }));
+        }
+        start = end + Duration::days(1);
+    }
+    events
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_travel() -> Vec<Event> {
+    Vec::new()
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -824,6 +937,7 @@ pub fn sync_in_background(app: AppHandle) {
 /// Syncs once a day while Brief runs, so dates past the horizon join as the days pass. The
 /// first check waits for startup, whose reveal must never wait on Calendar.
 pub fn start(app: AppHandle) {
+    let _ = APP.set(app.clone());
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -912,18 +1026,24 @@ pub(crate) async fn create_brief_calendar(
         return Err("Brief doesn't have full access to Calendar".into());
     }
     let saved = state.storage()?.data.settings.calendar_id.clone();
-    ensure(saved, Some(source_id))
+    let calendar = ensure(saved, Some(source_id))
         .await?
-        .ok_or_else(|| "Couldn't make the Brief calendar".into())
+        .ok_or("Couldn't make the Brief calendar")?;
+    state.storage()?.save_calendar_id(calendar.id.clone())?;
+    Ok(calendar)
 }
 
-/// Removes every event Brief wrote to the Brief calendar, from eight years back to a year
-/// ahead. The calendar itself stays: it may be one the user made, and holds their own events.
 #[tauri::command]
 pub(crate) async fn remove_brief_events(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let Some(id) = state.storage()?.data.settings.calendar_id.clone() else {
         return Ok(());
     };
+    remove_events(id).await
+}
+
+/// Removes every event Brief wrote to the calendar `id`, from eight years back to a year
+/// ahead. The calendar itself stays: it may be one the user made, and holds their own events.
+pub(crate) async fn remove_events(id: String) -> Result<(), String> {
     if access() != Access::Allowed {
         return Err("Brief doesn't have full access to Calendar".into());
     }
@@ -1163,5 +1283,37 @@ mod tests {
         );
         assert_eq!(plan.add.len(), 1);
         assert!(plan.update.is_empty() && plan.remove.is_empty());
+    }
+
+    #[test]
+    fn travel_is_read_once_an_hour_and_its_generation_moves_only_when_it_changed() {
+        let mut cache = TravelCache::default();
+        assert!(cache.start());
+        assert!(!cache.start(), "a read is already running");
+        let stay = existing("stay", None, "2026-10-01", "Stay at Example Inn");
+        assert!(cache.finish(Some(vec![stay.clone()])));
+        assert!(!cache.start(), "read within the hour");
+        assert_eq!(cache.travel.generation, 1);
+        assert!(!cache.finish(Some(vec![stay.clone()])));
+        assert!(!cache.finish(None));
+        assert_eq!(cache.travel.generation, 1);
+        assert_eq!(*cache.travel.events, [stay]);
+        assert!(cache.finish(Some(Vec::new())));
+        assert_eq!(cache.travel.generation, 2);
+    }
+
+    #[test]
+    fn travel_generation_ignores_event_order() {
+        let mut cache = TravelCache::default();
+        let flight = existing("flight", None, "2026-10-01", "Flight to Chicago (UA 100)");
+        let stay = existing("stay", None, "2026-10-02", "Stay at Example Inn");
+        assert!(cache.finish(Some(vec![flight.clone(), stay.clone()])));
+        assert!(!cache.finish(Some(vec![stay.clone(), flight.clone()])));
+        assert!(
+            !cache.finish(Some(vec![stay.clone(), flight.clone(), stay.clone()])),
+            "an event two reads both found counts once"
+        );
+        assert_eq!(cache.travel.generation, 1);
+        assert_eq!(*cache.travel.events, [flight, stay]);
     }
 }

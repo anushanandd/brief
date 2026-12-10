@@ -2,6 +2,7 @@
 
 /* Analytics shares Accounts' selector, chart header, and companion-card layout. */
 .analytics-chart-card .home-balance-header {
+  row-gap: 4px;
   margin-bottom: 12px;
 }
 
@@ -55,36 +56,22 @@
 .analytics-breakdown-row:last-child {
   border-bottom: 0;
 }
-.expected-activity-card > .section-heading {
-  margin-bottom: 12px;
-}
 .expected-horizon {
   color: var(--text-tertiary);
   font-size: var(--type-meta);
   white-space: nowrap;
 }
 .expected-activity-list {
-  margin: 0;
-  padding: 0;
+  margin-block: 0;
+  padding-block: 0;
   outline: 0;
   list-style: none;
 }
 .expected-activity-item {
   display: grid;
-  min-height: var(--row-height);
-  padding: 10px 0;
-  grid-template-columns: 32px minmax(0, 1fr);
-  align-items: start;
+  grid-template-columns: var(--mark-size) minmax(0, 1fr);
+  align-items: center;
   gap: 12px;
-  border-bottom: var(--hairline) solid var(--border-subtle);
-  font-variant-numeric: tabular-nums;
-}
-.expected-activity-item:last-child {
-  border-bottom: 0;
-}
-.expected-activity-item > .transaction-mark {
-  width: 32px;
-  height: 32px;
 }
 .expected-activity-content {
   display: grid;
@@ -107,17 +94,6 @@
   font-weight: 600;
   overflow-wrap: break-word;
 }
-.expected-activity-merchant:hover {
-  color: var(--accent);
-}
-.expected-activity-info {
-  display: inline-flex;
-  flex: none;
-  color: var(--text-tertiary);
-}
-.expected-activity-info:hover {
-  color: var(--text-primary);
-}
 .expected-activity-amount.positive {
   color: var(--positive);
 }
@@ -136,8 +112,7 @@
 .expected-activity-tooltip p + p {
   margin-top: 8px;
 }
-.metric-link:hover,
-.analytics-breakdown-row a:hover {
+.metric-link:hover {
   color: var(--accent);
 }
 .analytics-plot {
@@ -291,7 +266,7 @@
 }
 .news-story > .news-row {
   min-height: 0;
-  padding: 0;
+  padding-block: 0;
 }
 .news-related {
   padding-bottom: 0;
@@ -382,6 +357,11 @@
   overflow: hidden;
 }
 
+/* Placed for the window at rest, so it steps aside while the chart slides through time. */
+.holding-session-overlay.is-moving {
+  visibility: hidden;
+}
+
 .holding-session {
   position: absolute;
   inset-block: 0;
@@ -421,9 +401,6 @@
   font-size: var(--type-meta);
 }
 
-.holding-news-card > .section-heading {
-  margin-bottom: 0;
-}
 .holding-news-card .news-row-meta {
   flex-wrap: wrap;
   gap: 4px 8px;
@@ -443,22 +420,8 @@
   cursor: default;
 }
 
-/* A report's lower card lists its transactions once, behind the Breakdown/Transactions switch. */
-.report-group-scope {
-  display: flex;
-  margin: 8px 0 4px;
-  align-items: center;
-  gap: 10px;
-}
-.report-group-count {
-  color: var(--text-tertiary);
-  font-size: var(--type-meta);
-  font-variant-numeric: tabular-nums;
-}
+/* A report's lower card lists every transaction behind its Breakdown/Transactions switch. */
 .report-transactions-scroll {
   max-height: 520px;
-  margin-top: 4px;
-}
-.report-open-activity {
   margin-top: 4px;
 }

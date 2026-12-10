@@ -151,6 +151,27 @@ fn corrupted_primary_opens_read_only_backup_and_restores_without_discarding_orig
         )
         .unwrap();
     storage.commit_value(&id, snapshot.clone()).unwrap();
+    // Saved beside the log, so only a copy of the whole database carries them.
+    let statement = crate::database::BankStatement {
+        id: "statement-july".into(),
+        item_id: "item-synthetic".into(),
+        account_id: "plaid:checking".into(),
+        account_name: "Synthetic Checking".into(),
+        year: 2026,
+        month: 7,
+        date_posted: None,
+        fetched_at: "2026-08-01T12:00:00Z".into(),
+        bytes: 0,
+    };
+    storage
+        .save_bank_statement(&statement, &"a".repeat(64), b"%PDF-synthetic")
+        .unwrap();
+    storage
+        .save_market_sessions(&crate::summary::Closed {
+            sessions: vec![sessions::session_record("2026-10-06", 1)],
+            events: vec![],
+        })
+        .unwrap();
     let id = storage
         .stage(
             &uuid::Uuid::new_v4().to_string(),
@@ -181,16 +202,37 @@ fn corrupted_primary_opens_read_only_backup_and_restores_without_discarding_orig
         .is_err());
     assert!(storage.save_annotations(BTreeMap::new(), true).is_ok());
     assert_eq!(fs::read(&storage.path).unwrap(), b"synthetic corrupt state");
+    let kept = Database::open_read_only(&storage.backup_path())
+        .unwrap()
+        .log_summary()
+        .unwrap()
+        .changesets;
     let restored = storage.recover(true).unwrap();
     assert!(restored.get("recovery").is_none());
-    assert_eq!(load_database(&storage.path).unwrap().1.revision, 1);
-    assert!(fs::read_dir(&directory)
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(
-            |entry| entry.file_name().to_string_lossy().contains("retained-")
-                && fs::read(entry.path()).unwrap() == b"synthetic corrupt state"
-        ));
+    // The copy's state, at the next revision, as any restore saves it.
+    assert_eq!(load_database(&storage.path).unwrap().1.revision, 2);
+    // The chosen copy is installed whole: its log, with the restore after it, its bank
+    // statements, and its market sessions.
+    assert_eq!(storage.log_summary().unwrap().changesets, kept + 1);
+    assert_eq!(storage.bank_statement_ids().unwrap().len(), 1);
+    let day = |value: &str| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap();
+    assert_eq!(
+        storage
+            .database
+            .market_sessions(day("2026-10-01"), day("2026-10-09"))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        fs::read_dir(directory.join(crate::storage::generations::DIRECTORY))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(
+                |entry| entry.file_name().to_string_lossy().contains("retained-")
+                    && fs::read(entry.path()).unwrap() == b"synthetic corrupt state"
+            )
+    );
     drop(storage);
     assert!(Storage::new(directory.clone()).unwrap().recovery.is_none());
     fs::remove_dir_all(directory).unwrap();
@@ -209,7 +251,7 @@ fn recovery_without_a_valid_backup_requires_an_explicit_fresh_start() {
     assert!(storage.recover(false).is_ok());
     assert_eq!(storage.data.revision, 0);
     assert_eq!(
-        fs::read_dir(&directory)
+        fs::read_dir(directory.join(crate::storage::generations::DIRECTORY))
             .unwrap()
             .filter_map(Result::ok)
             .filter(|entry| entry.file_name().to_string_lossy().contains("retained-"))
@@ -264,6 +306,10 @@ fn confirmed_account_links_are_one_to_one() {
             {"plaidAccountId": "plaid:two", "snaptradeAccountId": "snaptrade:same", "description": "Candidate two"}
         ]);
     });
+    storage
+        .database
+        .checkpoint(&storage.data, change::Reason::Start)
+        .unwrap();
     storage
         .save_account_link("plaid:one".into(), Some("snaptrade:same".into()))
         .unwrap();
@@ -370,14 +416,16 @@ fn explicit_erasure_replaces_finance_state_and_removes_retained_copies() {
     storage.database.backup(&storage.backup_path()).unwrap();
     let retained = storage.path.with_extension("retained-test.sqlite3");
     fs::write(&retained, b"retained financial data").unwrap();
-    // A copy an old migration left behind, with its WAL file.
+    // A copy an old migration left behind, with its journal.
     let leftover = storage.path.with_extension("before-migration.sqlite3");
     fs::write(&leftover, b"leftover financial data").unwrap();
-    let leftover_wal = storage.path.with_extension("before-migration.sqlite3-wal");
+    let leftover_wal = storage
+        .path
+        .with_extension("before-migration.sqlite3-journal");
     fs::write(&leftover_wal, b"leftover journal").unwrap();
     let revision = storage.data.revision;
 
-    let snapshot = storage.erase().unwrap();
+    let snapshot = storage.erase(Vec::new()).unwrap();
 
     assert_eq!(snapshot["netWorth"], 0.0);
     assert_eq!(snapshot["revision"], revision + 1);
@@ -434,9 +482,41 @@ fn consecutive_small_edits_share_one_retained_copy_until_the_revision_changes() 
     );
     // A new revision always retains a fresh copy before the next edit.
     storage.data.revision += 1;
+    storage
+        .database
+        .checkpoint(&storage.data, change::Reason::Start)
+        .unwrap();
     edit(&mut storage, "third");
     assert_eq!(backup_annotations(&storage).len(), 2);
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn the_renderer_cannot_point_sync_at_another_calendar() {
+    use crate::settings::FinanceSettings;
+    let mut storage = Storage::new(directory().join("store")).unwrap();
+    let pointed = |id: Option<&str>| FinanceSettings {
+        calendar_sync: true,
+        calendar_id: id.map(str::to_owned),
+        ..Default::default()
+    };
+    storage
+        .save_settings(pointed(Some("calendar-other")), false)
+        .unwrap();
+    assert_eq!(storage.data.settings.calendar_id, None);
+    assert!(storage.data.settings.calendar_sync);
+    storage.save_calendar_id("calendar-brief".into()).unwrap();
+    for importing in [false, true] {
+        storage
+            .save_settings(pointed(Some("calendar-other")), importing)
+            .unwrap();
+        assert_eq!(
+            storage.data.settings.calendar_id.as_deref(),
+            Some("calendar-brief")
+        );
+    }
+    storage.save_settings(pointed(None), false).unwrap();
+    assert_eq!(storage.data.settings.calendar_id, None);
 }
 
 #[test]
@@ -516,7 +596,7 @@ fn settings_and_annotations_persist_apply_at_read_time_and_are_erased() {
         reopened.data.settings.spending_account_id.as_deref(),
         Some("plaid:card")
     );
-    let erased = reopened.erase().unwrap();
+    let erased = reopened.erase(Vec::new()).unwrap();
     assert!(erased["settings"]["spendingAccountId"].is_null());
     fs::remove_dir_all(directory).unwrap();
 }
@@ -816,7 +896,7 @@ fn a_repeated_read_reuses_the_derived_view_and_every_edit_is_visible_at_once() {
         true
     );
 
-    storage.erase().unwrap();
+    storage.erase(Vec::new()).unwrap();
     assert_eq!(
         storage.snapshot().unwrap()["settings"]["backgroundRefresh"],
         false
@@ -969,12 +1049,37 @@ fn portable_backup_round_trips_edits_and_invalid_restore_preserves_state() {
     drop(storage);
     let reopened = Storage::new(directory).unwrap();
     assert_eq!(reopened.data.settings, named("Travel"));
-    assert!(fs::read_dir(root.join("store")).unwrap().any(|entry| entry
+    assert!(fs::read_dir(
+        root.join("store")
+            .join(crate::storage::generations::DIRECTORY)
+    )
+    .unwrap()
+    .any(|entry| entry
         .unwrap()
         .file_name()
         .to_string_lossy()
         .contains("retained-")));
     drop(reopened);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_backup_restores_whatever_its_size() {
+    let root = directory();
+    let backup = root.join("large.sqlite3");
+    let mut storage = Storage::new(root.join("store")).unwrap();
+    storage.export_backup(&backup, None, None).unwrap();
+    // SQLite reads only the pages its header counts, so a sparse tail makes the file larger
+    // than any cap without writing to disk.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&backup)
+        .unwrap()
+        .set_len(600 * 1024 * 1024)
+        .unwrap();
+    storage.inspect_backup(&backup, None).unwrap();
+    storage.import_backup(&backup, None, None).unwrap();
+    drop(storage);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1037,5 +1142,23 @@ mod annotations;
 mod documents;
 mod generations;
 mod replay;
+mod scale;
 mod sessions;
 mod statements;
+
+#[test]
+fn a_panic_while_the_store_is_held_leaves_it_usable() {
+    let storage = std::sync::Mutex::new(Storage::new(directory()).unwrap());
+    let before = storage.lock().unwrap().read_view().unwrap();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = storage.lock().unwrap();
+        panic!("a command panicked");
+    }));
+    assert!(storage.is_poisoned());
+    let recovered = Storage::unpoisoned(&storage);
+    assert!(!storage.is_poisoned());
+    assert_eq!(
+        recovered.read_view().unwrap().snapshot.updated_at,
+        before.snapshot.updated_at
+    );
+}

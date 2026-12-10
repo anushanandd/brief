@@ -3,13 +3,9 @@ import type { AccountDetails } from "./AccountDetails";
 import type { CardChoice } from "./CardChoice";
 import type { CardRules } from "./CardRules";
 import type { CategoryReview } from "./CategoryReview";
-import type { ChapterChoice } from "./ChapterChoice";
 import type { DataFolder } from "./DataFolder";
-import type { ExplanationReview } from "./ExplanationReview";
 import type { ManualAccount } from "./ManualAccount";
 import type { Person } from "./Person";
-import type { PlannedChapter } from "./PlannedChapter";
-import type { Program } from "./Program";
 import type { RetirementProfile } from "./RetirementProfile";
 import type { TaxProfile } from "./TaxProfile";
 import type { TripCompanions } from "./TripCompanions";
@@ -46,7 +42,8 @@ accountClosedDates?: { [key in string]: string },
  */
 manualAccounts?: Array<ManualAccount>, hiddenBenefitIds: Array<string>, 
 /**
- * Request card statement details from Plaid Liabilities, a separately billed product.
+ * Request card statement details from Plaid Liabilities: free on Plaid's Trial plan, a
+ * monthly charge per connection on a paid one.
  */
 plaidLiabilities: boolean, 
 /**
@@ -99,13 +96,10 @@ taxProfile?: TaxProfile,
  */
 retirement?: RetirementProfile, 
 /**
- * Request Plaid Investments Transactions, a separately billed subscription per connection.
+ * Request Plaid Investments Transactions: free on Plaid's Trial plan, a monthly charge per
+ * connection on a paid one.
  */
 plaidInvestmentTransactions: boolean, 
-/**
- * Request Plaid Recurring Transactions, a separately billed subscription per connection.
- */
-plaidRecurring: boolean, 
 /**
  * Read Apple Wallet's records on this Mac. Off until turned on.
  */
@@ -125,35 +119,12 @@ tripCompanions?: Array<TripCompanions>,
  */
 dataFolder?: DataFolder, 
 /**
- * Your word on detected chapters: confirmed or dismissed, with any title and dates.
- */
-chapters?: Array<ChapterChoice>, 
-/**
- * Chapters you planned ahead, such as moving out, with their expected monthly costs.
- */
-plannedChapters?: Array<PlannedChapter>, 
-/**
- * Your word on Suggested explanations, by explanation id. A dismissal is kept so Brief
- * never asks twice.
- */
-explanationReviews?: { [key in string]: ExplanationReview }, 
-/**
  * Your answers to suggested categories, by transaction id. A rejected category is never
  * suggested for that transaction again and counts against it for the merchant; a kept one
  * is saved as your category, so here it only feeds the detector's precision.
  */
-categoryReviews?: { [key in string]: CategoryReview }, 
+categoryReviews?: { [key in string]: CategoryReview }, research: boolean, 
 /**
- * Program rules you approved from research, with their citations.
- */
-programs?: Array<Program>, 
-/**
- * Opt-in web research: generic queries from public names, each logged, only when on.
- */
-research: boolean, 
-/**
- * An Ollama model on this Mac that reads long documents whole, such as an earnings
- * release; unset leaves reading to Apple Intelligence and rules. Reached only on the
- * loopback address, so nothing leaves the Mac.
+ * Unused since Ollama was removed; it goes with Phase 3's storage changes.
  */
 localModel?: string, };

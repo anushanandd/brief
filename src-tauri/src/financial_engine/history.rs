@@ -46,6 +46,21 @@ pub(super) fn holding_history(
         .collect()
 }
 
+/// The last of `points` dated on or before `date`, as a scan back from the end finds it; a binary
+/// search when `sorted` says the points are in date order.
+pub(super) fn last_on_or_before<'a, T>(
+    points: &'a [T],
+    sorted: bool,
+    date: &str,
+    day: impl Fn(&T) -> &str,
+) -> Option<&'a T> {
+    if sorted {
+        points[..points.partition_point(|point| day(point) <= date)].last()
+    } else {
+        points.iter().rev().find(|point| day(point) <= date)
+    }
+}
+
 /// Sums value histories from the earliest date any of them starts. Each history counts from its
 /// first point, carrying its last value across dates it skips, so one late-starting account or
 /// holding doesn't cut the total's history short. A history of today's value alone says nothing
@@ -60,17 +75,18 @@ pub(super) fn combine_value_histories(
         .iter()
         .flat_map(|history| history.iter().map(|point| point.0.clone()))
         .collect::<BTreeSet<_>>();
+    let sorted = histories
+        .iter()
+        .map(|history| history.is_sorted_by_key(|point| &point.0))
+        .collect::<Vec<_>>();
     dates
         .into_iter()
         .map(|date| {
             let value = histories
                 .iter()
-                .filter_map(|history| {
-                    history
-                        .iter()
-                        .rev()
-                        .find(|point| point.0 <= date)
-                        .map(|point| point.1)
+                .zip(&sorted)
+                .filter_map(|(history, &sorted)| {
+                    last_on_or_before(history, sorted, &date, |point| &point.0).map(|point| point.1)
                 })
                 .sum();
             (date, rounded(value))
@@ -104,11 +120,35 @@ pub(super) fn with_flow_points(
     filled.into_iter().collect()
 }
 
+/// The longest gap between one statement's last day and the next one's first that still
+/// counts as unbroken history.
+const STATEMENT_GAP_DAYS: i64 = 45;
+
+/// The first day of the statements that run unbroken back from `start`: a statement joins when
+/// it ends within `STATEMENT_GAP_DAYS` of the earliest day joined so far. Earlier statements
+/// leave out flows nobody reported, so the balance line doesn't reach them.
+// shortcut: an account with no activity for more than 45 days reads as a gap and stops history
+// there; upgrade when a statement's own period dates are read.
+fn chained_start(start: NaiveDate, spans: &[(NaiveDate, NaiveDate)]) -> NaiveDate {
+    let mut start = start;
+    loop {
+        let earlier = spans
+            .iter()
+            .filter(|(_, through)| *through + Duration::days(STATEMENT_GAP_DAYS) >= start)
+            .map(|(from, _)| *from)
+            .fold(start, NaiveDate::min);
+        if earlier == start {
+            return start;
+        }
+        start = earlier;
+    }
+}
+
 pub(super) fn reconstructed_plaid_histories(
     accounts: &[PlaidAccount],
     transactions: &[PlaidTransaction],
     history_starts: &BTreeMap<String, String>,
-    imported_starts: &BTreeMap<String, NaiveDate>,
+    statement_spans: &BTreeMap<String, Vec<(NaiveDate, NaiveDate)>>,
     today: NaiveDate,
 ) -> BTreeMap<String, Vec<(String, Decimal)>> {
     let earliest_allowed = today - Duration::days(729);
@@ -125,17 +165,21 @@ pub(super) fn reconstructed_plaid_histories(
                 .or_else(|| {
                     transactions
                         .iter()
-                        .filter(|transaction| transaction.account_id == account.account_id)
+                        .filter(|transaction| {
+                            transaction.account_id == account.account_id
+                                && !transaction.transaction_id.starts_with("statement:")
+                        })
                         .filter_map(plaid_posted_date)
                         .filter_map(|date| NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok())
                         .min()
                 })
                 .unwrap_or(today)
                 .clamp(earliest_allowed, today);
-            // Imported statements extend history past Plaid's window.
-            let start = imported_starts
+            // Imported statements extend history past Plaid's window while they run unbroken.
+            let start = statement_spans
                 .get(&account.account_id)
-                .map_or(start, |imported| start.min(*imported));
+                .map_or(start, |spans| chained_start(start, spans))
+                .max(today - Duration::days(MAX_HISTORY_DAYS));
             let mut effects = BTreeMap::new();
             for transaction in transactions.iter().filter(|transaction| {
                 transaction.account_id == account.account_id && !transaction.pending
@@ -289,12 +333,6 @@ fn point_values(points: &[Point]) -> impl Iterator<Item = (String, Decimal)> + '
         .filter_map(|point| Some((iso_date(Some(&point.date))?, decimal_f64(point.value)?)))
 }
 
-/// The latest 730 of these dated values.
-fn latest(values: BTreeMap<String, Decimal>) -> Vec<(String, Decimal)> {
-    let skip = values.len().saturating_sub(730);
-    values.into_iter().skip(skip).collect()
-}
-
 fn points(values: Vec<(String, Decimal)>) -> Vec<Point> {
     values
         .into_iter()
@@ -325,7 +363,6 @@ pub(super) fn merged_net_worth_history(
             history.insert(date, seen);
         }
     }
-    let history = latest(history);
     let has_estimates = history
         .iter()
         .any(|(date, _)| !observed_dates.contains(date));
@@ -356,7 +393,8 @@ pub(super) fn observed_history(
     if fresh {
         observations.insert(calendar_date.to_string(), rounded(current));
     }
-    points(latest(observations))
+    // Every observation is kept (PRINCIPLES: recorded history is appended, never rewritten).
+    points(observations.into_iter().collect())
 }
 
 pub(super) fn snapshot_change(

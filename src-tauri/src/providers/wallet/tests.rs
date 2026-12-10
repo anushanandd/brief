@@ -234,9 +234,9 @@ fn store() -> Store {
         "Transaction",
         archive(&[
             ("cardType", wrapped_text("digital")),
-            ("merchantCity", wrapped_text("Sevilla")),
-            ("merchantState", wrapped_text("ESP")),
-            ("merchantRawCountry", wrapped_text("ESP")),
+            ("merchantCity", wrapped_text("Lyon")),
+            ("merchantState", wrapped_text("FRA")),
+            ("merchantRawCountry", wrapped_text("FRA")),
         ]),
     );
     connection
@@ -324,9 +324,66 @@ fn abroad_keeps_the_charged_currency_and_ignores_a_country_printed_as_a_region()
         })
     );
     let place = abroad.place.as_ref().unwrap();
-    assert_eq!(place.city.as_deref(), Some("Sevilla"));
+    assert_eq!(place.city.as_deref(), Some("Lyon"));
     assert_eq!(place.region, None);
-    assert_eq!(place.country.as_deref(), Some("ES"));
+    assert_eq!(place.country.as_deref(), Some("FR"));
+}
+
+#[test]
+fn the_phone_outranks_a_billing_city_and_a_store_maps_confused_it_with() {
+    let store = store();
+    let connection = Connection::open(&store.0).unwrap();
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO maps_merchant VALUES (6, 'Other Hall', '+1 555 0199', 'https://other.test',
+               28.06, -82.40,
+               '{{\"street\":\"1 Far St\",\"city\":\"Tampa\",\"state\":\"FL\",\"ISOCountryCode\":\"US\"}}');
+             INSERT INTO payment_transaction VALUES
+               (104, 'laundry', 1, 12500, 'USD', {laundry}, NULL, 1, 0, 1, 'Example Laundry',
+                'example laundry', 7211, 'Salt Lake City', 'UT', 40.70, -111.90, NULL, NULL, NULL, NULL),
+               (105, 'confused', 1, 12500, 'USD', {laundry}, NULL, 1, 0, 1, 'Example Laundry',
+                'example laundry', 7211, 'Salt Lake City', 'UT', 40.70, -111.90, NULL, NULL, NULL, 6),
+               (106, 'transit', 1, 280, 'USD', {laundry}, NULL, 1, 0, 1, 'Example Transit',
+                'example transit', 4111, NULL, NULL, 0.0, 0.0, NULL, NULL, NULL, NULL);",
+            laundry = apple(2025, 4, 24, 18),
+        ))
+        .unwrap();
+    for (id, city) in [
+        ("laundry", "PLAINVIEW"),
+        ("confused", "PLAINVIEW"),
+        ("transit", "EXAMPLE.GOV.UK/CP"),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO cloud_store_record VALUES (?1, 'Transaction', ?2)",
+                rusqlite::params![
+                    id,
+                    archive(&[
+                        ("merchantCity", wrapped_text(city)),
+                        ("merchantRawCountry", wrapped_text("USA")),
+                    ])
+                ],
+            )
+            .unwrap();
+    }
+    let data = read_store(&store.0, now()).unwrap();
+    // The network prints the merchant's billing city; the phone was in Salt Lake City.
+    let laundry = row(&data, "laundry").place.as_ref().unwrap();
+    assert_eq!(laundry.city.as_deref(), Some("Salt Lake City"));
+    assert_eq!(laundry.region.as_deref(), Some("UT"));
+    assert!(laundry.device);
+    // A store Maps matched far from the phone is another business, name and all.
+    let confused = row(&data, "confused");
+    assert_eq!(confused.merchant.as_deref(), Some("Example Laundry"));
+    assert_eq!(confused.phone, None);
+    let place = confused.place.as_ref().unwrap();
+    assert_eq!(place.city.as_deref(), Some("Salt Lake City"));
+    assert_eq!(place.street, None);
+    assert_eq!((place.lat, place.lon), (Some(40.70), Some(-111.90)));
+    // Without the phone, the network's city stands, unless it is a web address.
+    assert_eq!(row(&data, "transit").place.as_ref().unwrap().city, None);
+    // A mapped store beside the phone vouches for where the cardholder was.
+    assert!(row(&data, "tap").place.as_ref().unwrap().device);
 }
 
 #[test]
@@ -494,4 +551,36 @@ fn a_later_read_of_the_same_records_is_nothing_new() {
     assert!(saved.same_records(&next));
     next.rows.first_mut().unwrap().amount += 1;
     assert!(!saved.same_records(&next));
+}
+
+#[test]
+fn a_write_to_the_wal_counts_as_changed() {
+    let folder = std::env::temp_dir().join(format!("wallet-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("passes23.sqlite");
+    let written = |path: &Path, day: u32| {
+        let at = Utc.with_ymd_and_hms(2026, 10, day, 12, 0, 0).unwrap();
+        std::fs::File::create(path)
+            .unwrap()
+            .set_modified(at.into())
+            .unwrap();
+    };
+    let read_at = Utc
+        .with_ymd_and_hms(2026, 10, 15, 12, 0, 0)
+        .unwrap()
+        .to_rfc3339();
+    written(&path, 1);
+    // No write-ahead file is fine.
+    assert!(!store_changed_since(&path, Some(&read_at)));
+    written(&folder.join("passes23.sqlite-wal"), 20);
+    assert!(store_changed_since(&path, Some(&read_at)));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn amounts_round_to_cents_halves_away_from_zero() {
+    // Wallet stores four decimal places.
+    assert_eq!(dollars(123_450), 12.35);
+    assert_eq!(dollars(-123_450), -12.35);
+    assert_eq!(dollars(123_449), 12.34);
 }

@@ -8,8 +8,10 @@ import {
   holdingSessions,
   visibleHoldingChartPoints,
   holdingChartTime,
+  holdingPeriodChange,
   holdingRangeChange,
   holdingChartEnd,
+  holdingWindowCovered,
   reduceHoldingChart,
   type HoldingChartState,
 } from './holding-prices'
@@ -77,7 +79,7 @@ const state = (
   history: history(bars, options),
 })
 
-it('cold overnight history retains daytime and overnight executions and their gaps', () => {
+it('cold overnight history retains daytime and overnight executions', () => {
   const points = holdingChartPoints(
     state([
       bar(now - 36000),
@@ -87,7 +89,6 @@ it('cold overnight history retains daytime and overnight executions and their ga
     ]),
   )
   expect(points.map((point) => point.value)).toEqual([100, 101, 102, 103])
-  expect(points.map((point) => point.breakBefore)).toEqual([false, false, true, true])
   expect(points[0]?.time).toBe(now - 35940)
 })
 
@@ -196,9 +197,7 @@ it('coarser ranges never mix minute samples with daily or multi-minute closes', 
   const daily = { ...bar(now - 86400), endTime: now - 28800 }
   const initial = state([daily], { resolution: 86400, range: 31536000, feeds: ['sip'] })
   initial.bars = [{ ...bar(now - 120, 200), receivedAt: now * 1000 }]
-  expect(holdingChartPoints(initial)).toEqual([
-    { time: daily.endTime, value: 100, breakBefore: false },
-  ])
+  expect(holdingChartPoints(initial)).toEqual([{ time: daily.endTime, value: 100 }])
 })
 
 it('suppresses unsupported changes, never interpolating a missing left boundary', () => {
@@ -304,7 +303,7 @@ it('anchors a closed Day view to the last observed day, never shifting an open o
   expect(holdingRangeChange({ ...closed, historyError: 'Failed' }, points, sunday)).toBeUndefined()
 })
 
-it('restores only matching same-day canonical history as saved, without live observations', () => {
+it('restores only matching canonical history as saved, without live observations', () => {
   const saved = history([bar(now - 60), bar(now)], { fetchedAt: now * 1000 })
   const preview = cachedHoldingPreview(saved, 'TEST', 86400, now * 1000 + 1000)
   expect(preview.history?.cached).toBe(true)
@@ -315,8 +314,22 @@ it('restores only matching same-day canonical history as saved, without live obs
   expect(holdingRangeChange(preview, holdingChartPoints(preview), now)).toBeUndefined()
   expect(cachedHoldingPreview(saved, 'OTHER', 86400, now * 1000).history).toBeUndefined()
   expect(cachedHoldingPreview(saved, 'TEST', 0, now * 1000).history).toBeUndefined()
-  expect(cachedHoldingPreview(saved, 'TEST', 86400, (now + 86400) * 1000).history).toBeUndefined()
+  // An earlier day's copy stands in, marked saved, until today's arrives.
+  expect(cachedHoldingPreview(saved, 'TEST', 86400, (now + 3 * 86400) * 1000).history?.cached).toBe(
+    true,
+  )
   expect(cachedHoldingPreview(saved, 'TEST', 86400, now * 1000 - 1).history).toBeUndefined()
+})
+
+it('reads a warmed neighbor’s history only when its chart opens', () => {
+  const saved = history([bar(now - 60), bar(now)], { fetchedAt: now * 1000 })
+  const event = { kind: 'history', ...identity, history: saved, startedAt: 0 }
+  const preview = cachedHoldingPreview({ event }, 'TEST', 86400, now * 1000)
+  expect(preview.history?.cached).toBe(true)
+  expect(holdingChartPoints(preview)).toHaveLength(2)
+  expect(cachedHoldingPreview({ event }, 'TEST', 0, now * 1000).history).toBeUndefined()
+  const malformed = { event: { ...event, history: { ...saved, bars: 'none' } } }
+  expect(cachedHoldingPreview(malformed, 'TEST', 86400, now * 1000).history).toBeUndefined()
 })
 
 it('retains an explicitly saved comparison at its verified endpoint and clears it on correction', () => {
@@ -363,7 +376,7 @@ it('retains an explicitly saved comparison at its verified endpoint and clears i
   expect(holdingRangeChange(corrected, holdingChartPoints(corrected), now)).toBeUndefined()
 })
 
-it('compresses the weekend while preserving real timestamps, feed boundaries and DST', () => {
+it('compresses the weekend while preserving real timestamps and DST', () => {
   const friday = t('2026-03-06T21:00:00Z')
   const sunday = t('2026-03-09T00:01:00Z')
   const h = history([bar(friday - 60), bar(sunday - 60, 101, 'boats')], {
@@ -380,28 +393,10 @@ it('compresses the weekend while preserving real timestamps, feed boundaries and
   expect(axis.gaps).toHaveLength(1)
   expect(axis.toDisplay(sunday) - axis.toDisplay(friday)).toBe(4 * 3600 + 120)
   expect(axis.toActual(axis.toDisplay(sunday))).toBe(sunday)
-  expect(axis.points[1]?.breakBefore).toBe(true)
   expect(points[1]?.time).toBe(sunday)
   expect(
     holdingSessions(h).find((session) => session.start === t('2026-03-09T13:30:00Z'))?.label,
   ).toBe('Open')
-})
-
-it('connects only fully fetched same-feed history and leaves unknown/live gaps visible', () => {
-  const bars = [bar(now - 3600), bar(now - 1800)]
-  const h = history(bars, { calendar: [{ date: '2026-09-16', open: 34200, close: 57600 }] })
-  expect(holdingChartPoints({ history: h, bars: [] })[1]?.breakBefore).toBe(false)
-  expect(
-    holdingChartPoints({ history: h, bars: [], historyError: 'Correction pending' })[1]
-      ?.breakBefore,
-  ).toBe(true)
-  expect(
-    holdingChartPoints({ history: { ...h, calendar: undefined }, bars: [] })[1]?.breakBefore,
-  ).toBe(true)
-  expect(
-    holdingChartPoints({ history: h, bars: [{ ...bar(now - 60), receivedAt: now * 1000 }] }).at(-1)
-      ?.breakBefore,
-  ).toBe(true)
 })
 
 it('honors early closes, holidays and preserves unexpected observations inside closures', () => {
@@ -422,7 +417,6 @@ it('honors early closes, holidays and preserves unexpected observations inside c
   expect(holdingSessions(h)[2]?.end).toBe(first)
   expect(axis.toDisplay(end) - axis.toDisplay(first)).toBe(7.5 * 3600)
   expect(axis.toActual(axis.toDisplay(first))).toBe(first)
-  expect(axis.points[1]?.breakBefore).toBeFalsy()
   const unexpected = [...points, { time: first + 86400, value: 102 }].toSorted(
     (a, b) => a.time - b.time,
   )
@@ -496,4 +490,113 @@ it('keeps ordinary candle bodies wide when the last candle is only one minute ol
     const before = result.candles[index - 1]
     if (before) expect(before.time + before.width!).toBeLessThanOrEqual(candle.time)
   })
+})
+
+it('measures a period from a session close to the latest close, and the move since on its own', () => {
+  const days = ['2026-11-11', '2026-11-12', '2026-11-13'].map((date) => ({
+    date,
+    open: 34200,
+    close: 57600,
+  }))
+  // Each regular session's last minute ends at 4:00 PM in New York, 21:00 UTC in November.
+  const closing = (date: string, close: number) => bar(t(`${date}T20:59:00Z`), close)
+  const bars = [
+    closing('2026-11-11', 100),
+    closing('2026-11-12', 90),
+    bar(t('2026-11-13T19:58:00Z'), 85),
+    closing('2026-11-13', 80),
+    bar(t('2026-11-13T22:00:00Z'), 76),
+  ]
+  const week = state(bars, { calendar: days, range: 7 * 86400 })
+  const points = holdingChartPoints(week)
+  // After hours: the period ends at the close, and the later trade is its own figure.
+  expect(holdingPeriodChange(week, points, t('2026-11-13T23:00:00Z'), '2026-11-11')).toEqual({
+    change: -20,
+    percent: -20,
+    extended: { change: -4, percent: -5, label: 'After hours' },
+  })
+  // While the session trades, the latest price ends the period.
+  expect(holdingPeriodChange(week, points, t('2026-11-13T20:00:00Z'), '2026-11-11')).toEqual({
+    change: -15,
+    percent: -15,
+  })
+  // A period starting on the latest session starts from the one before, as the summary's does.
+  expect(holdingPeriodChange(week, points, t('2026-11-14T15:00:00Z'), '2026-11-13')).toMatchObject({
+    change: -10,
+    extended: { change: -4 },
+  })
+  // A start before the history leaves the trailing span to measure.
+  expect(holdingPeriodChange(week, points, t('2026-11-13T23:00:00Z'), '2026-11-01')).toBeUndefined()
+})
+
+// Weekday sessions for over a year through mid-November, with Labor Day closed.
+const tradingDays = Array.from({ length: 440 }, (_, index) =>
+  new Date(Date.UTC(2025, 8, 1 + index, 12)).toISOString().slice(0, 10),
+).filter(
+  (date) =>
+    new Date(`${date}T12:00:00Z`).getUTCDay() % 6 && !['2025-09-01', '2026-09-07'].includes(date),
+)
+function dailyHistory(): HoldingPriceHistory {
+  const calendar = tradingDays.map((date) => ({ date, open: 34200, close: 57600 }))
+  const base = history([], { range: 0, resolution: 86400, calendar })
+  const bars = holdingSessions(base)
+    .filter((session) => session.kind === 'regular')
+    .map((session, index) => ({ ...bar(session.start - 34200, 100 + index), endTime: session.end }))
+  return { ...base, bars }
+}
+
+it.each([7, 30, 90, 365])(
+  'moves a scrolled %s-day window the same width for each session, at one span',
+  (days) => {
+    const range = days * 86400
+    const h = dailyHistory()
+    const all = holdingChartPoints({ history: h, bars: [] })
+    // Each step ends a session earlier, at the end of its day, as a scrolled-back chart does.
+    const views = tradingDays.slice(-14, -1).map((date) => {
+      const end = t(`${date}T12:00:00Z`) + 43199
+      return holdingChartTimeline(h, all, end, range)
+    })
+    expect(new Set(views.map((view) => view.span)).size).toBe(1)
+    // A time sits at one display time whichever window is drawn, so a chart can slide between.
+    const traded = all.at(-30)!.time
+    expect(new Set(views.map((view) => view.toDisplay(traded))).size).toBe(1)
+    // How far the last close of each window moves when the next session comes into view.
+    const widths = views.slice(1).map((later, index) => {
+      const earlier = views[index]!
+      const time = all.findLast((point) => point.time <= earlier.toActual(earlier.end))!.time
+      return earlier.position(time) - later.position(time)
+    })
+    for (const width of widths) expect(width).toBeCloseTo(widths[0]!, 6)
+    expect(widths[0]).toBeGreaterThan(0)
+  },
+)
+
+it('builds a whole history’s candles, placed the same whatever window is drawn', () => {
+  const h = dailyHistory()
+  const current = { history: h, bars: [] }
+  const all = holdingChartPoints(current)
+  const latest = all.at(-1)!.time
+  const [earlier, later] = [-60, -2].map((back) =>
+    holdingChartTimeline(h, all, all.at(back)!.time + 3600, 30 * 86400),
+  )
+  const candles = holdingChartCandles(current, earlier!, latest, 30 * 86400).candles
+  expect(candles).toHaveLength(all.length)
+  expect(holdingChartCandles(current, later!, latest, 30 * 86400).candles).toEqual(candles)
+})
+
+it('covers a window ending earlier only while the history reaches past its left edge', () => {
+  const h = dailyHistory()
+  const all = holdingChartPoints({ history: h, bars: [] })
+  const end = (date: string) => t(`${date}T12:00:00Z`) + 43199
+  const month = 30 * 86400
+  expect(holdingWindowCovered(h, all, end(tradingDays.at(-5)!), month)).toBe(true)
+  // A month's window is 21 sessions, so 25 of them cover one ending today, not 9 sessions back.
+  const recent = all.slice(-25)
+  expect(holdingWindowCovered(h, recent, end(tradingDays.at(-1)!), month)).toBe(true)
+  expect(holdingWindowCovered(h, recent, end(tradingDays.at(-10)!), month)).toBe(false)
+})
+
+it('reads a history once for its sessions', () => {
+  const h = dailyHistory()
+  expect(holdingSessions(h)).toBe(holdingSessions(h))
 })

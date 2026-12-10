@@ -36,6 +36,10 @@ pub enum PeriodState {
 pub struct BenefitPeriod {
     pub start: NaiveDate,
     pub end: NaiveDate,
+    /// The month columns it spans in its start year's row, January as 0; one that ends in a
+    /// later year runs through December.
+    pub first_month: u32,
+    pub last_month: u32,
     /// "Jan", "Q3", "Jul – Dec", "2026", or the dates of a period cut short.
     pub label: String,
     pub cap: f64,
@@ -107,6 +111,8 @@ pub struct CardBenefitYear {
     #[serde(flatten)]
     pub totals: BenefitYear,
     pub for_others: f64,
+    /// What it captured less what landed on purchases for someone else.
+    pub for_you: f64,
 }
 
 /// Each year from the first period through this one, over the benefits shown that year: not
@@ -151,8 +157,10 @@ pub fn card_years(
                     })
                     .map(|item| item.amount),
             );
+            let totals = year_totals(rows, year);
             CardBenefitYear {
-                totals: year_totals(rows, year),
+                for_you: from_minor(minor_units(totals.captured) - minor_units(for_others)),
+                totals,
                 for_others,
             }
         })
@@ -504,6 +512,12 @@ impl RuleSet {
         BenefitPeriod {
             start: period.start,
             end: period.end,
+            first_month: period.start.month0(),
+            last_month: if period.end.year() > period.start.year() {
+                11
+            } else {
+                period.end.month0()
+            },
             label: label(period),
             cap: period.cap,
             credited,

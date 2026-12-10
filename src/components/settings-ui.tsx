@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react'
 import type { ComponentPropsWithoutRef, ReactNode } from 'react'
 
 import { errorMessage } from '../lib/errors'
@@ -116,13 +116,11 @@ export function SettingsBlock({
   title,
   description,
   action,
-  mark,
   children,
   className,
 }: {
   id: string
   title: string
-  mark?: ReactNode
   description?: ReactNode
   action?: ReactNode
   children?: ReactNode
@@ -138,23 +136,11 @@ export function SettingsBlock({
       hidden={useItemHidden(id)}
     >
       <div className="settings-block-header">
-        <span className={mark ? 'settings-control-lead' : 'settings-control-copy'}>
-          {mark}
-          {mark ? (
-            <span className="settings-control-copy">
-              <strong id={`${id}-title`}>
-                <SettingsHighlight text={title} />
-              </strong>
-              {description ? <small>{description}</small> : null}
-            </span>
-          ) : (
-            <>
-              <strong id={`${id}-title`}>
-                <SettingsHighlight text={title} />
-              </strong>
-              {description ? <small>{description}</small> : null}
-            </>
-          )}
+        <span className="settings-control-copy">
+          <strong id={`${id}-title`}>
+            <SettingsHighlight text={title} />
+          </strong>
+          {description ? <small>{description}</small> : null}
         </span>
         {action ? <span className="settings-control-action">{action}</span> : null}
       </div>
@@ -191,6 +177,50 @@ export function SettingsSwitch({
   )
 }
 
+/**
+ * A text field that saves once, on blur or Return, instead of on every keystroke. What was
+ * typed stays until a save that returns a promise lands, so a failed save loses nothing.
+ * Escape drops a draft and keeps the dialog around it open.
+ */
+export function CommittedInput({
+  value,
+  onCommit,
+  ...props
+}: Omit<ComponentPropsWithoutRef<'input'>, 'value' | 'onChange'> & {
+  value: string
+  onCommit: (value: string) => Promise<boolean> | void
+}) {
+  const [draft, setDraft] = useState<string>()
+  // The draft being saved, so Return and the blur after it save once.
+  const saving = useRef<string>(undefined)
+  const commit = () => {
+    if (draft === undefined || draft === saving.current) return
+    const saved = draft.trim() === value ? undefined : onCommit(draft.trim())
+    if (!saved) return setDraft(undefined)
+    saving.current = draft
+    void saved.then((landed) => {
+      saving.current = undefined
+      if (landed) setDraft((current) => (current === draft ? undefined : current))
+    })
+  }
+  return (
+    <input
+      {...props}
+      value={draft ?? value}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') commit()
+        if (event.key === 'Escape' && draft !== undefined) {
+          event.preventDefault()
+          event.stopPropagation()
+          setDraft(undefined)
+        }
+      }}
+    />
+  )
+}
+
 /** Section-scoped reset with an in-app confirmation (window.confirm cancels in WebKit). */
 export function SettingsResetButton({
   section,
@@ -208,13 +238,6 @@ export function SettingsResetButton({
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const trigger = useRef<HTMLButtonElement>(null)
-  const cancel = useRef<HTMLButtonElement>(null)
-  const returnFocus = useRef(false)
-  useEffect(() => {
-    if (confirming) cancel.current?.focus({ preventScroll: true })
-    else if (returnFocus.current) trigger.current?.focus({ preventScroll: true })
-    returnFocus.current = false
-  }, [confirming])
   if (!confirming)
     return (
       <Button
@@ -229,45 +252,112 @@ export function SettingsResetButton({
       </Button>
     )
   return (
-    <span className="settings-reset-confirmation" role="group" aria-label={`Reset ${section}`}>
-      <small role={error ? 'alert' : undefined}>
+    <InlineConfirm
+      label={`Reset ${section}`}
+      className="settings-reset-confirmation"
+      pending={pending}
+      onCancel={() => {
+        setError('')
+        setConfirming(false)
+      }}
+      returnFocus={() => trigger.current}
+      actions={
+        <Button
+          icon={RotateCcw}
+          size="compact"
+          variant="destructive"
+          aria-busy={pending || undefined}
+          disabled={pending}
+          onClick={() => {
+            if (keys) return clearSettingsPreferences(keys)
+            setPending(true)
+            setError('')
+            void onReset()
+              .then(() => setConfirming(false))
+              .catch((reason) => setError(errorMessage(reason)))
+              .finally(() => setPending(false))
+          }}
+        >
+          {pending ? 'Resetting…' : 'Reset'}
+        </Button>
+      }
+    >
+      <p role={error ? 'alert' : undefined}>
         {error || (detail ?? `Restore ${section} defaults?`)}
-      </small>
-      <Button
-        ref={cancel}
-        icon={X}
-        size="compact"
-        disabled={pending}
-        onClick={() => {
-          returnFocus.current = true
-          setError('')
-          setConfirming(false)
-        }}
-      >
-        Cancel
-      </Button>
-      <Button
-        icon={RotateCcw}
-        size="compact"
-        variant="destructive"
-        aria-busy={pending || undefined}
-        disabled={pending}
-        onClick={() => {
-          if (keys) return clearSettingsPreferences(keys)
-          setPending(true)
-          setError('')
-          void onReset()
-            .then(() => {
-              returnFocus.current = true
-              setConfirming(false)
-            })
-            .catch((reason) => setError(errorMessage(reason)))
-            .finally(() => setPending(false))
-        }}
-      >
-        {pending ? 'Resetting…' : 'Reset'}
-      </Button>
-    </span>
+      </p>
+    </InlineConfirm>
+  )
+}
+
+/**
+ * An in-app confirmation under the control that opened it (window.confirm cancels in WebKit):
+ * Cancel takes focus as it opens, Escape cancels, and focus goes back to `returnFocus` when it
+ * closes, since the control that opened it has often been replaced in the meantime.
+ */
+export function InlineConfirm({
+  label,
+  labelledBy,
+  id,
+  className,
+  pending = false,
+  onCancel,
+  returnFocus,
+  actions,
+  children,
+}: {
+  label?: string
+  labelledBy?: string
+  id?: string
+  className?: string
+  /** An action is running: Cancel and Escape wait for it. */
+  pending?: boolean
+  onCancel: () => void
+  returnFocus: () => HTMLElement | null | undefined
+  /** The buttons after Cancel. */
+  actions: ReactNode
+  children: ReactNode
+}) {
+  const group = useRef<HTMLDivElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  const restore = useRef(returnFocus)
+  useLayoutEffect(() => {
+    restore.current = returnFocus
+  })
+  useLayoutEffect(() => {
+    cancel.current?.focus({ preventScroll: true })
+    const node = group.current
+    return () => {
+      if (!node?.contains(document.activeElement)) return
+      // After the commit, once removal has dropped focus to the body, and only then.
+      queueMicrotask(() => {
+        if (document.activeElement && document.activeElement !== document.body) return
+        restore.current()?.focus({ preventScroll: true })
+      })
+    }
+  }, [])
+  return (
+    <div
+      ref={group}
+      id={id}
+      className={`connection-confirmation${className ? ` ${className}` : ''}`}
+      role="group"
+      aria-label={label}
+      aria-labelledby={labelledBy}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        if (!pending) onCancel()
+      }}
+    >
+      {children}
+      <div>
+        <Button ref={cancel} icon={X} size="compact" disabled={pending} onClick={onCancel}>
+          Cancel
+        </Button>
+        {actions}
+      </div>
+    </div>
   )
 }
 

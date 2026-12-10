@@ -1,4 +1,4 @@
-//! Transaction categories, duplicate detection, and month spending.
+//! Transaction categories and duplicate detection.
 use super::*;
 
 pub(super) fn possible_duplicate(
@@ -174,59 +174,6 @@ pub(super) fn category_name(
     }
 }
 
-/// This month's posted spending by category, largest first; a split counts each part under
-/// its own category.
-pub(super) fn spending(transactions: &[Transaction], month_start: NaiveDate) -> Spending {
-    let mut by_category = BTreeMap::<String, Decimal>::new();
-    for transaction in transactions {
-        let Some(date) = iso_date(transaction.posted_on.as_deref())
-            .and_then(|posted| NaiveDate::parse_from_str(&posted, "%Y-%m-%d").ok())
-        else {
-            continue;
-        };
-        let spent = transaction
-            .classification
-            .as_ref()
-            .is_some_and(|classification| classification.spending);
-        if date < month_start || !spent {
-            continue;
-        }
-        for (category, amount) in transaction.parts() {
-            *by_category.entry(category.to_owned()).or_default() +=
-                decimal_f64(amount).unwrap_or_default().abs();
-        }
-    }
-    let month_total = by_category.values().copied().sum::<Decimal>();
-    let mut categories = by_category.into_iter().collect::<Vec<_>>();
-    categories.sort_by_key(|(_, value)| std::cmp::Reverse(*value));
-    Spending {
-        month_total: money(month_total),
-        categories: categories
-            .into_iter()
-            .enumerate()
-            .map(|(index, (name, value))| {
-                let lower = name.to_ascii_lowercase();
-                let color = if lower.contains("food") || lower.contains("dining") {
-                    "#c9684b"
-                } else {
-                    SPENDING_COLORS[index % SPENDING_COLORS.len()]
-                };
-                let percent = if month_total.is_zero() {
-                    Decimal::ZERO
-                } else {
-                    value / month_total * Decimal::ONE_HUNDRED
-                };
-                Allocation {
-                    name,
-                    value: money(value),
-                    percent: money(percent),
-                    color: color.into(),
-                }
-            })
-            .collect(),
-    }
-}
-
 /// A Plaid transaction as the snapshot shows it, or `None` without a posted date. Fields
 /// Plaid left empty are left out.
 pub(super) fn plaid_transaction(
@@ -234,11 +181,12 @@ pub(super) fn plaid_transaction(
     account_names: &BTreeMap<&str, String>,
 ) -> Option<Transaction> {
     let posted_date = plaid_posted_date(&transaction)?;
+    // The bank's own calendar day; the instant's is UTC's, a day late for an evening purchase.
     let occurred_date = iso_date(
         transaction
-            .authorized_datetime
+            .authorized_date
             .as_deref()
-            .or(transaction.authorized_date.as_deref()),
+            .or(transaction.authorized_datetime.as_deref()),
     );
     let counterparty = transaction.counterparties.as_ref().and_then(|values| {
         values
@@ -325,6 +273,8 @@ pub(super) fn plaid_transaction(
         account_owner: non_blank(transaction.account_owner.as_deref()),
         transaction_code: transaction.transaction_code.clone(),
         pending_transaction_id: transaction.pending_transaction_id.clone(),
+        occurred_at: plaid_instant(transaction.authorized_datetime.as_deref()),
+        payment_meta: transaction.payment_meta(),
         ..Transaction::default()
     })
 }

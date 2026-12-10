@@ -16,6 +16,10 @@ fn tags_splits_and_refund_links_are_validated_persisted_and_cleared() {
     };
     snapshot["transactions"] = vec![transaction("buy", -100.0), transaction("refund", 40.0)].into();
     storage.data.snapshot = crate::finance_contract::decode(snapshot).unwrap();
+    storage
+        .database
+        .checkpoint(&storage.data, change::Reason::Start)
+        .unwrap();
     let split = |category: &str, amount: f64| Split {
         category: category.into(),
         amount,
@@ -152,5 +156,26 @@ fn tags_splits_and_refund_links_are_validated_persisted_and_cleared() {
         .unwrap()
         .annotations
         .is_empty());
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn restoring_an_annotation_with_an_empty_category_is_refused_and_reopens() {
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    for category in ["", " ", &"x".repeat(101)] {
+        let undo = BTreeMap::from([(
+            "coffee".to_owned(),
+            Annotation {
+                category: Some(category.to_owned()),
+                ..Default::default()
+            },
+        )]);
+        assert!(storage.restore_annotations(undo).is_err());
+    }
+    drop(storage);
+    let storage = Storage::new(directory.clone()).unwrap();
+    assert!(!storage.is_recovering());
+    drop(storage);
     fs::remove_dir_all(directory).unwrap();
 }

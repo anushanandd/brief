@@ -71,6 +71,7 @@ export function ActivityFacets({
                 <Bookmark size={12} aria-hidden="true" />
                 {view.name}
               </button>
+              {/* A saved view is a display preference, so deleting one doesn't ask. */}
               <button
                 type="button"
                 aria-label={`Delete saved view ${view.name}`}

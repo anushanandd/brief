@@ -9,17 +9,15 @@ pub enum Integration {
     Alpaca,
     Alphavantage,
     Sec,
-    Exa,
 }
 
 impl Integration {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Plaid,
         Self::Snaptrade,
         Self::Alpaca,
         Self::Alphavantage,
         Self::Sec,
-        Self::Exa,
     ];
 
     /// The name diagnostics and the renderer use for it.
@@ -36,7 +34,6 @@ impl Integration {
             Self::Alpaca => "alpaca",
             Self::Alphavantage => "alphavantage",
             Self::Sec => "sec",
-            Self::Exa => "exa",
         }
     }
 
@@ -47,7 +44,6 @@ impl Integration {
             Self::Alpaca => "Alpaca",
             Self::Alphavantage => "Alpha Vantage",
             Self::Sec => "SEC EDGAR",
-            Self::Exa => "Exa",
         }
     }
 
@@ -59,7 +55,6 @@ impl Integration {
             Self::Alpaca => ALPACA_CREDENTIALS_KEY,
             Self::Alphavantage => ALPHA_VANTAGE_CREDENTIALS_KEY,
             Self::Sec => SEC_CONTACT_KEY,
-            Self::Exa => EXA_CREDENTIALS_KEY,
         }
     }
 
@@ -71,7 +66,6 @@ impl Integration {
             Self::Alpaca => &[ALPACA_CREDENTIALS_KEY],
             Self::Alphavantage => &[ALPHA_VANTAGE_CREDENTIALS_KEY],
             Self::Sec => &[SEC_CONTACT_KEY],
-            Self::Exa => &[EXA_CREDENTIALS_KEY],
         }
     }
 
@@ -79,7 +73,7 @@ impl Integration {
     fn identifier(self) -> &'static str {
         match self {
             Self::Alpaca => "API key ID",
-            Self::Alphavantage | Self::Exa => "API key",
+            Self::Alphavantage => "API key",
             Self::Sec => "Contact email",
             Self::Plaid | Self::Snaptrade => "Client ID",
         }
@@ -94,7 +88,6 @@ impl IntegrationStatus {
             Integration::Alpaca => self.alpaca,
             Integration::Alphavantage => self.alpha_vantage,
             Integration::Sec => self.sec,
-            Integration::Exa => self.exa,
         }
     }
 }
@@ -142,7 +135,6 @@ impl Providers {
             alpaca: connected(Integration::Alpaca),
             alpha_vantage: connected(Integration::Alphavantage),
             sec: connected(Integration::Sec),
-            exa: connected(Integration::Exa),
         })
     }
 
@@ -222,8 +214,28 @@ impl Providers {
     }
 
     pub(super) fn alpaca_credentials(&self) -> Result<AlpacaCredentials, String> {
-        self.read_secret(ALPACA_CREDENTIALS_KEY)?
-            .ok_or_else(|| "Enter and test Alpaca credentials in Settings first".into())
+        self.cached_alpaca(|| {
+            self.read_secret(ALPACA_CREDENTIALS_KEY)?
+                .ok_or_else(|| "Enter and test Alpaca credentials in Settings first".into())
+        })
+    }
+
+    /// Alpaca's credentials as of the current credential generation, read from the vault only
+    /// after a change, since every chart and market run asks for them.
+    fn cached_alpaca(
+        &self,
+        read: impl FnOnce() -> Result<AlpacaCredentials, String>,
+    ) -> Result<AlpacaCredentials, String> {
+        // Read the generation first, so a change during the read leaves this copy stale.
+        let generation = self.credential_generation.load(Ordering::SeqCst);
+        if let Some((saved, credentials)) = &*market_stream::recover(&self.alpaca_cache) {
+            if *saved == generation {
+                return Ok(credentials.clone());
+            }
+        }
+        let credentials = read()?;
+        *market_stream::recover(&self.alpaca_cache) = Some((generation, credentials.clone()));
+        Ok(credentials)
     }
 
     pub(super) fn alpha_vantage_credentials(&self) -> Result<AlphaVantageCredentials, String> {
@@ -303,34 +315,25 @@ impl Providers {
                 self.sec_ticker_map(&contact, true).await?;
                 self.write_secret(SEC_CONTACT_KEY, &contact)?;
             }
-            Integration::Exa => {
-                let credentials = exa::ExaCredentials { api_key: client_id };
-                self.exa_check(&credentials).await?;
-                self.write_secret(EXA_CREDENTIALS_KEY, &credentials)?;
-            }
         }
         Ok(())
     }
 }
 
-pub(super) fn keychain_entry(user: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, user).map_err(|error| error.to_string())
-}
-
 pub(super) fn read_keychain<T: DeserializeOwned>(user: &str) -> Result<Option<T>, String> {
-    match keychain_entry(user)?.get_password() {
-        Ok(value) => serde_json::from_str(&value)
+    match crate::keychain::read(KEYCHAIN_SERVICE, user) {
+        Ok(Some(value)) => serde_json::from_slice(&value)
             .map(Some)
             .map_err(|error| error.to_string()),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Ok(None) => Ok(None),
         Err(error) => Err(format!("Could not read secure provider settings: {error}")),
     }
 }
 
+#[cfg_attr(test, allow(dead_code))]
 pub(super) fn write_keychain<T: Serialize>(user: &str, value: &T) -> Result<(), String> {
     let encoded = serde_json::to_string(value).map_err(|error| error.to_string())?;
-    keychain_entry(user)?
-        .set_password(&encoded)
+    crate::keychain::write(KEYCHAIN_SERVICE, user, encoded.as_bytes())
         .map_err(|error| format!("Could not save provider settings securely: {error}"))
 }
 
@@ -353,12 +356,32 @@ pub(super) fn migrate_legacy_credentials() -> Result<CredentialVault, String> {
     Ok(vault)
 }
 
+#[cfg(not(test))]
 pub(super) fn read_protected_vault() -> Result<Option<CredentialVault>, String> {
     read_keychain(CREDENTIAL_VAULT_KEY)
 }
 
+#[cfg(not(test))]
 pub(super) fn write_protected_vault(vault: &CredentialVault) -> Result<(), String> {
     write_keychain(CREDENTIAL_VAULT_KEY, vault)
+}
+
+// Tests keep the vault in memory on their own thread, so none reads or writes the Keychain.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_VAULT: std::cell::RefCell<CredentialVault> =
+        std::cell::RefCell::default();
+}
+
+#[cfg(test)]
+pub(super) fn read_protected_vault() -> Result<Option<CredentialVault>, String> {
+    Ok(Some(TEST_VAULT.with(|vault| vault.borrow().clone())))
+}
+
+#[cfg(test)]
+pub(super) fn write_protected_vault(vault: &CredentialVault) -> Result<(), String> {
+    TEST_VAULT.with(|saved| *saved.borrow_mut() = vault.clone());
+    Ok(())
 }
 
 pub(super) fn persist_vault_change(
@@ -487,6 +510,33 @@ mod tests {
             vault.entries[PLAID_CREDENTIALS_KEY]["clientId"],
             "new-client"
         );
+    }
+
+    #[test]
+    fn alpaca_credentials_are_read_once_per_credential_change() {
+        let providers = Providers::new().expect("provider state");
+        let first = || {
+            Ok(AlpacaCredentials {
+                key_id: "first".into(),
+                secret_key: "synthetic".into(),
+            })
+        };
+        assert!(providers
+            .cached_alpaca(|| Err("No credentials".into()))
+            .is_err());
+        assert_eq!(providers.cached_alpaca(first).unwrap().key_id, "first");
+        let unread = || unreachable!("cached credentials are read again");
+        assert_eq!(providers.cached_alpaca(unread).unwrap().key_id, "first");
+        providers
+            .credential_generation
+            .fetch_add(1, Ordering::SeqCst);
+        let second = providers.cached_alpaca(|| {
+            Ok(AlpacaCredentials {
+                key_id: "second".into(),
+                secret_key: "synthetic".into(),
+            })
+        });
+        assert_eq!(second.unwrap().key_id, "second");
     }
 
     #[test]

@@ -5,8 +5,8 @@
 //! that point at the rest, as Git stores a commit's tree. A child small enough to inline sits
 //! in its parent; a larger one is its own node. A long array is cut into chunks at elements
 //! whose hash ends a chunk, so a transaction added at the top changes one chunk, not every
-//! position after it. An array of byte values (a statement file's contents) is stored as one
-//! base64 string. Nodes are compressed, checked against their hash when read, and never
+//! position after it. An array of byte values (a statement file's contents, as states before
+//! schema 30 wrote them) is stored as one base64 string. Nodes are compressed, checked against their hash when read, and never
 //! changed or deleted except by erasure.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
@@ -101,9 +101,11 @@ fn node(connection: &Connection, value: &Value) -> Result<Value, String> {
 /// A value inside its parent, or a reference to its own node.
 fn child(connection: &Connection, value: &Value) -> Result<Value, String> {
     let small = match value {
-        Value::Object(_) | Value::Array(_) => {
-            serde_json::to_vec(value).map_err(json_error)?.len() <= INLINE_BYTES
-        }
+        Value::Object(_) | Value::Array(_) => match serde_json::to_writer(&mut Measure(0), value) {
+            Ok(()) => true,
+            Err(error) if error.is_io() => false,
+            Err(error) => return Err(json_error(error)),
+        },
         Value::String(text) => text.len() <= INLINE_BYTES,
         _ => true,
     };
@@ -111,6 +113,24 @@ fn child(connection: &Connection, value: &Value) -> Result<Value, String> {
         Ok(json!({ "v": value }))
     } else {
         Ok(json!({ "h": put(connection, value)? }))
+    }
+}
+
+/// Counts the JSON written to it and gives up past `INLINE_BYTES`, so a large value is
+/// measured no further than the limit.
+struct Measure(usize);
+
+impl Write for Measure {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        if self.0 > INLINE_BYTES {
+            return Err(std::io::Error::other("larger than a parent holds"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -268,6 +288,33 @@ mod tests {
             assert_eq!(get(&connection, &hash).unwrap(), value);
             assert_eq!(put(&connection, &value).unwrap(), hash);
         }
+    }
+
+    #[test]
+    fn a_values_hash_is_what_earlier_builds_stored() {
+        let connection = connection();
+        let text = |length: usize| "x".repeat(length);
+        // `{"text":"…"}` is 11 bytes around its text, so 245 sits inside and 246 doesn't.
+        let straddling = json!({
+            "inside": { "text": text(245) },
+            "outside": { "text": text(246) },
+            "deeper": { "outside": { "inside": { "text": text(245) }, "pad": text(40) } },
+            "strings": [text(256), text(257)],
+        });
+        let hashes = [
+            json!({ "transactions": transactions(0..500) }),
+            straddling,
+            json!({ "contents": (0..1000).map(|byte| byte % 256).collect::<Vec<_>>() }),
+        ]
+        .map(|value| put(&connection, &value).unwrap());
+        assert_eq!(
+            hashes,
+            [
+                "97564326ee856a5d6b3255a41ac01fdc8e95d4e32876629a3455af59c9cedc90",
+                "710daba7b6d1c875f0f59130381de2924df8200568265421aa37e804bf9b818f",
+                "0a0da10deb70b521e677a12d43546ab5ec3febf0037c67e609463c64f1661bd5",
+            ]
+        );
     }
 
     #[test]

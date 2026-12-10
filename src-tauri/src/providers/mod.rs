@@ -10,7 +10,7 @@ use std::{
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use futures_util::{stream, SinkExt, StreamExt, TryStreamExt};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::{Method, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,16 +25,15 @@ pub mod card_catalog;
 pub mod closes;
 pub mod corporate_actions;
 pub mod earnings;
-pub mod exa;
 pub mod expectations;
 pub mod feeds;
 pub mod fundamentals;
 pub mod holding_market;
 pub mod http;
-pub mod insiders;
 pub mod market_stream;
 pub mod news;
 pub mod news_cache;
+pub(crate) mod pace;
 pub mod plaid;
 pub mod portfolio;
 pub mod reading;
@@ -63,6 +62,7 @@ pub fn one_ticker(ticker: Option<String>) -> Result<Option<String>, String> {
 use http::{ProviderDiagnostic, ProviderError};
 
 const KEYCHAIN_SERVICE: &str = "com.brief.finance.providers";
+#[cfg_attr(test, allow(dead_code))]
 const CREDENTIAL_VAULT_KEY: &str = "credential-vault-v2";
 const PLAID_CREDENTIALS_KEY: &str = "plaid-credentials";
 const PLAID_ITEMS_KEY: &str = "plaid-items";
@@ -71,7 +71,6 @@ const SNAPTRADE_CREDENTIALS_KEY: &str = "snaptrade-credentials";
 const ALPACA_CREDENTIALS_KEY: &str = "alpaca-credentials";
 const ALPHA_VANTAGE_CREDENTIALS_KEY: &str = "alpha-vantage-credentials";
 const SEC_CONTACT_KEY: &str = "sec-contact";
-const EXA_CREDENTIALS_KEY: &str = "exa-credentials";
 const PLAID_ITEM_CONCURRENCY: usize = 4;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -84,7 +83,6 @@ pub struct IntegrationStatus {
     pub alpaca: bool,
     pub alpha_vantage: bool,
     pub sec: bool,
-    pub exa: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -100,6 +98,17 @@ pub struct MarketSnapshot {
     pub weekly_reference_price: Option<f64>,
     pub weekly_reference_date: Option<String>,
     pub as_of: String,
+}
+
+impl MarketSnapshot {
+    /// Today's move, or none when the provider sent no previous close; `previous_close` then
+    /// holds the price, and the move isn't flat.
+    pub fn day_change_pct(&self) -> Option<f64> {
+        self.previous_close_as_of
+            .as_ref()
+            .map(|_| self.daily_change_pct)
+            .filter(|value| value.is_finite())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -133,6 +142,9 @@ pub struct MarketStreamTick {
     /// backfill, or coalesced points): their changes would read the chart as of a minute
     /// already gone, so only the last carries them.
     pub latest: bool,
+    /// A stream start's backfill, sent at once: each changed minute with every symbol's price
+    /// then, oldest first. Empty for a live tick.
+    pub backfill: Vec<MarketFrame>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -299,24 +311,17 @@ pub struct PlaidData {
     /// Investment accounts whose full available history of investment transactions was read.
     #[serde(default, rename = "investmentHistoryAccounts")]
     pub investment_history_accounts: Vec<String>,
-    /// Plaid Recurring Transactions streams, each tagged with its `direction`, present only
-    /// when the user enabled that billed product.
-    #[serde(default, rename = "recurringStreams")]
-    pub recurring_streams: Vec<Value>,
     #[serde(skip)]
     pub diagnostics: Vec<ProviderDiagnostic>,
 }
 
-/// Per-refresh Plaid choices. Live balances and Liabilities are billed per call or per
-/// Item, so both stay explicit rather than implied by an ordinary refresh.
+/// Per-refresh Plaid choices. Liabilities is billed per Item, so it stays explicit rather
+/// than implied by an ordinary refresh.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlaidSyncOptions {
-    pub live_balances: bool,
     pub liabilities: bool,
     /// Plaid Investments Transactions: a separate subscription per investment Item.
     pub investment_transactions: bool,
-    /// Plaid Recurring Transactions: a separate subscription per transactions Item.
-    pub recurring: bool,
 }
 
 /// Transactions are requested in Plaid's v2 personal finance category taxonomy.
@@ -598,9 +603,15 @@ pub struct Providers {
     chart_previews: Mutex<BTreeMap<(String, u64), (u64, holding_market::PriceHistory)>>,
     chart_requests: tokio::sync::Semaphore,
     http: reqwest::Client,
+    /// Where Plaid, SnapTrade and Alpaca market data requests go; tests point them at a local
+    /// listener.
+    plaid_base: String,
+    snaptrade_base: String,
+    alpaca_base: String,
     links: Mutex<BTreeMap<String, PendingSession>>,
     vault: Mutex<()>,
     credential_generation: AtomicU64,
+    alpaca_cache: Mutex<Option<(u64, AlpacaCredentials)>>,
     credential_edit_authorized_until: Mutex<Option<Instant>>,
     market_schedule: Mutex<Option<AlpacaMarketSchedule>>,
     market_access: Mutex<Option<holding_market::MarketAccess>>,
@@ -618,19 +629,23 @@ pub struct Providers {
 
 impl Providers {
     pub fn new() -> Result<Self, String> {
-        let http = reqwest::Client::builder()
+        let http = http::client_builder()
             .user_agent("Brief/0.1")
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|error| error.to_string())?;
         Ok(Self {
             http,
+            plaid_base: "https://production.plaid.com".into(),
+            snaptrade_base: "https://api.snaptrade.com".into(),
+            alpaca_base: "https://data.alpaca.markets".into(),
             market_streams: market_stream::MarketStreams::default(),
             chart_previews: Mutex::new(BTreeMap::new()),
             chart_requests: tokio::sync::Semaphore::new(2),
             links: Mutex::new(BTreeMap::new()),
             vault: Mutex::new(()),
             credential_generation: AtomicU64::new(0),
+            alpaca_cache: Mutex::new(None),
             credential_edit_authorized_until: Mutex::new(None),
             market_schedule: Mutex::new(None),
             market_access: Mutex::new(None),
@@ -687,6 +702,10 @@ async fn send_with_retry(
     request: reqwest::RequestBuilder,
     retry: Option<reqwest::RequestBuilder>,
 ) -> Result<reqwest::Response, (reqwest::Error, usize)> {
+    let paced = (provider == "Alpaca").then_some(&*pace::ALPACA);
+    if let Some(pace) = paced {
+        pace.take().await;
+    }
     http::count_request(provider, false);
     let first = request.send().await;
     let Some(retry) = retry else {
@@ -696,6 +715,9 @@ async fn send_with_retry(
         Ok(response) if retryable_status(response.status()) => retry_pause(response).await,
         Ok(_) => return first.map_err(|error| (error, 1)),
         Err(_) => tokio::time::sleep(StdDuration::from_millis(250)).await,
+    }
+    if let Some(pace) = paced {
+        pace.take().await;
     }
     http::count_request(provider, true);
     retry.send().await.map_err(|error| (error, 2))
@@ -798,11 +820,13 @@ fn validate_link_session(session: &PendingSession, generation: u64) -> Result<()
     Ok(())
 }
 
-async fn cancellable_link_poll(
+/// Races a link's read against its session's cancel and expiry. Only reads go through here: an
+/// exchange, once sent, and the save after it always run to completion.
+async fn cancellable_link_poll<T>(
     mut cancelled: tokio::sync::watch::Receiver<bool>,
     expires: Instant,
-    poll: impl std::future::Future<Output = Result<LinkStatus, String>>,
-) -> Result<LinkStatus, String> {
+    poll: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
     if *cancelled.borrow() {
         return Err("Connection attempt cancelled".into());
     }
@@ -826,8 +850,69 @@ impl LinkStatus {
 mod tests {
     use super::*;
 
+    /// A provider's API on 127.0.0.1, answering each connection on its own thread: a request's
+    /// path, without its query, and JSON body get `answer`'s status and body. Returns the base
+    /// URL and every path asked for.
+    pub(super) fn serve_locally(
+        answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
+    ) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        serve_queries(move |path, _, body| answer(path, body))
+    }
+
+    /// `serve_locally`, with the request's query (still percent-encoded) handed to `answer`
+    /// between its path and body.
+    pub(super) fn serve_queries(
+        answer: impl Fn(&str, &str, &Value) -> (u16, Value) + Send + Sync + 'static,
+    ) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let answer = std::sync::Arc::new(answer);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().map_while(Result::ok) {
+                let (seen, answer) = (seen.clone(), answer.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let target = line.split_whitespace().nth(1).unwrap_or_default();
+                    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+                    let (path, query) = (path.to_owned(), query.to_owned());
+                    let mut length = 0;
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).unwrap();
+                        if header.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = header.split_once(':') {
+                            if name.eq_ignore_ascii_case("content-length") {
+                                length = value.trim().parse().unwrap();
+                            }
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    seen.lock().unwrap().push(path.clone());
+                    let (status, reply) = answer(&path, &query, &body);
+                    let reply = reply.to_string();
+                    let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Reply\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                });
+            }
+        });
+        (base, asked)
+    }
+
     #[tokio::test]
-    async fn cancellation_drops_an_outstanding_exchange_future() {
+    async fn cancellation_drops_an_outstanding_read() {
         struct Dropped(std::sync::Arc<std::sync::atomic::AtomicBool>);
         impl Drop for Dropped {
             fn drop(&mut self) {
@@ -860,10 +945,10 @@ mod tests {
         let (cancel, receiver) = tokio::sync::watch::channel(false);
         drop(receiver);
         cancel.send_replace(true);
-        let result = cancellable_link_poll(
+        let result = cancellable_link_poll::<LinkStatus>(
             cancel.subscribe(),
             Instant::now() + StdDuration::from_secs(300),
-            async { panic!("A cancelled exchange must not start") },
+            async { panic!("A cancelled read must not start") },
         )
         .await;
         assert!(result.unwrap_err().contains("cancelled"));
@@ -885,7 +970,10 @@ mod tests {
                 stream.write_all(reply.as_bytes()).unwrap();
             }
         });
-        let request = reqwest::Client::new().get(format!("http://{address}/page"));
+        let request = http::client_builder()
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/page"));
         let retry = request.try_clone();
         let response = send_with_retry("Test", request, retry).await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);

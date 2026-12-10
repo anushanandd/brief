@@ -43,7 +43,10 @@ export const marketSnapshotsSchema = z.object({
   chartChanges: z.custom<ChartChanges>((value) => typeof value === 'object').optional(),
 })
 export type MarketSnapshots = z.infer<typeof marketSnapshotsSchema>
-/** The portfolio's intraday week, sent once the stream's bars arrive. */
+/**
+ * Points on each line: the portfolio's intraday week, sent once the stream's bars arrive, or a
+ * stream start's minutes, sent as one backfill.
+ */
 export const marketHistorySchema = z.record(z.string(), z.array(marketPointSchema))
 export type MarketHistory = z.infer<typeof marketHistorySchema>
 

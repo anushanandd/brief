@@ -1,9 +1,26 @@
 import { Link } from '@tanstack/react-router'
-import { useMemo, useRef, type ReactNode } from 'react'
+import {
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react'
 
 import { ActivityList } from '../components/activity-list'
 import { AccountsLayout } from '../components/all-accounts-overview'
-import { ChartRangeSelector, MonthlyBarChart, PerformanceChart } from '../components/charts'
+import {
+  ChartRangeSelector,
+  ChartSpan,
+  ExpandableChart,
+  expandOnClick,
+  expandOnEnter,
+  LineChange,
+  LineValue,
+  MonthlyBarChart,
+  PerformanceChart,
+} from '../components/charts'
 import { ValueHistoryEmptyState } from '../components/data-state'
 import { ExpectedActivity } from '../components/expected-activity'
 import { ChevronRight, Download } from '../components/icons'
@@ -11,16 +28,13 @@ import { useObjectDetailsAction } from '../components/object-details'
 import { PositionTable } from '../components/position-table'
 import { SalesTable } from '../components/sales-table'
 import { SnapTradeReference } from '../components/snaptrade-reference'
-import {
-  AnimatedCurrency,
-  Button,
-  Card,
-  ChartChange,
-  ScrollCueCard,
-  SectionHeading,
-} from '../components/ui'
+import { TransactionDialog } from '../components/transaction-dialog'
+import { Button, Card, ScrollCueCard, SectionHeading } from '../components/ui'
+import { useAmountsHidden } from '../hooks/use-amounts-hidden'
+import { asOfWaiting, useAsOf } from '../hooks/use-as-of'
 import { useCsvExport } from '../hooks/use-csv-export'
 import { useFinance } from '../hooks/use-finance'
+import { useGraphWindowShortcuts } from '../hooks/use-graph-window-shortcuts'
 import { useViewportScroll } from '../hooks/use-viewport-scroll'
 import type { AccountGroup } from '../lib/account-groups'
 import { accountDisplayName } from '../lib/account-names'
@@ -30,8 +44,9 @@ import { buildActivities } from '../lib/activity'
 import { openExternalUrl } from '../lib/api'
 import { financeSettings } from '../lib/finance-settings'
 import { formatShortDay } from '../lib/format'
-import { chartPeriod } from '../lib/graph-preferences'
-import { getExternalLogosEnabled } from '../lib/logos'
+import { chartPeriod, useGraphEnd } from '../lib/graph-preferences'
+import { chartDayTime, chartPointsFromStartDate } from '../lib/live-chart'
+import { useExternalLogosEnabled } from '../lib/logos'
 import type { Account, FinanceSnapshot } from '../lib/schema'
 import { monthlySpendingHistory, sortTransactionsByRecency } from '../lib/spending'
 import { useAccountChart } from './account-overview-chart'
@@ -59,7 +74,7 @@ export function AccountOverview({
   menu: ReactNode
   data: FinanceSnapshot
   graphWindow: number
-  onGraphWindowChange: (seconds: number) => void
+  onGraphWindowChange: Dispatch<SetStateAction<number>>
   /** Cards Money presents; All accounts lists them apart and leaves them out of its totals. */
   spendingAccountIds?: string[]
 }) {
@@ -85,7 +100,7 @@ export function AccountOverview({
         .flatMap(({ id }) => accountStartDate(data, id, accountStartDates) ?? [])
         .toSorted()[0]
     : accountStartDate(data, isAll ? 'net-worth' : account.id, accountStartDates)
-  const externalLogosEnabled = getExternalLogosEnabled()
+  const externalLogosEnabled = useExternalLogosEnabled()
   const displayName = group
     ? group.label
     : isAll
@@ -118,6 +133,7 @@ export function AccountOverview({
     () => data.trades.filter(({ accountId }) => isAll || relatedAccountIds.has(accountId)),
     [data.trades, isAll, relatedAccountIds],
   )
+  // One account's sales and positions; a type of account and All accounts show neither.
   const sales = useMemo(
     () =>
       trades
@@ -130,10 +146,14 @@ export function AccountOverview({
   const positions = useMemo(
     () =>
       data.holdings
-        .filter(({ accountId }) => isAll || relatedAccountIds.has(accountId))
+        .filter(({ accountId }) => relatedAccountIds.has(accountId))
         .toSorted((left, right) => (right.value ?? -Infinity) - (left.value ?? -Infinity)),
-    [data.holdings, isAll, relatedAccountIds],
+    [data.holdings, relatedAccountIds],
   )
+  // The recent activity open in the details dialog.
+  const [opened, setOpened] = useState<string>()
+  // Activities carry formatted amounts, which screen privacy masks.
+  const amountsHidden = useAmountsHidden()
   const activities = useMemo(
     () =>
       buildActivities(
@@ -149,6 +169,7 @@ export function AccountOverview({
       externalLogosEnabled,
       trades,
       transactions,
+      amountsHidden,
     ],
   )
   const monthlySpending = useMemo(
@@ -156,9 +177,12 @@ export function AccountOverview({
     [account.id, data.insights],
   )
   const period = chartPeriod(graphWindow)
+  const [graphEnd] = useGraphEnd()
+  // Scrolled back in time, the period's figures are the ones Rust measured to the end day.
+  const asOf = useAsOf(committed)
   // What moved through the account over the period, as Rust summed it. Rust sums flows for
   // every account and each one, not for a type of account, so a group shows none.
-  const transactionSummary: AccountFlowSummary = committed.insights?.flows.find(
+  const transactionSummary: AccountFlowSummary = asOf.insights?.flows.find(
     (flows) => flows.accountId === (isAll ? 'all' : account.id) && flows.window === period,
   ) ?? {
     // No flows from Rust for this view: every figure is unknown, never zero.
@@ -179,9 +203,11 @@ export function AccountOverview({
     incomplete,
     historyIsAvailable,
     chartValue,
+    currentValue,
     netDeposits,
     benchmark,
     chartEvents,
+    scroll,
   } = useAccountChart({
     data,
     committed,
@@ -191,7 +217,12 @@ export function AccountOverview({
     isInvestment,
     graphWindow,
     startDate,
+    end: graphEnd,
+    pastChanges: asOf.insights?.chartChanges,
   })
+  // A card's chart is its monthly spending, which doesn't scroll.
+  const chartScroll = isCredit ? undefined : scroll
+  useGraphWindowShortcuts(onGraphWindowChange, chartScroll)
   const holdingsLink = (
     <Link className="section-heading-link" to="/holdings" data-command="navigation.open./holdings">
       Holdings <ChevronRight size={14} aria-hidden="true" />
@@ -290,13 +321,20 @@ export function AccountOverview({
           referenceIso={data.updatedAt}
           emptyMessage="No imported account activity."
           conciseTradeGain
+          onOpen={(activity) => setOpened(activity.id)}
+          selectedId={opened}
         />
       </div>
+      <TransactionDialog
+        activity={activities.find(({ id }) => id === opened)}
+        data={data}
+        onClose={() => setOpened(undefined)}
+      />
     </Card>
   )
 
-  const chartCard = (
-    <Card className="account-overview-chart-card net-worth-card brokerage-performance-card">
+  const chartContent = (_expanded: boolean, expand?: () => void) => (
+    <>
       <header className="home-balance-header">
         <div className="home-balance-main">
           <h2 className="balance-label">
@@ -309,22 +347,26 @@ export function AccountOverview({
             {group?.outsideTotal ? ' · not in total' : ''}
           </h2>
           <div className="home-balance-value">
-            <AnimatedCurrency className="hero-number" value={chartValue} />
+            <LineValue data={chartData} value={chartValue} />
           </div>
         </div>
         {committedAccount?.id.startsWith('snaptrade:') || (!isCredit && historyIsAvailable) ? (
           <div className="chart-header-aside">
             {!isCredit && historyIsAvailable ? (
-              <ChartRangeSelector value={graphWindow} onValueChange={onGraphWindowChange} />
+              <ChartSpan seconds={chartScroll ? graphWindow : 0}>
+                <ChartRangeSelector value={graphWindow} onValueChange={onGraphWindowChange} />
+              </ChartSpan>
             ) : null}
             <SnapTradeReference account={committedAccount} />
           </div>
         ) : null}
         {isCredit ? null : (
           <div className="chart-summary-row">
-            <ChartChange
-              amount={historyIsAvailable ? chartChange.change : null}
-              percent={historyIsAvailable ? chartChange.percent : null}
+            <LineChange
+              data={historyIsAvailable ? chartPointsFromStartDate(chartData, startDate) : []}
+              seconds={graphWindow}
+              change={historyIsAvailable ? chartChange : undefined}
+              waitingAt={graphEnd && asOfWaiting(asOf) ? chartDayTime(graphEnd) : undefined}
             />
           </div>
         )}
@@ -334,13 +376,24 @@ export function AccountOverview({
         <div key={group ? `group:${group.type}` : account.id} className="brokerage-chart-slide">
           <div className="brokerage-chart-content">
             {isCredit ? (
-              <MonthlyBarChart data={monthlySpending} label={`${displayName} monthly spending`} />
-            ) : historyIsAvailable && chartValue != null ? (
+              // A card's months have no range to scroll; the chart only opens larger.
+              <div
+                className={expand ? 'expands-on-click' : undefined}
+                role="group"
+                tabIndex={0}
+                aria-label={`${displayName} monthly spending chart`}
+                aria-keyshortcuts={expand ? 'Enter' : undefined}
+                onClick={expandOnClick(expand)}
+                onKeyDown={expandOnEnter(expand)}
+              >
+                <MonthlyBarChart data={monthlySpending} label={`${displayName} monthly spending`} />
+              </div>
+            ) : historyIsAvailable && currentValue != null ? (
               <PerformanceChart
                 data={chartData}
                 netDeposits={netDeposits}
                 benchmark={benchmark}
-                value={chartValue}
+                value={chartValue ?? currentValue}
                 events={chartEvents}
                 referenceIso={data.updatedAt}
                 startDate={startDate}
@@ -351,18 +404,34 @@ export function AccountOverview({
                     ? (account.balanceAsOf ?? undefined)
                     : undefined
                 }
+                scroll={chartScroll}
               />
             ) : (
-              <ValueHistoryEmptyState incomplete={incomplete} valueAvailable={chartValue != null} />
+              <ValueHistoryEmptyState
+                incomplete={incomplete}
+                valueAvailable={currentValue != null}
+              />
             )}
           </div>
         </div>
       </div>
+    </>
+  )
+  const chartCard = (
+    <Card className="account-overview-chart-card net-worth-card brokerage-performance-card">
+      <ExpandableChart
+        title={displayName}
+        seconds={isCredit ? undefined : graphWindow}
+        setSeconds={isCredit ? undefined : onGraphWindowChange}
+        scroll={chartScroll}
+      >
+        {chartContent}
+      </ExpandableChart>
     </Card>
   )
 
-  // Beside the chart: the view's figures, then what an investment holds and sold, or what's
-  // coming up for everything else.
+  // Beside the chart: the view's figures, then what an investment account holds and sold, or
+  // what's coming up for everything else. A type of investment's holdings are Investments'.
   const side = (
     <>
       <AccountOverviewDetails
@@ -379,26 +448,17 @@ export function AccountOverview({
         spendingAccountIds={spendingAccountIds}
         detailsRef={detailsRef}
       />
-      {isInvestment && !isAll ? (
+      {isInvestment && !isCombined ? (
         <>
           <Card className="account-preview-card account-holdings-preview">
-            <PositionTable
-              title={holdingsLink}
-              positions={positions.slice(0, 5)}
-              externalLogosEnabled={externalLogosEnabled}
-            />
+            <PositionTable title={holdingsLink} positions={positions.slice(0, 5)} />
           </Card>
           {sales.length ? (
             <ScrollCueCard
               className="account-preview-card account-sales-preview"
               scrollSelector=".financial-table-scroll"
             >
-              <SalesTable
-                sales={sales}
-                externalLogosEnabled={externalLogosEnabled}
-                referenceIso={data.updatedAt}
-                scrollRef={salesScrollRef}
-              />
+              <SalesTable sales={sales} referenceIso={data.updatedAt} scrollRef={salesScrollRef} />
             </ScrollCueCard>
           ) : null}
         </>

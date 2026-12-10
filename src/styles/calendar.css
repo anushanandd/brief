@@ -16,7 +16,6 @@
 .calendar-day-card,
 .calendar-activity-card {
   min-width: 0;
-  padding-top: var(--card-padding);
 }
 .calendar-activity-card .section-heading-link {
   color: var(--text-tertiary);
@@ -148,7 +147,7 @@
 .calendar-day.is-weekend:not(.is-selected) {
   box-shadow: inset 0 0 0 999px color-mix(in oklab, var(--text-primary) 2%, transparent);
 }
-.calendar-day:hover {
+.calendar-day:not(.is-selected):hover {
   box-shadow: inset 0 0 0 999px var(--hover-wash);
 }
 .calendar-day.is-selected {
@@ -288,13 +287,10 @@
   align-items: baseline;
   column-gap: 10px;
   row-gap: 2px;
-  padding: 8px 0;
+  padding-block: 8px;
   color: var(--text-primary);
   font-size: var(--type-body);
   text-decoration: none;
-}
-a.calendar-entry:hover .calendar-entry-title {
-  color: var(--accent);
 }
 .calendar-entry-bar {
   grid-row: 1 / 3;

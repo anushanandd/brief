@@ -13,6 +13,6 @@ days: number,
  */
 spent: number, abroad: number, flown: number, 
 /**
- * The longest trip's ID; the newest when tied.
+ * The longest trip's ID; the newest when tied. None in a year without trips.
  */
-longest: string, };
+longest?: string, };

@@ -1,38 +1,26 @@
 use super::sync::{
-    allowed_plaid_account, balance_endpoint, billed_endpoints, merge_plaid_data,
-    plaid_history_start, validate_plaid_page, CACHED_BALANCES, INVESTMENT_TRANSACTIONS,
-    LIABILITIES, LIVE_BALANCES, RECURRING,
+    absorb, allowed_plaid_account, billed_endpoints, merge_plaid_data, plaid_history_start,
+    validate_plaid_page, ItemResult, BALANCES, INVESTMENT_TRANSACTIONS, LIABILITIES,
 };
 use super::*;
+use crate::providers::tests::serve_locally;
 
-/// AGENTS.md: never call billed Plaid endpoints on an ordinary or background refresh. The
-/// background refresh asks for no live balances, and default settings turn on no product.
+/// AGENTS.md: never call a Plaid product a paid plan bills unless the user turned it on.
+/// Default settings turn on none, and a Recurring choice saved before its removal asks nothing.
 #[test]
 fn an_ordinary_or_background_refresh_calls_no_billed_plaid_endpoint() {
     let settings = crate::settings::FinanceSettings::default();
+    let saved_recurring: crate::settings::FinanceSettings =
+        serde_json::from_str(r#"{"plaidRecurring":true}"#).unwrap();
     for options in [
         PlaidSyncOptions::default(),
-        crate::refresh::plaid_options(&settings, false),
+        crate::refresh::plaid_options(&settings),
+        crate::refresh::plaid_options(&saved_recurring),
     ] {
         assert!(billed_endpoints(options).is_empty(), "{options:?}");
-        assert_eq!(balance_endpoint(options), CACHED_BALANCES);
     }
     // Each billed product turns on its own endpoint and no other.
     for (options, endpoint) in [
-        (
-            PlaidSyncOptions {
-                live_balances: true,
-                ..Default::default()
-            },
-            LIVE_BALANCES,
-        ),
-        (
-            PlaidSyncOptions {
-                recurring: true,
-                ..Default::default()
-            },
-            RECURRING,
-        ),
         (
             PlaidSyncOptions {
                 liabilities: true,
@@ -50,13 +38,6 @@ fn an_ordinary_or_background_refresh_calls_no_billed_plaid_endpoint() {
     ] {
         assert_eq!(billed_endpoints(options), BTreeSet::from([endpoint]));
     }
-    assert_eq!(
-        balance_endpoint(PlaidSyncOptions {
-            live_balances: true,
-            ..Default::default()
-        }),
-        LIVE_BALANCES
-    );
 }
 
 #[test]
@@ -256,6 +237,17 @@ fn link_requests_only_consent_to_liabilities_and_repairs_keep_the_items_products
         repair["additional_consented_products"],
         json!(["liabilities"])
     );
+    // A login finished while its Link is open is still polled, so its token is exchanged.
+    let statements = plaid_statements_link_request(
+        "access-synthetic".into(),
+        NaiveDate::from_ymd_opt(2026, 9, 1).unwrap(),
+    );
+    for request in [banks, investments, repair, statements] {
+        assert_eq!(
+            request["hosted_link"]["url_lifetime_seconds"],
+            LINK_LIFETIME_SECONDS
+        );
+    }
 }
 
 #[test]
@@ -553,5 +545,435 @@ fn a_ledger_that_keeps_changing_fails_the_walk_after_its_attempts() {
             .and_then(|error| error.code().map(str::to_owned))
             .as_deref(),
         Some("TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION")
+    );
+}
+
+fn credentials() -> PlaidCredentials {
+    PlaidCredentials {
+        client_id: "client-synthetic".into(),
+        secret: "secret-synthetic".into(),
+    }
+}
+
+fn bank(id: &str) -> PlaidItem {
+    PlaidItem {
+        item_id: id.into(),
+        access_token: format!("access-{id}"),
+        institution_id: None,
+        institution_name: Some("Example Bank".into()),
+        investments: false,
+        statements: false,
+    }
+}
+
+fn refused(code: &str) -> (u16, Value) {
+    (
+        400,
+        json!({ "error_type": "ITEM_ERROR", "error_code": code, "request_id": "request-0000" }),
+    )
+}
+
+fn synced(cursor: &str, added: Vec<Value>) -> (u16, Value) {
+    (
+        200,
+        json!({
+            "added": added, "modified": [], "removed": [], "next_cursor": cursor,
+            "has_more": false, "transactions_update_status": "HISTORICAL_UPDATE_COMPLETE",
+        }),
+    )
+}
+
+fn account(id: &str, kind: &str) -> Value {
+    json!({ "account_id": id, "type": kind, "balances": { "current": 100.0 } })
+}
+
+/// A saved Item whose transactions are in the current format, holding `accounts`.
+fn saved(cursor: &str, accounts: Vec<Value>) -> PlaidItemCache {
+    PlaidItemCache {
+        cursor: Some(cursor.into()),
+        taxonomy: Some(PLAID_TRANSACTION_FORMAT.into()),
+        data: Some(PlaidData {
+            accounts,
+            ..PlaidData::default()
+        }),
+        ..PlaidItemCache::default()
+    }
+}
+
+/// Refreshes `items` against a local Plaid that answers with `answer`.
+async fn sync_locally(
+    items: Vec<PlaidItem>,
+    cache: &PlaidCache,
+    options: PlaidSyncOptions,
+    answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
+) -> (Vec<ItemResult>, Vec<String>) {
+    let (base, asked) = serve_locally(answer);
+    let mut providers = Providers::new().unwrap();
+    providers.plaid_base = base;
+    let results = providers
+        .sync_items(&credentials(), items, cache, options, &|_| {})
+        .await;
+    let asked = asked.lock().unwrap().clone();
+    (results, asked)
+}
+
+#[tokio::test]
+async fn a_failed_balance_request_leaves_the_cursor_where_it_was() {
+    let mut cache = PlaidCache::default();
+    cache.items.insert(
+        "bank".into(),
+        saved("cursor-old", vec![account("checking", "depository")]),
+    );
+    let (results, _) = sync_locally(
+        vec![bank("bank")],
+        &cache,
+        PlaidSyncOptions::default(),
+        |path, _| match path {
+            "/transactions/sync" => synced(
+                "cursor-new",
+                vec![json!({ "transaction_id": "new", "account_id": "checking" })],
+            ),
+            _ => {
+                // The walk finishes first, so only the balance failure can hold the cursor.
+                std::thread::sleep(StdDuration::from_millis(200));
+                refused("ITEM_LOGIN_REQUIRED")
+            }
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results).unwrap();
+    let item = &cache.items["bank"];
+    assert_eq!(item.cursor.as_deref(), Some("cursor-old"));
+    assert!(item.transactions.is_empty());
+    assert!(item.error.is_some());
+    assert!(data.refreshed_account_ids.is_empty());
+    assert_eq!(data.accounts.len(), 1, "the saved account stays");
+}
+
+#[tokio::test]
+async fn one_failed_item_keeps_its_saved_accounts() {
+    let mut cache = PlaidCache::default();
+    cache.items.insert(
+        "broken".into(),
+        saved("cursor-broken", vec![account("broken-card", "credit")]),
+    );
+    let (results, asked) = sync_locally(
+        vec![bank("good"), bank("broken")],
+        &cache,
+        PlaidSyncOptions::default(),
+        |path, body| match (path, body["access_token"].as_str()) {
+            (_, Some("access-broken")) => refused("ITEM_LOGIN_REQUIRED"),
+            ("/transactions/sync", _) => synced("cursor-good", vec![]),
+            (BALANCES, _) => (
+                200,
+                json!({ "accounts": [account("good-checking", "depository")] }),
+            ),
+            _ => refused("INVALID_PRODUCT"),
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results).unwrap();
+    assert_eq!(data.refreshed_account_ids, ["plaid:good-checking"]);
+    let mut ids = data
+        .accounts
+        .iter()
+        .map(|account| account["account_id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    ids.sort();
+    assert_eq!(ids, ["broken-card", "good-checking"]);
+    assert_eq!(cache.items["good"].cursor.as_deref(), Some("cursor-good"));
+    assert!(cache.items["broken"].error.is_some());
+    assert_eq!(
+        cache.items["broken"].cursor.as_deref(),
+        Some("cursor-broken")
+    );
+    assert_eq!(data.warnings.len(), 1);
+    // An ordinary refresh asks only for the ledger and the balances Transactions includes.
+    assert!(
+        asked
+            .iter()
+            .all(|path| ["/transactions/sync", BALANCES].contains(&path.as_str())),
+        "{asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_product_keeps_its_last_rows() {
+    let bill = json!({ "account_id": "card", "minimum_payment_amount": 25.0 });
+    let trade = json!({
+        "investment_transaction_id": "buy", "account_id": "plan", "security_id": "fund",
+        "date": "2026-08-03", "type": "buy",
+    });
+    let fund = json!({ "security_id": "fund", "ticker_symbol": "FUND" });
+    let mut cache = PlaidCache::default();
+    let mut card = saved("cursor-card", vec![account("card", "credit")]);
+    card.data.as_mut().unwrap().liabilities = vec![bill.clone()];
+    cache.items.insert("cards".into(), card);
+    let mut plan = saved("cursor-plan", vec![]);
+    let plan_data = plan.data.as_mut().unwrap();
+    plan_data.investment_accounts = vec![account("plan", "investment")];
+    plan_data.investment_transactions = vec![trade.clone()];
+    plan_data.investment_history_accounts = vec!["plan".into()];
+    plan_data.securities = vec![fund.clone()];
+    cache.items.insert("plan".into(), plan);
+    let investments = PlaidItem {
+        investments: true,
+        ..bank("plan")
+    };
+    let (results, _) = sync_locally(
+        vec![bank("cards"), investments],
+        &cache,
+        PlaidSyncOptions {
+            liabilities: true,
+            investment_transactions: true,
+        },
+        |path, _| match path {
+            "/transactions/sync" => synced("cursor-card-2", vec![]),
+            BALANCES => (200, json!({ "accounts": [account("card", "credit")] })),
+            "/investments/holdings/get" => (
+                200,
+                json!({ "accounts": [account("plan", "investment")], "holdings": [], "securities": [] }),
+            ),
+            _ => refused("PRODUCT_NOT_READY"),
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results).unwrap();
+    assert_eq!(data.liabilities, [bill]);
+    assert_eq!(data.investment_transactions, [trade]);
+    assert_eq!(data.investment_history_accounts, ["plan"]);
+    assert_eq!(data.securities, [fund]);
+    assert_eq!(data.warnings.len(), 2, "{:?}", data.warnings);
+    // The kept rows are saved again, so a second failure still has them.
+    assert_eq!(
+        cache.items["cards"]
+            .data
+            .as_ref()
+            .unwrap()
+            .liabilities
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn investment_activity_keeps_saved_rows_older_than_its_window() {
+    // A buy older than Plaid's 24 months, whose later sale needs its lot.
+    let older = json!({
+        "investment_transaction_id": "older", "account_id": "plan", "security_id": "old-fund",
+        "date": "2020-01-02", "type": "buy",
+    });
+    let mut plan = saved("cursor-plan", vec![]);
+    let plan_data = plan.data.as_mut().unwrap();
+    plan_data.investment_accounts = vec![account("plan", "investment")];
+    plan_data.investment_transactions = vec![older];
+    plan_data.securities = vec![json!({ "security_id": "old-fund", "ticker_symbol": "OLD" })];
+    let mut cache = PlaidCache::default();
+    cache.items.insert("plan".into(), plan);
+    let (results, _) = sync_locally(
+        vec![PlaidItem {
+            investments: true,
+            ..bank("plan")
+        }],
+        &cache,
+        PlaidSyncOptions {
+            investment_transactions: true,
+            ..Default::default()
+        },
+        |path, _| match path {
+            "/investments/holdings/get" => (
+                200,
+                json!({ "accounts": [account("plan", "investment")], "holdings": [], "securities": [] }),
+            ),
+            INVESTMENT_TRANSACTIONS => (
+                200,
+                json!({
+                    "investment_transactions": [{
+                        "investment_transaction_id": "recent", "account_id": "plan",
+                        "security_id": "fund", "date": "2026-08-03", "type": "buy",
+                    }],
+                    "securities": [{ "security_id": "fund", "ticker_symbol": "FUND" }],
+                    "total_investment_transactions": 1,
+                }),
+            ),
+            _ => refused("INVALID_PRODUCT"),
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results).unwrap();
+    let ids = |rows: &[Value], field: &str| {
+        rows.iter()
+            .map(|row| row[field].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&data.investment_transactions, "investment_transaction_id"),
+        ["older", "recent"]
+    );
+    let mut securities = ids(&data.securities, "security_id");
+    securities.sort();
+    assert_eq!(securities, ["fund", "old-fund"]);
+}
+
+#[tokio::test]
+async fn a_failed_item_merges_its_ledger_from_the_cache() {
+    let row = |id: &str, account: &str| json!({ "transaction_id": id, "account_id": account });
+    let mut broken = saved("cursor-broken", vec![account("broken-card", "credit")]);
+    // A row of an account the Item no longer lists stays in the ledger but not in the refresh.
+    broken.transactions = vec![row("kept", "broken-card"), row("gone", "closed")];
+    let mut cache = PlaidCache::default();
+    cache.items.insert("broken".into(), broken);
+    let (results, _) = sync_locally(
+        vec![bank("good"), bank("broken")],
+        &cache,
+        PlaidSyncOptions::default(),
+        move |path, body| match (path, body["access_token"].as_str()) {
+            (_, Some("access-broken")) => refused("ITEM_LOGIN_REQUIRED"),
+            ("/transactions/sync", _) => synced("cursor-good", vec![row("new", "good-checking")]),
+            (BALANCES, _) => (
+                200,
+                json!({ "accounts": [account("good-checking", "depository")] }),
+            ),
+            _ => refused("INVALID_PRODUCT"),
+        },
+    )
+    .await;
+    let data = absorb(&mut cache, results).unwrap();
+    let mut ids = data
+        .transactions
+        .iter()
+        .map(|row| row["transaction_id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    ids.sort();
+    assert_eq!(ids, ["kept", "new"]);
+    // Each Item saves its rows once, in the cursor's ledger.
+    let good = &cache.items["good"];
+    assert_eq!(good.transactions.len(), 1);
+    assert!(good.data.as_ref().unwrap().transactions.is_empty());
+}
+
+#[test]
+fn an_item_with_no_cache_that_fails_only_warns() {
+    let failed = || {
+        Err(ProviderError::refused(
+            "Plaid",
+            "/transactions/sync",
+            "ITEM_LOGIN_REQUIRED",
+        ))
+    };
+    let fresh = PlaidData {
+        accounts: vec![account("good-checking", "depository")],
+        ..PlaidData::default()
+    };
+    let mut cache = PlaidCache::default();
+    let data = absorb(
+        &mut cache,
+        vec![
+            (bank("good"), PlaidItemCache::default(), Ok(fresh)),
+            (bank("new"), PlaidItemCache::default(), failed()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(data.refreshed_account_ids, ["plaid:good-checking"]);
+    assert_eq!(data.warnings.len(), 1);
+    assert!(cache.items["new"].error.is_some());
+    // Every connection failing with nothing saved is a failed refresh.
+    let mut cache = PlaidCache::default();
+    assert!(absorb(
+        &mut cache,
+        vec![(bank("new"), PlaidItemCache::default(), failed())],
+    )
+    .is_err());
+}
+
+#[tokio::test]
+async fn an_exchanged_token_is_saved_after_its_session_was_cancelled() {
+    let (base, _) = serve_locally(|path, _| match path {
+        "/item/public_token/exchange" => (
+            200,
+            json!({ "item_id": "item-new", "access_token": "access-new", "request_id": "r" }),
+        ),
+        _ => refused("ITEM_NOT_FOUND"),
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.plaid_base = base;
+    // No session is open any more: it was cancelled while Plaid answered.
+    let result = providers
+        .exchange_public_token(&credentials(), 0, "public-synthetic", false)
+        .await;
+    assert!(result.is_ok(), "{result:?}");
+    let items = providers
+        .read_secret::<Vec<PlaidItem>>(PLAID_ITEMS_KEY)
+        .unwrap()
+        .unwrap_or_default();
+    let saved = items
+        .iter()
+        .map(|item| (item.item_id.as_str(), item.access_token.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(saved, [("item-new", "access-new")]);
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_exchange_is_in_flight_still_saves_the_token() {
+    let (base, asked) = serve_locally(|path, _| match path {
+        "/link/token/get" => (
+            200,
+            json!({ "link_sessions": [{
+                "finished_at": "2026-09-01T12:00:00Z",
+                "on_success": { "public_token": "public-synthetic" },
+            }] }),
+        ),
+        "/item/public_token/exchange" => {
+            std::thread::sleep(StdDuration::from_millis(300));
+            (
+                200,
+                json!({ "item_id": "item-new", "access_token": "access-new", "request_id": "r" }),
+            )
+        }
+        _ => refused("ITEM_NOT_FOUND"),
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.plaid_base = base;
+    providers.write_plaid_credentials(&credentials()).unwrap();
+    let generation = providers.credential_generation.load(Ordering::SeqCst);
+    providers.links.lock().unwrap().insert(
+        "session".into(),
+        PendingSession {
+            link: PendingLink::Plaid {
+                link_token: "link-synthetic".into(),
+                exchanged_public_tokens: Vec::new(),
+                investments: false,
+                repairing: false,
+                statements_item: None,
+            },
+            generation,
+            expires: Instant::now() + StdDuration::from_secs(300),
+            polling: false,
+            cancel: tokio::sync::watch::channel(false).0,
+        },
+    );
+    let cancel = async {
+        while !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path == "/item/public_token/exchange")
+        {
+            tokio::time::sleep(StdDuration::from_millis(10)).await;
+        }
+        providers.finish_link("session").unwrap();
+    };
+    let (result, ()) = tokio::join!(providers.poll_link("plaid", "session", false), cancel);
+    assert!(result.is_err(), "the session was cancelled: {result:?}");
+    let items = providers
+        .read_secret::<Vec<PlaidItem>>(PLAID_ITEMS_KEY)
+        .unwrap()
+        .unwrap_or_default();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.access_token.as_str())
+            .collect::<Vec<_>>(),
+        ["access-new"]
     );
 }

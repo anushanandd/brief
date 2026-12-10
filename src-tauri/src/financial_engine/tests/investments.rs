@@ -37,7 +37,7 @@ fn realized_gains_split_into_short_and_long_term_by_each_lots_holding_period() {
         trade("mixed", "SELL", "2026-03-11", 1_200.0, 6.0),
     ];
     let holdings = [position("TEST", 3.0, Some(480.0))];
-    add_estimated_realized_gains(&mut trades, &holdings, &|_: &str| true);
+    add_estimated_realized_gains(&mut trades, &holdings, &|_: &str| true, &|_: &str| true);
     assert_eq!(trades[2].estimated_realized_gain, Some(50.0));
     assert_eq!(trades[2].estimated_short_term_gain, Some(50.0));
     assert_eq!(trades[2].estimated_long_term_gain, Some(0.0));
@@ -45,6 +45,47 @@ fn realized_gains_split_into_short_and_long_term_by_each_lots_holding_period() {
     assert_eq!(trades[3].estimated_realized_gain, Some(480.0));
     assert_eq!(trades[3].estimated_long_term_gain, Some(400.0));
     assert_eq!(trades[3].estimated_short_term_gain, Some(80.0));
+}
+
+#[test]
+fn a_snaptrade_sale_with_negative_units_has_lots_and_attribution() {
+    let account: SnapAccount =
+        serde_json::from_value(json!({ "id": "broker", "name": "Brokerage" })).unwrap();
+    let activity = |value: Value| serde_json::from_value::<SnapActivity>(value).unwrap();
+    // SnapTrade gives a buy positive units and a negative amount, a sale the reverse.
+    let activities = [
+        activity(json!({
+            "id": "buy", "type": "BUY", "amount": -1000, "units": 10, "price": 100,
+            "trade_date": "2026-01-05", "symbol": { "symbol": "TEST" },
+        })),
+        activity(json!({
+            "id": "sell", "type": "SELL", "amount": 480, "units": -4, "price": -120,
+            "trade_date": "2026-06-01", "symbol": { "symbol": "TEST" },
+        })),
+    ];
+    let mut trades = snap_trades(&account, &activities);
+    assert_eq!((trades[1].units, trades[1].price), (Some(4.0), Some(120.0)));
+    let mut holding = position("TEST", 6.0, Some(600.0));
+    holding.account_id = "snaptrade:broker".into();
+    holding.price = Some(150.0);
+    add_estimated_realized_gains(
+        &mut trades,
+        std::slice::from_ref(&holding),
+        &|_| true,
+        &|_| true,
+    );
+    assert_eq!(trades[1].estimated_realized_gain, Some(80.0));
+    let lots = crate::insights::lots::lots(
+        std::slice::from_ref(&holding),
+        &trades,
+        &|_| true,
+        NaiveDate::from_ymd_opt(2026, 9, 1).unwrap(),
+    );
+    assert_eq!(lots[0].coverage, "complete");
+    assert_eq!(lots[0].lots[0].units, 6.0);
+    let start = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+    let shares = crate::insights::reconcile::Shares::rebuild("TEST", 6.0, &trades, start).unwrap();
+    assert_eq!(shares.at(start), 10.0);
 }
 
 #[test]
@@ -173,7 +214,7 @@ fn maps_plaid_investment_activity_to_trades_and_income_rows() {
     assert!(rows.contains(&(
         "Capital gain distribution · TEST".into(),
         7.0,
-        Some("qualified".into())
+        Some("capitalGain".into())
     )));
     assert!(rows.contains(&("Investment fee".into(), -2.0, None)));
     assert!(rows.contains(&("Transfer in".into(), 500.0, None)));

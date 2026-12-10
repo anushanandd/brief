@@ -2,7 +2,7 @@ import type { ContactFit } from './contacts'
 import { daysBetween } from './dates'
 import type { Settings } from './finance-settings'
 import { formatCalendarDate } from './format'
-import type { FinanceSnapshot, Person, Transaction, Trip } from './schema'
+import type { FinanceSnapshot, Person, Trip } from './schema'
 
 /**
  * A person's own color, one of the seven data colors, chosen from their id so it stays theirs
@@ -164,15 +164,6 @@ export function personFromSearch(data: FinanceSnapshot, id: string | undefined) 
   return id ? data.settings?.people?.find((person) => person.id === id) : undefined
 }
 
-/** A person's tagged transactions, newest first. */
-export function personTransactions(data: FinanceSnapshot, id: string): Transaction[] {
-  return data.transactions
-    .filter((transaction) => transaction.people?.includes(id))
-    .toSorted((left, right) =>
-      (right.postedOn ?? right.date).localeCompare(left.postedOn ?? left.date),
-    )
-}
-
 /**
  * Settings with a trip's companions replaced: every saved entry sharing a transaction with the
  * trip gives way to one naming its transactions now.
@@ -192,6 +183,23 @@ export function withTripCompanions(
       ? [...others, { transactionIds: [...trip.transactionIds], people }]
       : others,
   }
+}
+
+/**
+ * Settings with one more person on a trip, added to whoever the settings already name for it
+ * (everyone saved for a trip sharing a transaction, as Rust reads them), not to a list shown
+ * before the last save landed.
+ */
+export function withTripCompanion(
+  settings: Settings,
+  trip: Pick<Trip, 'transactionIds'>,
+  person: string,
+): Settings {
+  const ids = new Set(trip.transactionIds)
+  const saved = settings.tripCompanions
+    .filter((entry) => entry.transactionIds.some((id) => ids.has(id)))
+    .flatMap((entry) => entry.people)
+  return withTripCompanions(settings, trip, [...new Set([...saved, person])])
 }
 
 /** Settings without a person, and without them on any trip. Their tags simply stop showing. */

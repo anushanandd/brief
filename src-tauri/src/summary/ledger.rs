@@ -10,11 +10,24 @@ pub(super) struct Ledger {
     pub trades: Vec<Trade>,
     pub transactions: Vec<Transaction>,
     pub usd_accounts: BTreeSet<String>,
+    /// Positions `held` leaves out because their shares or value aren't in dollars or known,
+    /// by account and ticker.
+    uncounted: BTreeSet<(String, String)>,
 }
 
 impl Ledger {
     pub(super) fn from_snapshot(snapshot: &Snapshot) -> Self {
         Self {
+            uncounted: snapshot
+                .holdings
+                .iter()
+                .filter(|holding| {
+                    let usd = holding.currency.as_deref().is_none_or(|code| code == "USD");
+                    let known = |value: Option<f64>| value.is_some_and(f64::is_finite);
+                    !usd || !known(holding.shares) || !known(holding.value)
+                })
+                .map(|holding| (holding.account_id.clone(), holding.ticker.clone()))
+                .collect(),
             held: held_securities(&snapshot.holdings),
             trades: snapshot.trades.clone(),
             transactions: snapshot.transactions.clone(),
@@ -25,6 +38,30 @@ impl Ledger {
                 .map(|account| account.id.clone())
                 .collect(),
         }
+    }
+
+    /// Each held security's shares through the period from `start`, rebuilt from the trades of
+    /// the positions its shares count; a position it leaves out leaves its trades out too.
+    pub(super) fn shares(&self, start: NaiveDate) -> BTreeMap<String, Shares> {
+        let trades = self
+            .trades
+            .iter()
+            .filter(|trade| {
+                let position = (
+                    trade.account_id.clone(),
+                    trade.ticker.clone().unwrap_or_default(),
+                );
+                !self.uncounted.contains(&position)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        self.held
+            .iter()
+            .filter_map(|security| {
+                let rebuilt = Shares::rebuild(&security.ticker, security.shares, &trades, start)?;
+                Some((security.ticker.clone(), rebuilt))
+            })
+            .collect()
     }
 
     pub(super) fn activity(&self, period: Period, ticker: Option<&str>) -> Activity {
@@ -118,9 +155,7 @@ pub(super) fn activity(
                 date: listed_date(&trade.date),
                 side,
                 ticker: trade.ticker.clone().unwrap_or_default(),
-                units: trade
-                    .units
-                    .filter(|units| units.is_finite() && *units > 0.0),
+                units: trade.units.filter(|units| units.is_finite()),
                 amount: (minor_units(trade.amount.abs()) as f64) / 100.0,
                 realized_gain: (*side == "sell")
                     .then_some(trade.estimated_realized_gain)

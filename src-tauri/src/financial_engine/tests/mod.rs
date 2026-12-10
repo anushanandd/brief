@@ -158,11 +158,6 @@ fn native_finance_fixture_matches_typed_projection() {
                 "iso_currency_code": "USD" }),
     ];
     input.plaid.investment_history_accounts = vec!["hsa".into()];
-    input.plaid.recurring_streams = vec![json!({
-        "stream_id": "stream-coffee", "account_id": "cash", "direction": "out", "description": "Coffee", "merchant_name": "Coffee",
-        "frequency": "WEEKLY", "status": "MATURE", "is_active": true, "last_date": "2026-09-08", "predicted_next_date": "2026-09-15",
-        "average_amount": { "amount": 5.13, "iso_currency_code": "USD" }, "transaction_ids": ["coffee"]
-    })];
     input.corporate_actions = vec![
         serde_json::from_value::<CorporateAction>(json!({ "kind": "dividend", "symbol": "FUND", "exDate": "2026-09-20", "payableDate": "2026-09-25", "rate": 0.4, "special": false, "currency": "USD" })).unwrap(),
     ];
@@ -248,6 +243,10 @@ fn projects_exact_totals_and_keeps_posted_and_authorized_dates() {
     assert_eq!(snapshot["netWorth"], 300.22);
     assert_eq!(snapshot["transactions"][0]["date"], "2026-09-07");
     assert_eq!(snapshot["transactions"][0]["postedOn"], "2026-09-08");
+    assert_eq!(
+        snapshot["transactions"][0]["occurredAt"],
+        "2026-09-07T15:42:00Z"
+    );
     assert_eq!(snapshot["transactions"][0]["location"]["city"], "Portland");
     assert_eq!(
         snapshot["transactions"][0]["location"]["postalCode"],
@@ -286,6 +285,38 @@ fn projects_exact_totals_and_keeps_posted_and_authorized_dates() {
     );
     assert!(snapshot["brokeragePerformance"][1]["points"][0]["netDeposits"].is_null());
     assert_eq!(snapshot["provenance"]["calculation"], "rust");
+}
+
+#[test]
+fn an_evening_purchase_keeps_the_banks_day_and_a_bare_date_has_no_time() {
+    let mut input = sync();
+    // Bought at 8:30 PM in California, which is the next day in UTC.
+    input.plaid.transactions[0]["authorized_date"] = json!("2026-09-07");
+    input.plaid.transactions[0]["authorized_datetime"] = json!("2026-09-08T03:30:00Z");
+    input.plaid.transactions[0]["date"] = json!("2026-09-08");
+    input.plaid.transactions[0]["datetime"] = json!("2026-09-09T02:00:00Z");
+    input.plaid.transactions[0]["payment_meta"] =
+        json!({ "payer": "Example Payer", "reason": " ", "ppd_id": null });
+    let now = projection_time();
+    let snapshot = project_json(&input, &BTreeMap::new(), now).unwrap();
+    let evening = &snapshot["transactions"][0];
+    assert_eq!(
+        (
+            &evening["date"],
+            &evening["postedOn"],
+            &evening["occurredAt"]
+        ),
+        (
+            &json!("2026-09-07"),
+            &json!("2026-09-08"),
+            &json!("2026-09-08T03:30:00Z")
+        )
+    );
+    // The bank's payment record keeps only what it says.
+    assert_eq!(evening["paymentMeta"], json!({ "payer": "Example Payer" }));
+    input.plaid.transactions[0]["authorized_datetime"] = json!("2026-09-07T00:00:00Z");
+    let bare = project_json(&input, &BTreeMap::new(), now).unwrap();
+    assert!(bare["transactions"][0].get("occurredAt").is_none());
 }
 
 #[test]
@@ -331,7 +362,8 @@ fn card_statement_details_attach_only_to_matching_credit_accounts() {
             .clone()
     };
     let card = account("plaid:card");
-    assert_eq!(card["balanceMode"], "cached");
+    // A cache saved while live balances existed still names its mode; the account doesn't.
+    assert!(card.get("balanceMode").is_none());
     assert_eq!(card["value"], -40.0);
     assert_eq!(card["liability"]["lastStatementDate"], "2026-08-25");
     assert_eq!(card["liability"]["lastStatementBalance"], 123.45);
@@ -479,8 +511,8 @@ fn annotations_are_applied_by_the_native_view_projection() {
     let projected = view(&annotations);
     assert_eq!(projected["transactions"][0]["category"], "Travel");
     assert_eq!(projected["transactions"][0]["benefitConfirmed"], true);
-    assert_eq!(projected["spending"]["monthTotal"], 5.13);
-    assert_eq!(projected["spending"]["categories"][0]["name"], "Travel");
+    // This month's spending is the insights' answer; the snapshot keeps no second one.
+    assert!(projected.get("spending").is_none());
     let mut transfer = annotations;
     transfer.get_mut("coffee").unwrap().category = Some("Transfer".into());
     let reclassified = view(&transfer);
@@ -488,7 +520,6 @@ fn annotations_are_applied_by_the_native_view_projection() {
         reclassified["transactions"][0]["classification"]["kind"],
         "transfer"
     );
-    assert_eq!(reclassified["spending"]["monthTotal"], 0.0);
 }
 
 #[test]
@@ -574,7 +605,7 @@ fn brokerage_history_is_rebuilt_from_its_cash_movements() {
     // shows no market change; the provider's rounder 190.00 gave way to the records.
     let account = &snapshot["brokeragePerformance"][1];
     assert_eq!(account["historySource"], "estimated");
-    assert_eq!(account["performanceMethod"], "modified-dietz");
+    assert_eq!(account["performanceMethod"], "time-weighted");
     let points = account["points"].as_array().unwrap();
     let values = points
         .iter()
@@ -885,6 +916,37 @@ fn transactions_in_other_currencies_are_left_out_and_said_so() {
             .as_str()
             .unwrap()
             .starts_with("2 transactions not in US dollars")));
+
+    // A brokerage activity in another currency is left out the same way, however it's named.
+    let activity = |id: &str, currency: serde_json::Value| {
+        json!({ "id": id, "type": "DIVIDEND", "amount": "10", "trade_date": "2026-09-08",
+            "description": "Example dividend", "currency": currency })
+    };
+    sync.snaptrade.activities.insert(
+        "brokerage".into(),
+        vec![
+            activity("cad", json!({ "code": "CAD" })),
+            activity("eur", json!("EUR")),
+            activity("usd", json!({ "code": "USD" })),
+        ],
+    );
+    let snapshot = project_json(&sync, &BTreeMap::new(), projection_time()).unwrap();
+    let ids = snapshot["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|transaction| transaction["id"].as_str())
+        .filter(|id| id.starts_with("snaptrade:") || ["cad", "eur", "usd"].contains(id))
+        .count();
+    assert_eq!(ids, 1);
+    assert!(snapshot["syncWarnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning
+            .as_str()
+            .unwrap()
+            .starts_with("2 brokerage activities not in US dollars")));
 }
 
 #[test]

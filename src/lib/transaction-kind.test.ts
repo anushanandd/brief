@@ -4,7 +4,7 @@ import { classification } from '../data/fixtures/classification'
 import { emptySnapshot, transaction as record } from '../data/fixtures/records'
 import { buildActivities } from './activity'
 import type { Transaction } from './schema'
-import { moneyKind, transactionMarkKind } from './transaction-kind'
+import { transactionMarkKind } from './transaction-kind'
 
 it('uses the same positive Zelle income policy in Money, Overview, and Activity', () => {
   const transaction = record({
@@ -19,7 +19,6 @@ it('uses the same positive Zelle income policy in Money, Overview, and Activity'
     date: '2026-09-18',
   })
   expect(transactionMarkKind(transaction)).toBe('income')
-  expect(moneyKind(transaction)).toBe('income')
   const data = {
     ...emptySnapshot(),
     updatedAt: '2026-09-18T12:00:00Z',
@@ -52,7 +51,6 @@ it.each([
     pending: false,
   })
   expect(transactionMarkKind(transaction)).toBe(expected)
-  expect(moneyKind(transaction)).toBe(expected)
 })
 
 it('treats airline fee reimbursements as credits despite a provider fee category', () => {
@@ -67,21 +65,12 @@ it('treats airline fee reimbursements as credits despite a provider fee category
     date: '2026-09-18',
   })
   expect(transactionMarkKind(transaction)).toBe('refund')
-  expect(moneyKind(transaction)).toBe('reimbursement')
   const data = { ...emptySnapshot(), transactions: [transaction] }
   expect(buildActivities(data)[0]).toMatchObject({
     kind: 'credit',
     category: 'Credit',
     detail: 'Example card · Credit',
   })
-  expect(
-    moneyKind({
-      ...transaction,
-      merchant: 'Example annual fee',
-      amount: -25,
-      classification: classification('fee', { spending: true }),
-    }),
-  ).toBe('fee')
 })
 
 it('uses native financial meaning even when display text resembles a different kind', () => {
@@ -98,9 +87,6 @@ it('uses native financial meaning even when display text resembles a different k
       classification: classification('income'),
     }),
   ]
-  const [income] = data.transactions
-  if (!income) throw new Error('Expected an income transaction')
-  expect(moneyKind(income)).toBe('income')
   expect(buildActivities(data)[0]?.kind).toBe('income')
 })
 

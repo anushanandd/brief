@@ -3,13 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import empty from '../data/empty.json'
 import {
+  eraseFinanceState,
   forgetProviderConnection,
   getMarketNews,
   pollProviderLink,
   generateFoundationExplanation,
+  recoverFinanceState,
   refreshFinanceSnapshot,
+  restoreFinanceBackup,
   safeExternalUrl,
 } from './api'
+import { rememberEdit, takeLastEdit } from './undo'
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(),
@@ -79,6 +83,13 @@ describe('refresh process', () => {
     await forgetProviderConnection('synthetic-item')
     expect(mockedInvoke).toHaveBeenCalledWith('forget_provider_connection', {
       itemId: 'synthetic-item',
+      removeAtPlaid: false,
+    })
+    mockedInvoke.mockResolvedValueOnce(undefined)
+    await forgetProviderConnection('synthetic-item', true)
+    expect(mockedInvoke).toHaveBeenLastCalledWith('forget_provider_connection', {
+      itemId: 'synthetic-item',
+      removeAtPlaid: true,
     })
     mockedInvoke.mockRejectedValueOnce(new Error('Synthetic Keychain failure'))
     await expect(forgetProviderConnection('synthetic-item')).rejects.toThrow(
@@ -92,14 +103,8 @@ describe('refresh process', () => {
 
     expect(result.snapshot.revision).toBe(7)
     expect(result.warnings).toEqual(['Cached source'])
-    expect(mockedInvoke).toHaveBeenCalledWith('refresh_finance_snapshot', { liveBalances: false })
+    expect(mockedInvoke).toHaveBeenCalledWith('refresh_finance_snapshot')
     expect(mockedInvoke).toHaveBeenCalledTimes(1)
-  })
-
-  it('requests billed real-time balances only when asked', async () => {
-    mockedInvoke.mockResolvedValue({ ...empty, revision: 8 })
-    await refreshFinanceSnapshot({ liveBalances: true })
-    expect(mockedInvoke).toHaveBeenCalledWith('refresh_finance_snapshot', { liveBalances: true })
   })
 
   it('never exposes an uncommitted snapshot when native refresh fails', async () => {
@@ -175,15 +180,27 @@ describe('native explanation cancellation', () => {
       text: 'Checked.',
       outcome: 'answered',
       evidence: [
-        { name: 'cashFlow', arguments: {}, result: { spending: -812.4 } },
-        { name: 'document', arguments: null, result: 'summary text' },
+        {
+          name: 'cashFlow',
+          arguments: {},
+          result: { spending: -812.4 },
+          units: { spending: 'money' },
+        },
+        { name: 'document', arguments: null, result: 'summary text', units: {} },
       ],
       unverified: [],
     })
     await expect(
       generateFoundationExplanation('What did I spend?', undefined),
     ).resolves.toMatchObject({
-      evidence: [{ name: 'cashFlow', arguments: {}, result: { spending: -812.4 } }],
+      evidence: [
+        {
+          name: 'cashFlow',
+          arguments: {},
+          result: { spending: -812.4 },
+          units: { spending: 'money' },
+        },
+      ],
     })
   })
   it('never starts a job already cancelled while queued', async () => {
@@ -193,5 +210,40 @@ describe('native explanation cancellation', () => {
       generateFoundationExplanation('What changed?', controller.signal),
     ).rejects.toMatchObject({ name: 'AbortError' })
     expect(mockedInvoke).not.toHaveBeenCalled()
+  })
+})
+
+describe('replacing saved data', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} })
+    mockedInvoke.mockReset()
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('forgets undoable edits after a restore or erase, and keeps them when it fails', async () => {
+    const edit = { label: 'Category', previous: { 'plaid:one': {} } }
+    rememberEdit(edit)
+    mockedInvoke.mockRejectedValueOnce(new Error('No backup'))
+    await expect(restoreFinanceBackup('/backup.sqlite3')).rejects.toThrow()
+    expect(takeLastEdit()).toEqual(edit)
+
+    for (const replace of [
+      () => restoreFinanceBackup('/backup.sqlite3'),
+      () => eraseFinanceState(),
+      () => recoverFinanceState(true),
+    ]) {
+      rememberEdit(edit)
+      mockedInvoke.mockResolvedValueOnce({})
+      await replace()
+      expect(takeLastEdit()).toBeUndefined()
+    }
+  })
+
+  it('hands back how many restored originals only another Mac opens', async () => {
+    mockedInvoke.mockResolvedValueOnce({ snapshot: {}, lockedDocuments: 2 })
+    await expect(restoreFinanceBackup('/backup.sqlite3')).resolves.toEqual({
+      snapshot: {},
+      lockedDocuments: 2,
+    })
   })
 })

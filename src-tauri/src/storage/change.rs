@@ -180,6 +180,12 @@ pub(crate) fn apply(state: &FinanceState, change: &Change) -> Result<FinanceStat
             reproject(&next, statements)
         }
         Change::Annotations { set, removed } => {
+            if !set
+                .iter()
+                .all(|(id, annotation)| super::valid_annotation(id, annotation))
+            {
+                return Err("Invalid transaction annotation".into());
+            }
             let mut next = state.clone();
             for id in removed {
                 next.annotations.remove(id);
@@ -367,17 +373,10 @@ pub(crate) fn check(database: &crate::database::Database, now: DateTime<Utc>) ->
         }
         Err(ReplayError::Failed(error)) => return result(Outcome::Failed, 0, Some(error)),
     };
-    let saved = (|| {
-        let before = database.logged_state()?;
-        let saved = database
-            .load()?
-            .map(|state| state_hash(&state))
-            .transpose()?;
-        let after = database.logged_state()?;
-        Ok::<_, String>(saved.is_some_and(|saved| {
-            before.as_deref() == Some(saved.as_str()) || after.as_deref() == Some(&saved)
-        }))
-    })();
+    let saved = database.logged_and_saved().and_then(|(logged, saved)| {
+        let saved = saved.map(|state| state_hash(&state)).transpose()?;
+        Ok(saved.is_some() && saved == logged)
+    });
     match (replayed, saved) {
         (None, _) => result(Outcome::Failed, 0, Some("The change log is empty".into())),
         (Some(_), Ok(true)) => result(Outcome::Matches, count, None),
@@ -446,13 +445,18 @@ pub(crate) fn finish_refresh(
     warnings.dedup();
     snapshot.sync_warnings = warnings;
     snapshot.provider_status = Some(refresh.provider_data.sync_status.clone());
+    // Field by field, so the old snapshot and caches this replaces are never copied.
     Ok(FinanceState {
         schema_version: 1,
         revision,
         snapshot,
         plaid_cache: refresh.plaid_cache.clone(),
         provider_data: refresh.provider_data.clone(),
-        ..state.clone()
+        annotations: state.annotations.clone(),
+        account_links: state.account_links.clone(),
+        settings: state.settings.clone(),
+        statements: state.statements.clone(),
+        documents: state.documents.clone(),
     })
 }
 
@@ -460,8 +464,13 @@ pub(crate) fn finish_refresh(
 /// clock and calendar day the snapshot was committed with.
 pub(crate) fn reproject(
     state: &FinanceState,
-    statements: Vec<StatementFile>,
+    mut statements: Vec<StatementFile>,
 ) -> Result<FinanceState, String> {
+    // The order `load_statements` reads them in, which the state hash covers.
+    statements.sort_by(|left, right| {
+        (left.imported_at.as_str(), left.id.as_str())
+            .cmp(&(right.imported_at.as_str(), right.id.as_str()))
+    });
     let previous = &state.snapshot;
     let updated_at = DateTime::parse_from_rfc3339(&previous.updated_at).ok();
     let now = updated_at
@@ -537,7 +546,6 @@ mod tests {
             }],
             "holdings": [],
             "transactions": [],
-            "spending": {"monthTotal": 0.0, "categories": []},
             "netWorthHistory": []
         }))
         .unwrap();
@@ -585,15 +593,30 @@ mod tests {
         );
     }
 
-    /// What Wallet would change on a copy of the real database, in counts and totals only. It
-    /// reads Wallet read-only and writes nothing: set `BRIEF_WALLET_REPORT_DB` to the copy.
+    /// Whether a real-data report may print amounts and places. Its output lands where agents
+    /// read it, so by default it prints counts only; `BRIEF_REPORT_SAMPLES=1` shows the rest.
+    fn report_samples() -> bool {
+        std::env::var("BRIEF_REPORT_SAMPLES").is_ok_and(|value| value == "1")
+    }
+
+    /// The database `BRIEF_WALLET_REPORT_DB` names, copied beside itself and migrated as a
+    /// launch would, so a copy from an older build reads and the named file never changes.
+    fn report_database() -> (crate::database::Database, super::super::backup::Scratch) {
+        let path = std::path::PathBuf::from(std::env::var("BRIEF_WALLET_REPORT_DB").unwrap());
+        let copy = super::super::generations::scratch(path.parent().unwrap());
+        crate::database::Database::copy_backup(&path, copy.path()).unwrap();
+        (crate::database::Database::open(copy.path()).unwrap(), copy)
+    }
+
+    /// What Wallet would change on a copy of the real database, in counts only unless
+    /// `report_samples`. It reads Wallet read-only and writes nothing: set
+    /// `BRIEF_WALLET_REPORT_DB` to the copy.
     #[test]
     #[ignore]
     fn real_wallet_report() {
         use crate::{insights::calendar::LocalZone, providers::wallet};
-        let path = std::env::var("BRIEF_WALLET_REPORT_DB").unwrap();
-        let database =
-            crate::database::Database::open_read_only(std::path::Path::new(&path)).unwrap();
+        let samples = report_samples();
+        let (database, _copy) = report_database();
         let (before, _) = authoritative(&database).unwrap();
         let now = Utc::now();
         let read = wallet::read(now).unwrap();
@@ -605,10 +628,15 @@ mod tests {
             crate::storage::derive_view(state, None, &BTreeMap::new(), now, &LocalZone).unwrap()
         };
         let ((old, _), (new, _)) = (view(&before), view(&after));
+        if samples {
+            println!(
+                "net worth: {} -> {}",
+                old.snapshot.net_worth, new.snapshot.net_worth
+            );
+        }
         println!(
-            "net worth: {} -> {} (incomplete {} -> {})",
-            old.snapshot.net_worth,
-            new.snapshot.net_worth,
+            "net worth changed: {} (incomplete {} -> {})",
+            old.snapshot.net_worth != new.snapshot.net_worth,
             old.snapshot.net_worth_incomplete,
             new.snapshot.net_worth_incomplete
         );
@@ -626,7 +654,9 @@ mod tests {
             );
         }
         println!("declined: {}", summary.declined.len());
-        println!("daily cash: {:?}", summary.daily_cash);
+        if samples {
+            println!("daily cash: {:?}", summary.daily_cash);
+        }
         let apple = new
             .snapshot
             .transactions
@@ -637,12 +667,11 @@ mod tests {
             .iter()
             .filter(|t| t.classification.as_ref().is_some_and(|c| c.spending))
             .collect::<Vec<_>>();
-        println!(
-            "apple card: {} rows, {} spending, ${:.2}",
-            apple.len(),
-            spent.len(),
-            spent.iter().map(|t| t.amount.abs()).sum::<f64>()
-        );
+        println!("apple card: {} rows, {} spending", apple.len(), spent.len());
+        if samples {
+            let total = spent.iter().map(|t| t.amount.abs()).sum::<f64>();
+            println!("apple card spending: ${total:.2}");
+        }
         let count = |name: &str, test: &dyn Fn(&crate::finance_contract::Transaction) -> bool| {
             println!("{name}: {}", spent.iter().filter(|t| test(t)).count());
         };
@@ -663,16 +692,24 @@ mod tests {
             entry.0 += 1;
             entry.1 += transaction.amount.abs();
         }
-        println!("categories: {categories:?}");
+        if samples {
+            println!("categories: {categories:?}");
+        } else {
+            let counts = categories
+                .iter()
+                .map(|(category, (count, _))| (*category, *count))
+                .collect::<BTreeMap<_, _>>();
+            println!("categories: {counts:?}");
+        }
         let refunds = apple
             .iter()
             .filter(|t| t.refund_of.is_some())
             .collect::<Vec<_>>();
-        println!(
-            "linked refunds: {}, ${:.2}",
-            refunds.len(),
-            refunds.iter().map(|t| t.amount).sum::<f64>()
-        );
+        println!("linked refunds: {}", refunds.len());
+        if samples {
+            let total = refunds.iter().map(|t| t.amount).sum::<f64>();
+            println!("linked refunds total: ${total:.2}");
+        }
         let matched_time = new
             .snapshot
             .transactions
@@ -690,13 +727,23 @@ mod tests {
         );
         if let (Some(old), Some(new)) = (&old.insights, &new.insights) {
             println!(
-                "trips: {} -> {}; home: {:?}",
+                "trips: {} -> {}",
                 old.trips.trips.len(),
                 new.trips.trips.len(),
-                new.trips.home
             );
-            for trip in new.trips.trips.iter().take(12) {
-                println!("  {} {} to {}", trip.destination, trip.start, trip.end);
+            println!("bases: {}", new.trips.bases.len());
+            if samples {
+                for base in &new.trips.bases {
+                    println!(
+                        "  base {} {} to {}",
+                        base.city.as_deref().unwrap_or(&base.country),
+                        base.start,
+                        base.end
+                    );
+                }
+                for trip in new.trips.trips.iter().take(12) {
+                    println!("  {} {} to {}", trip.destination, trip.start, trip.end);
+                }
             }
         }
     }
@@ -706,9 +753,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_refresh_report() {
-        let path = std::env::var("BRIEF_WALLET_REPORT_DB").unwrap();
-        let database =
-            crate::database::Database::open_read_only(std::path::Path::new(&path)).unwrap();
+        let (database, _copy) = report_database();
         let (state, _) = authoritative(&database).unwrap();
         let now = Utc::now();
         let refresh = Refresh {
@@ -738,12 +783,238 @@ mod tests {
             Err(error) => println!("projection refused: {error}"),
             Ok(snapshot) => match finish_refresh(&state, &refresh, snapshot) {
                 Err(error) => println!("validation refused: {error}"),
-                Ok(next) => println!(
+                Ok(next) if report_samples() => println!(
                     "accepted: net worth {} -> {}",
                     state.snapshot.net_worth, next.snapshot.net_worth
                 ),
+                Ok(_) => println!("accepted"),
             },
         }
+    }
+
+    /// Whether the saved tables read back to the state the log last recorded, and how many
+    /// numbers in that state don't read back from their JSON text as the same f64. It prints a
+    /// yes or no and a count, never a value. Set `BRIEF_WALLET_REPORT_DB` to a copy of the real
+    /// database; nothing is written.
+    #[test]
+    #[ignore]
+    fn real_log_report() {
+        fn unstable(value: &serde_json::Value) -> usize {
+            match value {
+                serde_json::Value::Number(number) if number.is_f64() => {
+                    let float = number.as_f64().unwrap_or_default();
+                    let text = serde_json::to_string(&float).unwrap();
+                    usize::from(
+                        serde_json::from_str::<f64>(&text).unwrap().to_bits() != float.to_bits(),
+                    )
+                }
+                serde_json::Value::Array(values) => values.iter().map(unstable).sum(),
+                serde_json::Value::Object(values) => values.values().map(unstable).sum(),
+                _ => 0,
+            }
+        }
+        let (database, _copy) = report_database();
+        let (logged, saved) = database.logged_and_saved().unwrap();
+        let saved = saved.unwrap();
+        let matches = logged == Some(state_hash(&saved).unwrap());
+        println!(
+            "tables match the log: {}",
+            if matches { "yes" } else { "no" }
+        );
+        println!(
+            "numbers that don't read back the same: {}",
+            unstable(&serde_json::to_value(&saved).unwrap())
+        );
+    }
+
+    /// Where the saved tables, the log's latest checkpoint, and its replay under this build part
+    /// ways, in structure only: section and field names, lengths, positions, never a value or a
+    /// map's key, and what a launch of this build does to it. Set `BRIEF_WALLET_REPORT_DB` to a
+    /// copy of the real database; it works on copies beside it and leaves that one unchanged.
+    #[test]
+    #[ignore]
+    fn real_log_difference_report() {
+        use serde_json::Value;
+        // A map's keys are ids or names from the data; only a field-like name is shown.
+        fn key(name: &str, position: usize) -> String {
+            let field = name.len() <= 40
+                && name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name.chars().all(|c| c.is_ascii_alphabetic());
+            if field {
+                name.into()
+            } else {
+                format!("<key {position}>")
+            }
+        }
+        fn kind(value: &Value) -> &'static str {
+            match value {
+                Value::Null => "null",
+                Value::Bool(_) => "bool",
+                Value::Number(_) => "number",
+                Value::String(_) => "string",
+                Value::Array(_) => "array",
+                Value::Object(_) => "object",
+            }
+        }
+        fn differences(path: &str, left: &Value, right: &Value, out: &mut Vec<String>) {
+            if left == right || out.len() >= 40 {
+                return;
+            }
+            match (left, right) {
+                (Value::Object(left), Value::Object(right)) => {
+                    let names = left
+                        .keys()
+                        .chain(right.keys())
+                        .collect::<std::collections::BTreeSet<_>>();
+                    for (position, name) in names.into_iter().enumerate() {
+                        let here = format!("{path}.{}", key(name, position));
+                        match (left.get(name), right.get(name)) {
+                            (Some(l), Some(r)) => differences(&here, l, r, out),
+                            (Some(l), None) => out.push(format!("{here}: only left ({})", kind(l))),
+                            (None, Some(r)) => {
+                                out.push(format!("{here}: only right ({})", kind(r)))
+                            }
+                            (None, None) => {}
+                        }
+                    }
+                }
+                (Value::Array(l), Value::Array(r)) => {
+                    let sorted = |values: &Vec<Value>| {
+                        let mut texts = values.iter().map(Value::to_string).collect::<Vec<_>>();
+                        texts.sort();
+                        texts
+                    };
+                    let first = l.iter().zip(r).position(|(l, r)| l != r);
+                    out.push(format!(
+                        "{path}: lengths {} and {}, same elements in another order: {}, first differing index: {}",
+                        l.len(),
+                        r.len(),
+                        sorted(l) == sorted(r),
+                        first.map_or("none".into(), |index| index.to_string())
+                    ));
+                    if let Some(index) = first {
+                        differences(&format!("{path}[{index}]"), &l[index], &r[index], out);
+                    }
+                }
+                _ if kind(left) != kind(right) => {
+                    out.push(format!("{path}: {} and {}", kind(left), kind(right)))
+                }
+                _ => out.push(format!("{path}: {} differs", kind(left))),
+            }
+        }
+        fn report(title: &str, left: &Value, right: &Value) {
+            let mut out = Vec::new();
+            differences("", left, right, &mut out);
+            println!(
+                "{title}: {}",
+                if out.is_empty() { "same" } else { "differ" }
+            );
+            for line in out {
+                println!("  {line}");
+            }
+        }
+        let yes = |value: bool| if value { "yes" } else { "no" };
+        let path = std::env::var("BRIEF_WALLET_REPORT_DB").unwrap();
+        let (database, copy) = report_database();
+        let (logged, saved) = database.logged_and_saved().unwrap();
+        let (logged, saved) = (logged.unwrap(), saved.unwrap());
+        let changesets = database.since_checkpoint().unwrap();
+        println!(
+            "changesets from the latest checkpoint: {}",
+            changesets.len()
+        );
+        let checkpoint = &changesets[0];
+        let stored = database.stored_body(checkpoint).unwrap()["state"].take();
+        let Change::Checkpoint(read) = database.change(checkpoint).unwrap() else {
+            panic!("replay starts at a checkpoint")
+        };
+        let mut state = validate_state(*read.state).unwrap();
+        println!(
+            "the checkpoint, read by this build, hashes as recorded: {}",
+            yes(state_hash(&state).unwrap() == checkpoint.state)
+        );
+        report(
+            "the checkpoint as stored and as this build writes it",
+            &stored,
+            &serde_json::to_value(&state).unwrap(),
+        );
+        for changeset in &changesets[1..] {
+            state = apply(&state, &database.change(changeset).unwrap()).unwrap();
+            println!(
+                "{} replays to the hash it recorded: {}",
+                changeset.kind,
+                yes(state_hash(&state).unwrap() == changeset.state)
+            );
+        }
+        println!(
+            "replay reproduces the logged hash: {}",
+            yes(state_hash(&state).unwrap() == logged)
+        );
+        println!(
+            "tables match the log: {}",
+            yes(state_hash(&saved).unwrap() == logged)
+        );
+        report(
+            "the tables and the replay",
+            &serde_json::to_value(&saved).unwrap(),
+            &serde_json::to_value(&state).unwrap(),
+        );
+        drop((database, copy));
+
+        // A launch of this build, on another copy in the same folder.
+        let source = std::path::Path::new(&path);
+        let folder = source
+            .parent()
+            .unwrap()
+            .join(format!("launch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let live = folder.join(super::super::generations::LIVE);
+        crate::database::Database::copy_backup(source, &live).unwrap();
+        let before = crate::database::Database::open_read_only(&live)
+            .unwrap()
+            .log_summary()
+            .unwrap();
+        let mut storage = super::super::Storage::new(folder.clone()).unwrap();
+        println!(
+            "a launch opens it read-write: {}",
+            yes(storage.recovery.is_none())
+        );
+        println!(
+            "a launch saves a checkpoint for a new calculation: {}",
+            yes(storage.upgrade_projection().unwrap())
+        );
+        println!(
+            "saved statements a launch leaves out until their direction is answered: {}",
+            storage
+                .statement_summaries()
+                .iter()
+                .filter(|summary| summary.check.is_some() && summary.amounts.is_none())
+                .count()
+        );
+        let after = storage.database.log_summary().unwrap();
+        println!(
+            "changesets a launch appends: {}",
+            after.changesets - before.changesets
+        );
+        println!(
+            "a launch keeps the log's history: {}",
+            yes(after.first_recorded_at == before.first_recorded_at
+                && after.changesets >= before.changesets)
+        );
+        drop(storage);
+        let (_, tables) = authoritative(&crate::database::Database::open(&live).unwrap()).unwrap();
+        println!(
+            "after a launch the tables match the log: {}",
+            yes(tables == Tables::Current)
+        );
+        let mut again = super::super::Storage::new(folder.clone()).unwrap();
+        let _ = again.upgrade_projection();
+        println!(
+            "changesets a second launch appends: {}",
+            again.database.log_summary().unwrap().changesets - after.changesets
+        );
+        drop(again);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// A snapshot as JSON without what each commit sets anew: its revision and what changed.
@@ -792,6 +1063,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A state hashes the same after its tables are read back only if every float does.
+    #[test]
+    fn json_text_gives_back_the_same_f64() {
+        let read = |value: f64| -> f64 {
+            serde_json::from_str(&serde_json::to_string(&value).unwrap()).unwrap()
+        };
+        let mut unstable = 0;
+        for cents in 1..=200_000u32 {
+            for shares in [3.0, 7.0, 11.0, 13.0] {
+                let price = f64::from(cents) / 100.0 / shares;
+                if read(price).to_bits() != price.to_bits() {
+                    unstable += 1;
+                }
+            }
+        }
+        assert_eq!(unstable, 0);
     }
 
     #[test]

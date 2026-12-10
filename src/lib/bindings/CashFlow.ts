@@ -13,14 +13,10 @@ export type CashFlow = {
  */
 sources: Array<FlowItem>, 
 /**
- * Spending by category, net of the refunds and reimbursements that repaid it, as Spending
+ * Spending by category, fees and taxes included, net of what repaid it, as Home's recap
  * counts it.
  */
-purchases: Array<FlowItem>, 
-/**
- * Fees and taxes together, net of their refunds; none when they came to nothing.
- */
-charges?: FlowItem, inflow: number, outflow: number, 
+purchases: Array<FlowItem>, inflow: number, outflow: number, 
 /**
  * More went out than came in.
  */

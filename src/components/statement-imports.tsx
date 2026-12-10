@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { setFinanceSnapshot, snapshotKey } from '../hooks/use-finance'
 import { accountDisplayName, type AccountDisplayNames } from '../lib/account-names'
 import {
+  answerStatementImport,
   confirmStatementRow,
   getStatementImports,
   importStatement,
@@ -16,16 +17,18 @@ import {
 import { errorMessage } from '../lib/errors'
 import { financeSettings } from '../lib/finance-settings'
 import { countOf, formatCurrency, formatDay } from '../lib/format'
-import type { FinanceSnapshot, StatementPreview } from '../lib/schema'
+import type { FinanceSnapshot, StatementAmounts, StatementPreview } from '../lib/schema'
 import {
   reconciliationSummary,
+  savedStatementLabel,
   statementCheckLabel,
   statementCountsLabel,
   statementDateRange,
+  statementDirections,
 } from '../lib/statement-import'
 import { FilterSelect } from './filter-select'
 import { Check, Trash2, Upload, X } from './icons'
-import { SettingsBlock } from './settings-ui'
+import { InlineConfirm, SettingsBlock } from './settings-ui'
 import { Button } from './ui'
 
 export const statementImportsQueryKey = ['statement-imports'] as const
@@ -33,6 +36,33 @@ export const statementImportsQueryKey = ['statement-imports'] as const
 type MissingStatementRow = NonNullable<
   FinanceSnapshot['statementReconciliation']
 >[number]['missing'][number]
+
+/** Asks which way a card statement's amounts run, when nothing in the file or Plaid says. */
+export function StatementDirectionSelect({
+  value,
+  disabled,
+  onValueChange,
+}: {
+  value: StatementAmounts | ''
+  disabled?: boolean
+  onValueChange: (value: StatementAmounts) => void
+}) {
+  return (
+    <FilterSelect
+      label="Which way this statement’s amounts run"
+      value={value}
+      disabled={disabled}
+      options={[
+        ...(value ? [] : [{ value: '', label: 'Which way do its amounts run?' }]),
+        ...statementDirections,
+      ]}
+      onValueChange={(next) => {
+        const chosen = statementDirections.find((direction) => direction.value === next)
+        if (chosen) onValueChange(chosen.value)
+      }}
+    />
+  )
+}
 
 /** Imports statement files that fill account history from before a provider's first activity. */
 export function StatementImports({
@@ -51,6 +81,9 @@ export function StatementImports({
   const [choosing, setChoosing] = useState(false)
   const [preview, setPreview] = useState<StatementPreview | null>(null)
   const [accountId, setAccountId] = useState('')
+  const [amounts, setAmounts] = useState<StatementAmounts | ''>('')
+  const [answering, setAnswering] = useState<string>()
+  const [answerError, setAnswerError] = useState<{ id: string; message: string }>()
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string>()
   const [confirmRemove, setConfirmRemove] = useState<string>()
@@ -85,6 +118,7 @@ export function StatementImports({
       const next = await previewStatementImport(path)
       setPreview(next)
       setAccountId(next.importedAccountId ?? next.suggestedAccountId ?? '')
+      setAmounts('')
       setImportError(undefined)
     } catch (error) {
       toast.error('Could not read statement', { description: errorMessage(error) })
@@ -98,7 +132,9 @@ export function StatementImports({
     setImporting(true)
     setImportError(undefined)
     try {
-      await committed(await importStatement(preview.draftId, accountId))
+      await committed(
+        await importStatement(preview.draftId, accountId, (asking && amounts) || undefined),
+      )
       setPreview(null)
       toast.success('Statement imported')
     } catch (error) {
@@ -139,7 +175,23 @@ export function StatementImports({
       account.missing.filter((row) => row.fileId === fileId),
     )
 
+  // A saved statement only the user can settle joins history once answered; true when saved.
+  const answer = async (id: string, direction: StatementAmounts) => {
+    setAnswering(id)
+    setAnswerError(undefined)
+    try {
+      await committed(await answerStatementImport(id, direction))
+      return true
+    } catch (error) {
+      setAnswerError({ id, message: errorMessage(error) })
+      return false
+    } finally {
+      setAnswering(undefined)
+    }
+  }
+
   const fit = preview?.accounts.find((candidate) => candidate.accountId === accountId)
+  const asking = fit?.amounts === null
   const blocked = preview?.check.status === 'failed'
   const alreadyImported = Boolean(preview?.importedAccountId)
   const saved = imports.data ?? []
@@ -174,10 +226,12 @@ export function StatementImports({
                 .filter(Boolean)
                 .join(' · ')}
             </p>
-            <p>
-              In <span className="sensitive-value">{formatCurrency(preview.moneyIn)}</span> · Out{' '}
-              <span className="sensitive-value">{formatCurrency(preview.moneyOut)}</span>
-            </p>
+            {fit?.moneyIn != null && fit.moneyOut != null ? (
+              <p>
+                In <span className="sensitive-value">{formatCurrency(fit.moneyIn)}</span> · Out{' '}
+                <span className="sensitive-value">{formatCurrency(fit.moneyOut)}</span>
+              </p>
+            ) : null}
             <p className={`statement-check statement-check-${preview.check.status}`}>
               {statementCheckLabel(preview.check)}
               {preview.datesAssumed ? ' · Dates read month first' : ''}
@@ -196,6 +250,13 @@ export function StatementImports({
                 })),
               ]}
               onValueChange={setAccountId}
+            />
+          ) : null}
+          {asking && !alreadyImported ? (
+            <StatementDirectionSelect
+              value={amounts}
+              disabled={importing}
+              onValueChange={setAmounts}
             />
           ) : null}
           <small className="statement-preview-detail">
@@ -228,7 +289,7 @@ export function StatementImports({
               icon={Upload}
               size="compact"
               variant="positive"
-              disabled={importing || blocked || alreadyImported || !fit}
+              disabled={importing || blocked || alreadyImported || !fit || (asking && !amounts)}
               aria-busy={importing}
               onClick={() => void confirmImport()}
             >
@@ -258,30 +319,36 @@ export function StatementImports({
                   {[
                     nameFor(statement.accountId),
                     statementDateRange(statement.firstDate, statement.lastDate),
-                    statement.check
-                      ? statementCountsLabel(statement.counts, statement.accountId)
-                      : 'Can no longer be read',
+                    savedStatementLabel(statement),
                   ]
                     .filter(Boolean)
                     .join(' · ')}
                 </small>
+                {answerError?.id === statement.id ? (
+                  <small role="alert">{answerError.message}</small>
+                ) : null}
               </span>
+              {statement.check && !statement.amounts ? (
+                <StatementDirectionSelect
+                  value=""
+                  disabled={Boolean(answering) || removing}
+                  onValueChange={(direction) => void answer(statement.id, direction)}
+                />
+              ) : null}
               {confirmRemove === statement.id ? (
-                <div className="connection-confirmation" role="group" aria-label="Remove statement">
-                  <p>Its activity leaves your history. You can import it again.</p>
-                  {removeError ? <p role="alert">{removeError}</p> : null}
-                  <div>
-                    <Button
-                      icon={X}
-                      size="compact"
-                      disabled={removing}
-                      onClick={() => {
-                        setConfirmRemove(undefined)
-                        setRemoveError(undefined)
-                      }}
-                    >
-                      Cancel
-                    </Button>
+                <InlineConfirm
+                  label="Remove statement"
+                  pending={removing}
+                  onCancel={() => {
+                    setConfirmRemove(undefined)
+                    setRemoveError(undefined)
+                  }}
+                  returnFocus={() =>
+                    document.querySelector<HTMLElement>(
+                      `[data-statement-remove="${CSS.escape(statement.id)}"]`,
+                    )
+                  }
+                  actions={
                     <Button
                       icon={Trash2}
                       size="compact"
@@ -292,14 +359,18 @@ export function StatementImports({
                     >
                       {removing ? 'Removing…' : 'Remove'}
                     </Button>
-                  </div>
-                </div>
+                  }
+                >
+                  <p>Its activity leaves your history. You can import it again.</p>
+                  {removeError ? <p role="alert">{removeError}</p> : null}
+                </InlineConfirm>
               ) : (
                 <Button
                   icon={Trash2}
                   size="compact"
                   disabled={removing || importing}
                   aria-label={`Remove ${statement.fileName}`}
+                  data-statement-remove={statement.id}
                   onClick={() => {
                     setConfirmRemove(statement.id)
                     setRemoveError(undefined)

@@ -36,6 +36,7 @@ describe('documents', () => {
             // A document since deleted links nothing.
             { transactionId: 'coffee', documentId: 'b'.repeat(64), kind: 'pay' },
           ],
+          superseded: [],
         },
       }),
     }

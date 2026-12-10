@@ -48,7 +48,8 @@ pub struct FinanceSettings {
     #[serde(rename = "categoryTargets", skip_serializing)]
     #[ts(skip)]
     pub retired_category_targets: Option<IgnoredAny>,
-    /// Request card statement details from Plaid Liabilities, a separately billed product.
+    /// Request card statement details from Plaid Liabilities: free on Plaid's Trial plan, a
+    /// monthly charge per connection on a paid one.
     pub plaid_liabilities: bool,
     /// Keep running after the window closes and refresh saved data once a day.
     pub background_refresh: bool,
@@ -88,10 +89,14 @@ pub struct FinanceSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub retirement: Option<RetirementProfile>,
-    /// Request Plaid Investments Transactions, a separately billed subscription per connection.
+    /// Request Plaid Investments Transactions: free on Plaid's Trial plan, a monthly charge per
+    /// connection on a paid one.
     pub plaid_investment_transactions: bool,
-    /// Request Plaid Recurring Transactions, a separately billed subscription per connection.
-    pub plaid_recurring: bool,
+    /// Plaid Recurring Transactions was removed; settings saved with its switch still load and
+    /// drop the key.
+    #[serde(rename = "plaidRecurring", skip_serializing)]
+    #[ts(skip)]
+    pub retired_plaid_recurring: Option<IgnoredAny>,
     /// Read Apple Wallet's records on this Mac. Off until turned on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apple_wallet: bool,
@@ -112,29 +117,28 @@ pub struct FinanceSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub data_folder: Option<DataFolder>,
-    /// Your word on detected chapters: confirmed or dismissed, with any title and dates.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub chapters: Vec<ChapterChoice>,
-    /// Chapters you planned ahead, such as moving out, with their expected monthly costs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub planned_chapters: Vec<PlannedChapter>,
-    /// Your word on Suggested explanations, by explanation id. A dismissal is kept so Brief
-    /// never asks twice.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub explanation_reviews: BTreeMap<String, ExplanationReview>,
+    /// Life chapters and program rules were retired; settings saved with your word on them, your
+    /// planned chapters, or your approved rules still load and drop the keys.
+    #[serde(rename = "chapters", skip_serializing)]
+    #[ts(skip)]
+    pub retired_chapters: Option<IgnoredAny>,
+    #[serde(rename = "plannedChapters", skip_serializing)]
+    #[ts(skip)]
+    pub retired_planned_chapters: Option<IgnoredAny>,
+    #[serde(rename = "explanationReviews", skip_serializing)]
+    #[ts(skip)]
+    pub retired_explanation_reviews: Option<IgnoredAny>,
+    #[serde(rename = "programs", skip_serializing)]
+    #[ts(skip)]
+    pub retired_programs: Option<IgnoredAny>,
     /// Your answers to suggested categories, by transaction id. A rejected category is never
     /// suggested for that transaction again and counts against it for the merchant; a kept one
     /// is saved as your category, so here it only feeds the detector's precision.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub category_reviews: BTreeMap<String, CategoryReview>,
-    /// Program rules you approved from research, with their citations.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub programs: Vec<crate::evidence::programs::Program>,
-    /// Opt-in web research: generic queries from public names, each logged, only when on.
+    // shortcut: unused since Exa was removed; drop with the Phase 3 storage change.
     pub research: bool,
-    /// An Ollama model on this Mac that reads long documents whole, such as an earnings
-    /// release; unset leaves reading to Apple Intelligence and rules. Reached only on the
-    /// loopback address, so nothing leaves the Mac.
+    /// Unused since Ollama was removed; it goes with Phase 3's storage changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub local_model: Option<String>,
@@ -152,60 +156,6 @@ pub struct FinanceSettings {
     #[serde(rename = "personHandles", skip_serializing)]
     #[ts(skip)]
     pub retired_person_handles: Option<IgnoredAny>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum ChapterStatus {
-    Confirmed,
-    Dismissed,
-}
-
-/// Your word on one detected chapter.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ChapterChoice {
-    pub id: String,
-    pub status: ChapterStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub start: Option<NaiveDate>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub end: Option<NaiveDate>,
-}
-
-/// An expected monthly cost of a planned chapter, such as rent.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PlannedCost {
-    pub label: String,
-    /// Positive: what it costs each month.
-    pub monthly: f64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PlannedChapter {
-    /// `planned:` followed by an identifier the renderer chose.
-    pub id: String,
-    pub title: String,
-    pub start: NaiveDate,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub end: Option<NaiveDate>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub costs: Vec<PlannedCost>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum ExplanationReview {
-    Confirmed,
-    Dismissed,
 }
 
 /// Your answer to one suggested category.
@@ -270,10 +220,7 @@ pub struct TripCompanions {
     pub people: Vec<String>,
 }
 
-const MAX_CHAPTERS: usize = 200;
-const MAX_PLANNED_COSTS: usize = 20;
 const MAX_REVIEWS: usize = 2_000;
-const MAX_PROGRAMS: usize = 100;
 const MAX_PEOPLE: usize = 500;
 const MAX_MATCH_NAMES: usize = 8;
 const MAX_MATCH_NAME_LENGTH: usize = 60;
@@ -347,6 +294,20 @@ pub struct TaxProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub state_rate: Option<f64>,
+    /// Capital losses carried into a year, from the user's own Schedule D for the year before;
+    /// the only source for losses from before Brief's history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub carryover: Option<LossCarryover>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LossCarryover {
+    pub into_year: i32,
+    /// Schedule D's short- and long-term carryover lines, as positive amounts.
+    pub short_term: f64,
+    pub long_term: f64,
 }
 
 pub const TAX_TREATMENTS: [&str; 3] = ["taxable", "taxDeferred", "taxFree"];
@@ -653,6 +614,14 @@ impl FinanceSettings {
                 || profile.state_rate.is_some_and(|rate| {
                     !rate.is_finite() || !(0.0..=MAX_STATE_RATE).contains(&rate)
                 })
+                || profile.carryover.as_ref().is_some_and(|carryover| {
+                    !(1990..=2200).contains(&carryover.into_year)
+                        || [carryover.short_term, carryover.long_term]
+                            .iter()
+                            .any(|amount| {
+                                !amount.is_finite() || !(0.0..=MAX_INCOME).contains(amount)
+                            })
+                })
             {
                 return Err(invalid("tax profile"));
             }
@@ -735,81 +704,12 @@ impl FinanceSettings {
             Some(_) => return Err(invalid("calendar")),
             None => None,
         };
-        let local_model = match self.local_model.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(name) => Some(
-                crate::providers::reading::local_model(Some(name))
-                    .ok_or_else(|| invalid("local model"))?
-                    .to_owned(),
-            ),
-        };
-        if self.chapters.len() > MAX_CHAPTERS
-            || self.planned_chapters.len() > MAX_CHAPTERS
-            || self.explanation_reviews.len() > MAX_REVIEWS
-            || self.programs.len() > MAX_PROGRAMS
-        {
-            return Err(invalid("evidence"));
-        }
-        let text_ok = |text: &str| !text.trim().is_empty() && text.len() <= MAX_NAME_LENGTH;
-        let mut chapters = Vec::<ChapterChoice>::new();
-        for choice in self.chapters {
-            if !valid_id(&choice.id)
-                || choice.title.as_deref().is_some_and(|title| !text_ok(title))
-                || choice
-                    .start
-                    .zip(choice.end)
-                    .is_some_and(|(start, end)| end < start)
-            {
-                return Err(invalid("chapter"));
-            }
-            chapters.retain(|known| known.id != choice.id);
-            chapters.push(ChapterChoice {
-                title: choice.title.map(|title| title.trim().to_owned()),
-                ..choice
-            });
-        }
-        let mut planned_chapters = Vec::<PlannedChapter>::new();
-        for plan in self.planned_chapters {
-            if !plan.id.starts_with("planned:")
-                || !valid_id(&plan.id)
-                || !text_ok(&plan.title)
-                || plan.end.is_some_and(|end| end < plan.start)
-                || plan.costs.len() > MAX_PLANNED_COSTS
-                || plan.costs.iter().any(|cost| {
-                    !text_ok(&cost.label)
-                        || !cost.monthly.is_finite()
-                        || cost.monthly < 0.0
-                        || cost.monthly > MAX_MANUAL_VALUE
-                })
-            {
-                return Err(invalid("planned chapter"));
-            }
-            planned_chapters.retain(|known| known.id != plan.id);
-            planned_chapters.push(PlannedChapter {
-                title: plan.title.trim().to_owned(),
-                costs: plan
-                    .costs
-                    .into_iter()
-                    .map(|cost| PlannedCost {
-                        label: cost.label.trim().to_owned(),
-                        monthly: crate::numeric::round2(cost.monthly),
-                    })
-                    .collect(),
-                ..plan
-            });
-        }
-        if self.explanation_reviews.keys().any(|id| !valid_id(id)) {
-            return Err(invalid("explanation review"));
-        }
         if self.category_reviews.len() > MAX_REVIEWS
             || self.category_reviews.iter().any(|(id, review)| {
                 !valid_id(id) || review.category.trim().is_empty() || review.category.len() > 100
             })
         {
             return Err(invalid("category review"));
-        }
-        for program in &self.programs {
-            program.validate()?;
         }
         let data_folder = match self.data_folder {
             Some(folder)
@@ -844,6 +744,11 @@ impl FinanceSettings {
             account_tax_treatments: self.account_tax_treatments,
             tax_profile: self.tax_profile.map(|profile| TaxProfile {
                 taxable_income: crate::numeric::round2(profile.taxable_income),
+                carryover: profile.carryover.map(|carryover| LossCarryover {
+                    short_term: crate::numeric::round2(carryover.short_term),
+                    long_term: crate::numeric::round2(carryover.long_term),
+                    ..carryover
+                }),
                 ..profile
             }),
             retirement: self.retirement.map(|profile| RetirementProfile {
@@ -856,15 +761,16 @@ impl FinanceSettings {
                 ..profile
             }),
             plaid_investment_transactions: self.plaid_investment_transactions,
-            plaid_recurring: self.plaid_recurring,
+            retired_plaid_recurring: None,
             apple_wallet: self.apple_wallet,
             retired_template_wording: None,
             people,
             trip_companions,
             data_folder,
-            chapters,
-            planned_chapters,
-            explanation_reviews: self.explanation_reviews,
+            retired_chapters: None,
+            retired_planned_chapters: None,
+            retired_explanation_reviews: None,
+            retired_programs: None,
             category_reviews: self
                 .category_reviews
                 .into_iter()
@@ -878,9 +784,8 @@ impl FinanceSettings {
                     )
                 })
                 .collect(),
-            programs: self.programs,
             research: self.research,
-            local_model,
+            local_model: None,
             retired_merchant_sites: None,
             retired_mac_sources: None,
             retired_link_reviews: None,
@@ -935,7 +840,6 @@ impl FinanceSettings {
             next.retirement = imported.retirement;
         }
         next.plaid_investment_transactions |= imported.plaid_investment_transactions;
-        next.plaid_recurring |= imported.plaid_recurring;
         next.apple_wallet |= imported.apple_wallet;
         for (id, treatment) in imported.account_tax_treatments {
             next.account_tax_treatments.entry(id).or_insert(treatment);
@@ -948,32 +852,9 @@ impl FinanceSettings {
         if next.trip_companions.is_empty() {
             next.trip_companions = imported.trip_companions;
         }
-        // Chapter choices, plans, reviews, and approved rules join by id; research stays as
-        // set here, since turning it on is a choice about this Mac's queries.
-        for choice in imported.chapters {
-            if !next.chapters.iter().any(|known| known.id == choice.id) {
-                next.chapters.push(choice);
-            }
-        }
-        for plan in imported.planned_chapters {
-            if !next
-                .planned_chapters
-                .iter()
-                .any(|known| known.id == plan.id)
-            {
-                next.planned_chapters.push(plan);
-            }
-        }
-        for (id, review) in imported.explanation_reviews {
-            next.explanation_reviews.entry(id).or_insert(review);
-        }
+        // Reviews join by id.
         for (id, review) in imported.category_reviews {
             next.category_reviews.entry(id).or_insert(review);
-        }
-        for program in imported.programs {
-            if !next.programs.iter().any(|known| known.id == program.id) {
-                next.programs.push(program);
-            }
         }
         next
     }
@@ -1036,6 +917,44 @@ fn valid_product(product: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether `read` holds every value `saved` does; it may add defaults.
+    fn keeps(saved: &serde_json::Value, read: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        match (saved, read) {
+            (Value::Object(saved), Value::Object(read)) => saved
+                .iter()
+                .all(|(key, value)| read.get(key).is_some_and(|read| keeps(value, read))),
+            (Value::Array(saved), Value::Array(read)) => {
+                saved.len() == read.len() && saved.iter().zip(read).all(|(s, r)| keeps(s, r))
+            }
+            (Value::Number(saved), Value::Number(read)) => saved.as_f64() == read.as_f64(),
+            _ => saved == read,
+        }
+    }
+
+    /// The renderer's test parses the same file, so a setting either side drops fails one.
+    #[test]
+    fn every_setting_survives_a_save_and_a_read() {
+        let saved: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/data/fixtures/full-settings.json"))
+                .unwrap();
+        let settings = serde_json::from_value::<FinanceSettings>(saved.clone())
+            .unwrap()
+            .normalized()
+            .unwrap();
+        let read = serde_json::to_value(settings).unwrap();
+        assert!(keeps(&saved, &read), "{read:#}");
+    }
+
+    #[test]
+    fn a_saved_local_model_is_dropped_on_the_next_save() {
+        let settings = FinanceSettings {
+            local_model: Some("example-model".into()),
+            ..Default::default()
+        };
+        assert_eq!(settings.normalized().unwrap().local_model, None);
+    }
 
     #[test]
     fn normalizes_names_and_benefits_and_rejects_invalid_values() {
@@ -1237,6 +1156,22 @@ mod tests {
     }
 
     #[test]
+    fn settings_saved_with_plaid_recurring_still_load_without_it() {
+        let settings: FinanceSettings =
+            serde_json::from_str(r#"{"plaidRecurring":true,"plaidLiabilities":true}"#).unwrap();
+        assert!(settings.plaid_liabilities);
+        let saved = serde_json::to_value(settings.normalized().unwrap()).unwrap();
+        assert!(saved.get("plaidRecurring").is_none());
+        // An import from an older build asks for nothing either.
+        let merged = FinanceSettings::default()
+            .merge_missing(serde_json::from_str(r#"{"plaidRecurring":true}"#).unwrap());
+        assert!(serde_json::to_value(merged)
+            .unwrap()
+            .get("plaidRecurring")
+            .is_none());
+    }
+
+    #[test]
     fn settings_saved_with_artha_keys_still_load_without_them() {
         let settings: FinanceSettings = serde_json::from_str(
             r#"{"merchantSites":{"clear":"example.com"},"macSources":["mail"],
@@ -1326,17 +1261,39 @@ mod tests {
                 filing_status: status.into(),
                 taxable_income: income,
                 state_rate: state,
+                carryover: None,
             }),
             ..Default::default()
         };
         assert!(profiled("marriedJoint", 180_000.0, Some(5.0))
             .normalized()
             .is_ok());
+        let carried = |into_year: i32, short_term: f64| {
+            let mut settings = profiled("single", 1.0, None);
+            settings.tax_profile.as_mut().unwrap().carryover = Some(LossCarryover {
+                into_year,
+                short_term,
+                long_term: 0.0,
+            });
+            settings
+        };
+        let normalized = carried(2026, 7_000.004).normalized().unwrap();
+        assert_eq!(
+            normalized
+                .tax_profile
+                .unwrap()
+                .carryover
+                .unwrap()
+                .short_term,
+            7_000.0
+        );
         for invalid in [
             profiled("married", 1.0, None),
             profiled("single", -1.0, None),
             profiled("single", f64::NAN, None),
             profiled("single", 1.0, Some(40.0)),
+            carried(2026, -1.0),
+            carried(1900, 1.0),
         ] {
             assert!(invalid.normalized().is_err());
         }
@@ -1432,104 +1389,24 @@ mod tests {
     }
 
     #[test]
-    fn evidence_choices_are_checked_and_imports_join_them_by_id() {
-        let day = |text: &str| NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap();
-        let plan = |id: &str| PlannedChapter {
-            id: id.into(),
-            title: " Moving out ".into(),
-            start: day("2026-11-01"),
-            end: None,
-            costs: vec![PlannedCost {
-                label: " Rent ".into(),
-                monthly: 1_800.004,
-            }],
-        };
-        let settings = FinanceSettings {
-            chapters: vec![
-                ChapterChoice {
-                    id: "work:example".into(),
-                    status: ChapterStatus::Dismissed,
-                    title: None,
-                    start: None,
-                    end: None,
-                },
-                // A later choice for the same chapter replaces the earlier one.
-                ChapterChoice {
-                    id: "work:example".into(),
-                    status: ChapterStatus::Confirmed,
-                    title: Some(" New job ".into()),
-                    start: None,
-                    end: None,
-                },
-            ],
-            planned_chapters: vec![plan("planned:move")],
-            explanation_reviews: BTreeMap::from([("rule:a".into(), ExplanationReview::Confirmed)]),
-            ..Default::default()
-        }
-        .normalized()
+    fn settings_saved_with_chapters_and_rules_still_load_without_them() {
+        let settings: FinanceSettings = serde_json::from_str(
+            r#"{"chapters":[{"id":"work:example","status":"confirmed"}],
+                "plannedChapters":[{"id":"planned:example","title":"Example plan","start":"2026-11-01"}],
+                "explanationReviews":{"rule:a":"dismissed"},
+                "programs":[{"id":"example"}],
+                "research":true}"#,
+        )
         .unwrap();
-        assert_eq!(settings.chapters.len(), 1);
-        assert_eq!(settings.chapters[0].status, ChapterStatus::Confirmed);
-        assert_eq!(settings.chapters[0].title.as_deref(), Some("New job"));
-        assert_eq!(settings.planned_chapters[0].title, "Moving out");
-        assert_eq!(settings.planned_chapters[0].costs[0].label, "Rent");
-        assert_eq!(settings.planned_chapters[0].costs[0].monthly, 1_800.0);
-
-        let backwards = ChapterChoice {
-            id: "home:ca".into(),
-            status: ChapterStatus::Confirmed,
-            title: None,
-            start: Some(day("2026-05-01")),
-            end: Some(day("2026-04-01")),
-        };
-        let mut uncited = crate::synthetic::career::loyalty_bonus();
-        uncited.source.url = "http://example.com".into();
-        for invalid in [
-            FinanceSettings {
-                chapters: vec![backwards],
-                ..Default::default()
-            },
-            FinanceSettings {
-                planned_chapters: vec![plan("move")],
-                ..Default::default()
-            },
-            FinanceSettings {
-                planned_chapters: vec![PlannedChapter {
-                    costs: vec![PlannedCost {
-                        label: "Rent".into(),
-                        monthly: -1.0,
-                    }],
-                    ..plan("planned:negative")
-                }],
-                ..Default::default()
-            },
-            FinanceSettings {
-                programs: vec![uncited],
-                ..Default::default()
-            },
+        assert!(settings.research);
+        let saved = serde_json::to_value(settings.normalized().unwrap()).unwrap();
+        for key in [
+            "chapters",
+            "plannedChapters",
+            "explanationReviews",
+            "programs",
         ] {
-            assert!(invalid.normalized().is_err());
+            assert!(saved.get(key).is_none(), "{key} was kept");
         }
-
-        let merged = FinanceSettings {
-            planned_chapters: vec![plan("planned:move")],
-            ..Default::default()
-        }
-        .merge_missing(FinanceSettings {
-            planned_chapters: vec![
-                PlannedChapter {
-                    title: "Replaced".into(),
-                    ..plan("planned:move")
-                },
-                plan("planned:other"),
-            ],
-            explanation_reviews: BTreeMap::from([("rule:a".into(), ExplanationReview::Dismissed)]),
-            research: true,
-            ..Default::default()
-        });
-        assert_eq!(merged.planned_chapters.len(), 2);
-        assert_eq!(merged.planned_chapters[0].title, " Moving out ");
-        assert_eq!(merged.explanation_reviews.len(), 1);
-        assert!(!merged.research);
     }
 }

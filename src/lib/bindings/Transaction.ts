@@ -5,6 +5,7 @@ import type { CategorySuggestion } from "./CategorySuggestion";
 import type { Classification } from "./Classification";
 import type { Counterparty } from "./Counterparty";
 import type { IssuerDetail } from "./IssuerDetail";
+import type { PaymentMeta } from "./PaymentMeta";
 import type { PeopleSource } from "./PeopleSource";
 import type { Place } from "./Place";
 import type { Presence } from "./Presence";
@@ -15,8 +16,9 @@ import type { WalletDetail } from "./WalletDetail";
 
 export type Transaction = { classification?: Classification, id: string, merchant: string, category: string, date: string, occurredOn: string | null, 
 /**
- * The moment of purchase at the place it happened, as RFC 3339 with that place's offset.
- * Absent unless a source reports the time and its zone.
+ * The moment of purchase, as RFC 3339: with the place's offset when Wallet saw it, or in
+ * UTC (ending `Z`) as Plaid reports it, which the renderer reads in the Mac's zone. Absent
+ * unless a source reports the time.
  */
 occurredAt?: string, postedOn: string | null, 
 /**
@@ -58,7 +60,8 @@ subcategory?: string, categoryConfidence?: string, counterpartyType?: string, tr
  */
 pendingTransactionId?: string, 
 /**
- * View-time fields assigned by `transaction_policy::apply`; committed rows omit them.
+ * View-time fields assigned by `transaction_policy::apply`. Committed rows carry the last
+ * projection's, which every read decides again from the provider's values.
  */
 categorySource?: CategorySource, 
 /**
@@ -77,6 +80,11 @@ recurringId?: string,
  * The purchase this refund repays. Its category follows that purchase.
  */
 refundOf?: string, 
+/**
+ * For a purchase with paybacks linked to it, what is left yours once they are taken off.
+ * Set when insights are read (`transaction_policy::your_shares`), so no saved row has it.
+ */
+yourShare?: number, 
 /**
  * The other leg of a move between two of your accounts, by id, as
  * `transaction_policy` paired them.
@@ -115,7 +123,12 @@ accountOwner?: string,
  */
 counterparties?: Array<Counterparty>, 
 /**
- * `qualified` or `nonQualified`, for a dividend whose provider says which.
+ * What the bank's payment record says: who paid whom, its reference, and why.
+ */
+paymentMeta?: PaymentMeta, 
+/**
+ * `qualified` or `nonQualified`, for a dividend whose provider says which, or
+ * `capitalGain` for a fund's long-term capital gain distribution.
  */
 dividendType?: string, 
 /**

@@ -1,6 +1,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::documents::Document;
 use crate::finance_contract::ContributionYear;
 use crate::settings::RetirementProfile;
 use crate::transaction_policy::{Classification, Kind, Mark};
@@ -233,6 +234,65 @@ fn deferrals_across_plans_count_once_per_paycheck_and_employer_money_does_not() 
     assert!(needs(&result).is_empty());
 }
 
+fn pay_statement(id: &str, employer: &str, date: &str, period: f64, ytd: f64) -> Document {
+    serde_json::from_value(json!({
+        "id": format!("{id:0>64}"), "fileName": "pay.pdf", "mediaType": "application/pdf",
+        "size": 1, "importedAt": "2026-11-20T00:00:00Z", "kind": "payslip",
+        "issuer": employer, "taxYear": 2026, "date": date,
+        "fields": [{ "key": "pretax401k", "label": "401(k)", "amount": period, "ytd": ytd }],
+    }))
+    .unwrap()
+}
+
+fn run_with_pay(transactions: &[Transaction], documents: &[Document], today: &str) -> Retirement {
+    let settings = FinanceSettings::default();
+    retirement(
+        Inputs {
+            transactions,
+            accounts: &accounts(),
+            settings: &settings,
+            recap: &recap::recap(transactions, day(today)),
+            stated: &[],
+            documents,
+        },
+        day(today),
+    )
+}
+
+#[test]
+fn pay_statements_ahead_of_the_export_count_paychecks_from_their_own_date() {
+    // The 15th and last day of each month, January through June.
+    let transactions = (1..=6)
+        .flat_map(|month| {
+            let first = NaiveDate::from_ymd_opt(2026, month, 15).unwrap();
+            let last = NaiveDate::from_ymd_opt(2026, month + 1, 1).unwrap() - Duration::days(1);
+            [first, last]
+        })
+        .map(|date| deferral(&date.to_string(), "manual:401k", &date.to_string(), 1_000.0))
+        .collect::<Vec<_>>();
+    let statement = pay_statement("a", "Example Robotics", "2026-11-13", 1_000.0, 21_000.0);
+    let result = run_with_pay(&transactions, &[statement], "2026-11-25");
+    let workplace = result.workplace.clone().unwrap();
+    assert!(workplace.from_pay_statements);
+    assert_eq!(workplace.deferred, 21_000.0);
+    assert_eq!(workplace.through, Some(day("2026-11-13")));
+    // Every 15 days after Nov 13: Nov 28, Dec 13, and Dec 28.
+    assert_eq!(workplace.paychecks_left, Some(3));
+    assert_eq!(workplace.projected, Some(24_000.0));
+    assert_eq!(workplace.per_paycheck_to_max, Some(1_166.66));
+    assert!(needs(&result).is_empty());
+}
+
+#[test]
+fn one_employer_under_two_spellings_counts_once() {
+    let statements = [
+        pay_statement("a", "Example Robotics Mar", "2026-03-31", 1_000.0, 3_000.0),
+        pay_statement("b", "Example Robotics Apr", "2026-04-30", 1_000.0, 4_000.0),
+    ];
+    let result = run_with_pay(&[], &statements, "2026-11-25");
+    assert_eq!(result.workplace.unwrap().deferred, 4_000.0);
+}
+
 #[test]
 fn catch_up_follows_age_at_the_end_of_the_year() {
     let limit = |born| {
@@ -353,6 +413,15 @@ fn an_excess_ira_contribution_is_urgent() {
         RetirementProfile::default(),
         "2026-10-15",
     );
+    // Nothing is left, and over the limit is not a negative amount left.
+    assert_eq!(result.ira[0].remaining, None);
+    let under = run(
+        &transactions[..1],
+        &accounts(),
+        RetirementProfile::default(),
+        "2026-10-15",
+    );
+    assert_eq!(under.ira[0].remaining, Some(2_500.0));
     let need = &needs(&result)[0];
     assert_eq!(need.severity, Severity::Urgent);
     assert!(matches!(
@@ -444,6 +513,35 @@ fn savings_add_deferrals_to_take_home_pay_and_leave_investment_income_out() {
 }
 
 #[test]
+fn a_savings_year_counts_a_purchase_on_the_day_it_was_made() {
+    let mut late = row(
+        "late",
+        "checking",
+        "2025-12-31",
+        -100.0,
+        Kind::Expense,
+        None,
+    );
+    late.posted_on = Some("2026-01-02".into());
+    let transactions = vec![
+        row("pay", "checking", "2025-01-01", 1_000.0, Kind::Income, None),
+        late,
+    ];
+    let result = run(
+        &transactions,
+        &accounts(),
+        RetirementProfile::default(),
+        "2026-03-01",
+    );
+    let spending = result
+        .savings
+        .iter()
+        .map(|year| (year.year, year.spending))
+        .collect::<Vec<_>>();
+    assert_eq!(spending, [(2026, 0.0), (2025, 100.0)]);
+}
+
+#[test]
 fn coverage_needs_a_full_year_of_spending_and_adds_planned_costs() {
     let accounts = accounts();
     let short = vec![row(
@@ -484,45 +582,8 @@ fn coverage_needs_a_full_year_of_spending_and_adds_planned_costs() {
     assert_eq!(coverage.invested, 17_500.0);
     assert!(coverage.complete);
     assert_eq!((coverage.spending, coverage.planned), (6_000.0, 6_000.0));
-    assert_eq!(coverage.years, 1.46);
-
-    // A planned chapter still to come adds its monthly costs; one already over doesn't.
-    let chapter = |id: &str, end: Option<&str>, monthly: f64| crate::settings::PlannedChapter {
-        id: format!("planned:{id}"),
-        title: id.into(),
-        start: day("2026-11-01"),
-        end: end.map(day),
-        costs: vec![crate::settings::PlannedCost {
-            label: "Rent".into(),
-            monthly,
-        }],
-    };
-    let settings = FinanceSettings {
-        retirement: Some(RetirementProfile {
-            planned_monthly: Some(500.0),
-            ..RetirementProfile::default()
-        }),
-        planned_chapters: vec![
-            chapter("move", None, 1_000.0),
-            chapter("past", Some("2026-01-31"), 4_000.0),
-        ],
-        ..FinanceSettings::default()
-    };
-    let recap = recap::recap(&year, day("2026-10-15"));
-    let planned = retirement(
-        Inputs {
-            transactions: &year,
-            accounts: &accounts,
-            settings: &settings,
-            recap: &recap,
-            stated: &[],
-            documents: &[],
-        },
-        day("2026-10-15"),
-    )
-    .coverage
-    .unwrap();
-    assert_eq!(planned.planned, 18_000.0);
+    assert_eq!(coverage.annual, 12_000.0);
+    assert_eq!(coverage.years, 1.5);
 }
 
 #[test]

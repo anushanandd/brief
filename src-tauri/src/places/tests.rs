@@ -40,22 +40,22 @@ fn reads_a_city_run_into_a_truncated_merchant_name() {
 #[test]
 fn reads_cities_abroad_by_their_country_code_and_local_spelling() {
     assert_eq!(
-        place("AplPay EXAMPLE SHOP SEVILLA ES"),
-        Some(("ES".into(), Some("51".into()), Some("Sevilla".into())))
+        place("AplPay EXAMPLE SHOP LYON FR"),
+        Some(("FR".into(), Some("84".into()), Some("Lyon".into())))
     );
     assert_eq!(
-        place("AplPay EXAMPLE KIOSK MÁLAGA ES")
+        place("AplPay EXAMPLE KIOSK KRAKÓW PL")
             .unwrap()
             .2
             .as_deref(),
-        Some("Málaga")
+        Some("Kraków")
     );
     assert_eq!(
-        place("AplPay EXAMPLE KIOSK MALAGA ES")
+        place("AplPay EXAMPLE KIOSK KRAKOW PL")
             .unwrap()
             .2
             .as_deref(),
-        Some("Málaga")
+        Some("Kraków")
     );
     // DE is Delaware and Germany: the reading with a city wins, spelled without its umlaut.
     let cologne = place("AplPay SUMUP*EXAMPLE KOELN DE").unwrap();
@@ -273,4 +273,36 @@ fn reads_canadian_provinces_and_ignores_a_banks_date_trailer() {
         place("AplPay EXAMPLE SHOP AMSTERDAM NL").map(|place| place.0),
         Some("NL".into())
     );
+}
+
+#[test]
+fn normalize_reads_like_folding_each_character_into_a_string() {
+    let reference = |text: &str| {
+        let mut out = String::new();
+        let mut space = false;
+        for character in text.chars() {
+            let folded = fold(character).map_or_else(|| character.to_string(), str::to_owned);
+            if folded.chars().all(|c| c.is_ascii_alphanumeric()) && !folded.is_empty() {
+                if space && !out.is_empty() {
+                    out.push(' ');
+                }
+                space = false;
+                out.extend(folded.chars().map(|c| c.to_ascii_uppercase()));
+            } else {
+                space = true;
+            }
+        }
+        out
+    };
+    let mut inputs = vec![
+        String::new(),
+        "  ".into(),
+        "AplPay CAFÉ ÉCLAIR  SPRINGFIELD, IL".into(),
+        "Straße 9 — Œuvre * Æsir".into(),
+        "  -- trailing --  ".into(),
+    ];
+    inputs.extend(('\0'..='\u{2fff}').map(|c| format!("a{c}b {c} {c}{c}")));
+    for input in inputs {
+        assert_eq!(normalize(&input), reference(&input), "{input:?}");
+    }
 }

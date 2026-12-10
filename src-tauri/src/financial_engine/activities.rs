@@ -147,8 +147,9 @@ pub(super) fn snap_trades(account: &SnapAccount, activities: &[SnapActivity]) ->
             account_id: format!("snaptrade:{}", account.id),
             ticker: (!ticker.is_empty()).then_some(ticker),
             description: activity.description.clone(),
-            units: activity.units.map(|value| scaled(value, 8)),
-            price: activity.price.map(|value| scaled(value, 8)),
+            // SnapTrade signs a sale's units negative; the type says which way they went.
+            units: activity.units.map(|value| scaled(value.abs(), 8)),
+            price: activity.price.map(|value| scaled(value.abs(), 8)),
             ..Trade::default()
         });
     }

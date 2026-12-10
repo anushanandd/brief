@@ -7,10 +7,12 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileText,
   HelpCircle,
   List,
   MapPinned,
   Plane,
+  ReceiptText,
   Repeat2,
   RotateCcw,
   Sunset,
@@ -19,6 +21,7 @@ import {
 import { RefreshCw } from '../components/icons'
 import type { AppAction } from '../lib/action-system'
 import type { AnalyticsChart } from '../lib/analytics'
+import { isTauri } from '../lib/api'
 import { errorMessage } from '../lib/errors'
 import { exportLotsCsv, exportUpcomingCalendar } from '../lib/exports'
 import { analyticsNavigation, settingsNavigation } from '../lib/navigation'
@@ -30,8 +33,9 @@ import {
   withNumberKeys,
 } from '../lib/number-keys'
 import { useSettingsDialog } from '../lib/settings-dialog'
+import { checkForUpdates } from './use-app-update'
 import { useFinance } from './use-finance'
-import { useFinanceEdits } from './use-finance-edits'
+import { useUndo } from './use-finance-edits'
 import { useFindPlaces } from './use-find-places'
 import { useNumberKeyDestinations } from './use-number-keys'
 import { useFinanceRefreshState, useRefreshFinance } from './use-refresh-finance'
@@ -43,10 +47,8 @@ const navigationSequences: Record<string, string> = {
   '/holdings': 'i',
   '/activities': 'c',
   '/spending': 'm',
-  '/insights': 'n',
   '/calendar': 'd',
-  '/documents': 'o',
-  '/taxes': 'r t',
+  '/insights': 'n',
 }
 /**
  * `g r` followed by these keys opens the report; `g r t` opens Taxes, `g r u` Recurring,
@@ -84,9 +86,8 @@ export function useGlobalActions(controls: ShellControls): AppAction[] {
   const finance = useFinance()
   const refresh = useRefreshFinance()
   const isRefreshing = useFinanceRefreshState()
-  const { undo, undoLabel } = useFinanceEdits()
+  const { undo, undoLabel } = useUndo()
   const recovering = Boolean(finance.data?.recovery)
-  const plaidConnected = finance.integrationStatus.plaid
   const data = finance.data
   const hasLots = Boolean(data?.insights?.lots.some((position) => position.lots.length))
   const {
@@ -172,6 +173,27 @@ export function useGlobalActions(controls: ShellControls): AppAction[] {
         bindings: [{ sequence: ['g', 'p'], label: 'g p' }],
         run: () => navigate({ to: '/insights', search: { view: 'people' } }),
       },
+      // Taxes and Documents are pages of Insights; their keys still open them.
+      {
+        id: 'navigation.open./taxes',
+        title: 'Open Taxes',
+        search: 'go taxes estimate withholding wash sales harvest 1099',
+        group: 'Navigate',
+        icon: ReceiptText,
+        scope: 'app' as const,
+        bindings: [{ sequence: ['g', 'r', 't'], label: 'g r t' }],
+        run: () => navigate({ to: '/taxes' }),
+      },
+      {
+        id: 'navigation.open./documents',
+        title: 'Open Documents',
+        search: 'go documents pay statements w-2 1099 tax forms files',
+        group: 'Navigate',
+        icon: FileText,
+        scope: 'app' as const,
+        bindings: [{ sequence: ['g', 'o'], label: 'g o' }],
+        run: () => navigate({ to: '/documents' }),
+      },
       {
         id: 'settings.open',
         title: 'Open Settings',
@@ -201,6 +223,17 @@ export function useGlobalActions(controls: ShellControls): AppAction[] {
         scope: 'app',
         bindings: [{ sequence: ['Meta+/'], label: '⌘/' }],
         run: openShortcuts,
+      },
+      {
+        id: 'app.check-updates',
+        title: 'Check for updates',
+        search: 'update upgrade new version release install',
+        group: 'Actions',
+        icon: Download,
+        scope: 'app',
+        disabled: !isTauri(),
+        disabledReason: 'Updates come to the Mac app',
+        run: () => checkForUpdates(true),
       },
       {
         id: 'key-guide.open',
@@ -237,22 +270,6 @@ export function useGlobalActions(controls: ShellControls): AppAction[] {
             ? 'A refresh is already running'
             : undefined,
         run: () => refresh(),
-      },
-      {
-        id: 'finance.refresh-live',
-        title: 'Refresh with live bank balances',
-        search: 'refresh live real-time balances plaid billed',
-        detail: 'Plaid bills each real-time balance request.',
-        group: 'Actions',
-        icon: RefreshCw,
-        scope: 'app',
-        disabled: isRefreshing || recovering || !plaidConnected,
-        disabledReason: !plaidConnected
-          ? 'Connect Plaid first'
-          : isRefreshing
-            ? 'A refresh is already running'
-            : undefined,
-        run: () => refresh({ liveBalances: true }),
       },
       {
         id: 'privacy.toggle-values',
@@ -367,7 +384,6 @@ export function useGlobalActions(controls: ShellControls): AppAction[] {
       findPlaces,
       placesDone,
       placesTotal,
-      plaidConnected,
       recovering,
       refresh,
       openSettings,

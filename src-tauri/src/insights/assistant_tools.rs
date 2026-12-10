@@ -5,26 +5,30 @@
 //! (`native/FoundationModelBridge.swift`), and in `assistant-evals.jsonl`, whose tests run every
 //! tool call against the synthetic career (`synthetic/career.rs`) and check the bridge defines
 //! it. `assistant_answers_the_eval_set` (ignored) asks the on-device model the set and appends
-//! its pass rate to the private `notes/assistant-eval-history.jsonl`.
+//! its pass rate to the private `notes/assistant-eval-history.jsonl`. Every key a tool returns
+//! has a `Unit` (`unit`), which the answer check and the interface read, and a test fails on a
+//! key without one.
 use std::collections::BTreeMap;
 
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::calendar;
+use super::{calendar, recap};
 use super::{Insights, View};
 use crate::finance_contract::Transaction;
 use crate::numeric::{from_minor, minor_units};
-use crate::transaction_policy::Kind;
 
 const MAX_ROWS: usize = 25;
+/// What a forecast tool answers when the saved data is too old to say what's ahead.
+const STALE_FORECAST: &str =
+    "Saved data is more than three days old, so what's ahead is unknown; refresh first";
 
 /// Every tool, with words a question that needs it is likely to use; a hint with a space is a
 /// phrase. The on-device model reads about 4,096 tokens per question, and every tool's
 /// definition takes some of them, so a question is offered only the tools its words point to
 /// (`assistant_planner::plan`).
-pub const TOOLS: [(&str, &[&str]); 15] = [
+pub const TOOLS: [(&str, &[&str]); 13] = [
     (
         "listAccounts",
         &[
@@ -156,119 +160,104 @@ pub const TOOLS: [(&str, &[&str]); 15] = [
         "dividendIncome",
         &["dividend", "dividends", "dividend income"],
     ),
-    (
-        "explanations",
-        &[
-            "why",
-            "why did",
-            "fee waived",
-            "fee waiver",
-            "anything wrong",
-            "waive",
-            "waived",
-            "waiver",
-            "bonus",
-            "rule",
-            "rules",
-            "source",
-            "offset",
-            "conditions",
-            "confirm",
-            "requirement",
-            "wrong",
-            "deposits",
-        ],
-    ),
-    (
-        "chapters",
-        &[
-            "when",
-            "my job",
-            "live",
-            "lived",
-            "work",
-            "job",
-            "move",
-            "moved",
-            "joined",
-            "join",
-            "start",
-            "started",
-            "leave",
-            "left",
-            "state",
-            "states",
-            "residency",
-            "chapter",
-            "since",
-            "change",
-            "opened",
-            "open",
-        ],
-    ),
 ];
 
-/// The chapter a phrase such as "since I moved" or "Example Corp" names: the chapter whose
-/// title or state names the most of its words (the latest when tied), else for a move or home
-/// the latest home chapter, and for a job the latest work chapter.
-pub fn chapter_named<'a>(
-    evidence: &'a crate::evidence::Evidence,
-    name: &str,
-) -> Option<&'a crate::evidence::chapters::Chapter> {
-    use crate::evidence::chapters::{state_name, ChapterKind};
-    let name = name.to_lowercase();
-    let words = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| word.len() > 1)
-        .collect::<Vec<_>>();
-    let has = |options: &[&str]| words.iter().any(|word| options.contains(word));
-    let latest = |kind: ChapterKind| {
-        evidence
-            .chapters
-            .iter()
-            .filter(|chapter| chapter.kind == kind)
-            .max_by_key(|chapter| chapter.start)
-    };
-    let named = evidence
-        .chapters
-        .iter()
-        .map(|chapter| {
-            let title = chapter.title.to_lowercase();
-            let state = chapter
-                .state
-                .as_deref()
-                .and_then(state_name)
-                .unwrap_or_default()
-                .to_lowercase();
-            let score = words
-                .iter()
-                .filter(|word| {
-                    ![
-                        "the", "of", "at", "in", "since", "my", "job", "work", "joined", "joining",
-                    ]
-                    .contains(*word)
-                        && (title
-                            .split_whitespace()
-                            .any(|part| part.starts_with(**word))
-                            || state.split_whitespace().any(|part| part == **word))
-                })
-                .count();
-            (score, chapter.start, chapter)
-        })
-        .filter(|(score, _, _)| *score > 0)
-        .max_by_key(|(score, start, _)| (*score, *start))
-        .map(|(_, _, chapter)| chapter);
-    named
-        .or_else(|| {
-            has(&["move", "moved", "moving", "home", "lived", "live"])
-                .then(|| latest(ChapterKind::Home))
-                .flatten()
-        })
-        .or_else(|| {
-            has(&["job", "work", "joined", "joining", "started", "employer"])
-                .then(|| latest(ChapterKind::Work))
-                .flatten()
-        })
+/// What a figure in a tool's result is, so an answer's figures are checked like for like and
+/// the interface formats and masks each by what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename = "FigureUnit")]
+pub enum Unit {
+    Money,
+    Count,
+    Percent,
+    Number,
+    Date,
+    Year,
+    Text,
+}
+
+/// The unit of a result's field, by its key, which means the same in every tool.
+pub fn unit(key: &str) -> Option<Unit> {
+    Some(match key {
+        "amount"
+        | "annualIncome"
+        | "balance"
+        | "cash"
+        | "dividends"
+        | "estimatedAmount"
+        | "estimatedTaxHigh"
+        | "estimatedTaxLow"
+        | "gettingThere"
+        | "income"
+        | "interest"
+        | "interestCharged"
+        | "limit"
+        | "longTermGains"
+        | "loss"
+        | "monthlySpending"
+        | "monthlyTotal"
+        | "netAmount"
+        | "netCashFlow"
+        | "onTheGround"
+        | "perDay"
+        | "previousAmount"
+        | "projected"
+        | "qualifiedDividends"
+        | "shortTermGains"
+        | "spent"
+        | "spending"
+        | "spendingAfterReimbursements"
+        | "staying"
+        | "total"
+        | "totalSpending"
+        | "typical"
+        | "value"
+        | "washSaleDisallowed" => Unit::Money,
+        "cardsWithoutLimit" | "daysElapsed" | "daysInMonth" | "matches" | "omittedRows"
+        | "shown" | "transactions" => Unit::Count,
+        "totalChangePercent" | "utilizationPercent" => Unit::Percent,
+        "runwayMonths" => Unit::Number,
+        "avoidBuyingThrough" | "date" | "end" | "exDate" | "from" | "month" | "monthStart"
+        | "nextDate" | "payableDate" | "priceChangedOn" | "savedAt" | "searchedFrom" | "start"
+        | "statementCloses" | "throughDate" => Unit::Date,
+        "year" => Unit::Year,
+        "account" | "accounts" | "card" | "category" | "currency" | "destination" | "frequency"
+        | "ignoredCategory" | "institution" | "merchant" | "name" | "state" | "ticker"
+        | "title" | "type" | "uncountedTickers" => Unit::Text,
+        _ => return None,
+    })
+}
+
+/// The unit of a tool's argument, where `limit` is a number of rows.
+pub fn argument_unit(key: &str) -> Option<Unit> {
+    Some(match key {
+        "start" | "end" => Unit::Date,
+        "limit" | "days" => Unit::Count,
+        "text" | "category" | "merchant" => Unit::Text,
+        _ => return None,
+    })
+}
+
+/// The unit of every keyed field in a result.
+pub fn units(result: &Value) -> BTreeMap<String, Unit> {
+    fn walk(value: &Value, units: &mut BTreeMap<String, Unit>) {
+        match value {
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    if let Some(unit) = unit(key) {
+                        units.insert(key.clone(), unit);
+                    }
+                    walk(field, units);
+                }
+            }
+            Value::Array(rows) => rows.iter().for_each(|row| walk(row, units)),
+            _ => {}
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(result, &mut found);
+    found
 }
 
 fn to_json(value: &impl serde::Serialize) -> Result<Value, String> {
@@ -300,8 +289,9 @@ impl<'a> Ledger<'a> {
         &self.view.snapshot.updated_at
     }
 
+    /// The day a month counts a transaction on, as Spending and Home's recap do.
     fn date(&self, transaction: &Transaction) -> Option<NaiveDate> {
-        calendar::transaction_date(transaction.posted_date())
+        calendar::Basis::Made.day(transaction)
     }
 
     fn account_name(&self, id: Option<&str>) -> String {
@@ -332,7 +322,8 @@ impl<'a> Ledger<'a> {
         Ok((start.max(end - Duration::days(366 * 5)), end))
     }
 
-    fn posted_in(
+    /// Every transaction made from `start` through `end`, pending or posted.
+    fn made_in(
         &self,
         start: NaiveDate,
         end: NaiveDate,
@@ -343,8 +334,7 @@ impl<'a> Ledger<'a> {
             .iter()
             .filter_map(move |transaction| {
                 let date = self.date(transaction)?;
-                (!transaction.pending && date >= start && date <= end)
-                    .then_some((date, transaction))
+                (date >= start && date <= end).then_some((date, transaction))
             })
     }
 
@@ -358,16 +348,13 @@ impl<'a> Ledger<'a> {
             "searchTransactions" => self.search_transactions(arguments),
             "merchantHistory" => self.merchant_history(arguments),
             "upcomingActivity" => self.upcoming(arguments),
-            "monthPlan" => self.insights().and_then(|insights| to_json(&insights.plan)),
+            "monthPlan" => self.month_plan(),
             "topHoldings" => Ok(self.top_holdings(arguments)),
             "creditCards" => self.credit_cards(),
             "taxSummary" => self.tax_summary(),
             "trips" => self.trips(arguments),
             "subscriptions" => self.subscriptions(),
             "dividendIncome" => self.dividend_income(),
-            "explanations" => self.explanations(),
-            "chapters" if arguments["name"].is_string() => self.chapter_span(arguments),
-            "chapters" => self.chapters(),
             _ => Err(format!("Unknown tool {name}")),
         };
         result.unwrap_or_else(|error| json!({ "error": error }))
@@ -392,73 +379,36 @@ impl<'a> Ledger<'a> {
 
     fn spending_by_category(&self, arguments: &Value) -> Result<Value, String> {
         let (start, end) = self.range(arguments)?;
-        let mut categories = BTreeMap::<String, (i64, usize)>::new();
-        for (_, transaction) in self.posted_in(start, end) {
-            match transaction.kind() {
-                Some(Kind::Expense) if transaction.amount < 0.0 => {}
-                Some(Kind::Reimbursement) if transaction.amount > 0.0 => {}
-                _ => continue,
-            }
-            for (category, amount) in transaction.parts() {
-                let entry = categories.entry(category.to_owned()).or_default();
-                entry.0 -= minor_units(amount);
-                entry.1 += 1;
-            }
-        }
-        let mut rows = categories.into_iter().collect::<Vec<_>>();
-        rows.sort_by_key(|(_, (amount, _))| std::cmp::Reverse(*amount));
-        let total = rows.iter().map(|(_, (amount, _))| amount).sum::<i64>();
+        let totals = recap::totals(self.made_in(start, end).map(|(_, transaction)| transaction));
+        let mut rows = totals.categories.iter().collect::<Vec<_>>();
+        rows.sort_by_key(|(_, amount)| std::cmp::Reverse(**amount));
         Ok(json!({
             "start": calendar::iso(start),
             "end": calendar::iso(end),
-            "totalSpending": from_minor(total.max(0)),
-            "categories": rows.into_iter().map(|(category, (amount, count))| json!({
+            "totalSpending": from_minor(totals.spending()),
+            "categories": rows.into_iter().map(|(category, amount)| json!({
                 "category": category,
-                "spending": from_minor(amount),
-                "transactions": count,
+                "spending": from_minor(*amount),
+                "transactions": totals.counts.get(category).copied().unwrap_or_default(),
             })).collect::<Vec<_>>(),
         }))
     }
 
     fn cash_flow(&self, arguments: &Value) -> Result<Value, String> {
         let (start, end) = self.range(arguments)?;
-        let (mut income, mut spending, mut reimbursements, mut fees, mut taxes) = (0, 0, 0, 0, 0);
+        let made = || self.made_in(start, end).map(|(_, transaction)| transaction);
+        let totals = recap::totals(made());
         // Spending someone else paid for is still yours, but no cash left your accounts.
-        let mut covered = 0;
-        for (_, transaction) in self.posted_in(start, end) {
-            let amount = minor_units(transaction.amount);
-            let paid_by_someone_else = transaction.paid_by_someone_else();
-            match transaction.kind() {
-                Some(Kind::Income | Kind::Dividend | Kind::Interest) if amount > 0 => {
-                    income += amount
-                }
-                Some(Kind::Expense) => {
-                    spending -= amount;
-                    if paid_by_someone_else {
-                        covered -= amount;
-                    }
-                }
-                Some(Kind::Reimbursement) if amount > 0 => {
-                    reimbursements += amount;
-                    if paid_by_someone_else {
-                        covered -= amount;
-                    }
-                }
-                Some(Kind::Fee) => fees -= amount,
-                Some(Kind::Tax) => taxes -= amount,
-                _ => {}
-            }
-        }
-        let personal = (spending - reimbursements).max(0);
-        let cash_spent = (personal - covered.max(0)).max(0);
+        let covered =
+            recap::totals(made().filter(|transaction| transaction.paid_by_someone_else()));
+        let personal = totals.spending();
+        let cash_spent = (personal - covered.spending()).max(0);
         Ok(json!({
             "start": calendar::iso(start),
             "end": calendar::iso(end),
-            "income": from_minor(income),
+            "income": from_minor(totals.income),
             "spendingAfterReimbursements": from_minor(personal),
-            "fees": from_minor(fees),
-            "taxes": from_minor(taxes),
-            "netCashFlow": from_minor(income - cash_spent - fees - taxes),
+            "netCashFlow": from_minor(totals.income + totals.refunded() - cash_spent),
         }))
     }
 
@@ -553,7 +503,7 @@ impl<'a> Ledger<'a> {
             .ok_or("Name a merchant")?;
         let start = calendar::add_months_first(self.today, -11);
         let mut months = BTreeMap::<NaiveDate, (i64, usize)>::new();
-        for (date, transaction) in self.posted_in(start, self.today) {
+        for (date, transaction) in self.made_in(start, self.today) {
             if !transaction
                 .merchant
                 .to_lowercase()
@@ -585,8 +535,11 @@ impl<'a> Ledger<'a> {
     fn upcoming(&self, arguments: &Value) -> Result<Value, String> {
         let days = arguments["days"].as_i64().unwrap_or(30).clamp(1, 60);
         let horizon = self.today + Duration::days(days);
-        let events = self
-            .insights()?
+        let insights = self.insights()?;
+        if insights.forecast_stale {
+            return Err(STALE_FORECAST.into());
+        }
+        let events = insights
             .expected
             .iter()
             .filter(|event| event.date <= horizon)
@@ -602,6 +555,14 @@ impl<'a> Ledger<'a> {
             })
             .collect::<Vec<_>>();
         Ok(json!({ "throughDate": calendar::iso(horizon), "estimates": events }))
+    }
+
+    /// The month's plan, with the cash line's known cash; none while a cash balance is unknown.
+    fn month_plan(&self) -> Result<Value, String> {
+        let insights = self.insights()?;
+        let mut plan = to_json(&insights.plan)?;
+        plan["cash"] = json!((!insights.cash.cash_incomplete).then_some(insights.cash.cash));
+        Ok(plan)
     }
 
     fn credit_cards(&self) -> Result<Value, String> {
@@ -661,6 +622,9 @@ impl<'a> Ledger<'a> {
                 "start": trip.start,
                 "end": trip.end,
                 "total": trip.total,
+                "gettingThere": trip.getting_there,
+                "staying": trip.staying,
+                "onTheGround": trip.on_the_ground,
                 "perDay": trip.per_day,
                 "transactions": trip.transaction_ids.len(),
             })).collect::<Vec<_>>(),
@@ -668,7 +632,11 @@ impl<'a> Ledger<'a> {
     }
 
     fn subscriptions(&self) -> Result<Value, String> {
-        let subscriptions = &self.insights()?.subscriptions;
+        let insights = self.insights()?;
+        if insights.forecast_stale {
+            return Err(STALE_FORECAST.into());
+        }
+        let subscriptions = &insights.subscriptions;
         Ok(json!({
             "monthlyTotal": subscriptions.monthly,
             "subscriptions": subscriptions.items.iter().take(MAX_ROWS).map(|item| json!({
@@ -686,91 +654,14 @@ impl<'a> Ledger<'a> {
         let dividends = &self.insights()?.dividends;
         Ok(json!({
             "annualIncome": dividends.annual_income,
+            // Payers whose shares an account doesn't report, so the income leaves them out.
+            "uncountedTickers": dividends.uncounted,
             "upcoming": dividends.upcoming.iter().take(MAX_ROWS).map(|next| json!({
                 "ticker": next.ticker,
                 "exDate": next.dividend.ex_date,
                 "payableDate": next.dividend.payable_date,
                 "amount": next.dividend.amount,
             })).collect::<Vec<_>>(),
-        }))
-    }
-
-    /// What published rules explain, each with its tier, its conditions, and its source, and
-    /// the notes rules raise. A Suggested conclusion is a possibility, never a fact.
-    fn explanations(&self) -> Result<Value, String> {
-        let evidence = &self.insights()?.evidence;
-        Ok(json!({
-            "explanations": evidence.explanations.iter().take(MAX_ROWS).map(|explanation| json!({
-                "title": explanation.title,
-                "says": explanation.says,
-                "tier": explanation.tier,
-                "from": explanation.from,
-                "to": explanation.to,
-                "rule": explanation.proof.name,
-                "source": explanation.proof.source.url,
-                "conditions": explanation.proof.steps.iter().map(|step| json!({
-                    "says": step.says,
-                    "met": step.met,
-                    "detail": step.detail,
-                })).collect::<Vec<_>>(),
-                "unchecked": explanation.proof.unchecked,
-            })).collect::<Vec<_>>(),
-            "notes": evidence.alerts.iter().map(|alert| &alert.says).collect::<Vec<_>>(),
-        }))
-    }
-
-    /// Life chapters, where you are now, and where you lived each tax year.
-    fn chapters(&self) -> Result<Value, String> {
-        let evidence = &self.insights()?.evidence;
-        let effect = |chapter: &crate::evidence::chapters::Chapter, measure: &str| {
-            chapter
-                .effects
-                .iter()
-                .find(|effect| effect.measure == measure)
-                .map(|effect| json!({ "before": effect.before, "after": effect.after }))
-        };
-        Ok(json!({
-            "now": evidence.now,
-            "chapters": evidence.chapters.iter().rev().take(MAX_ROWS).map(|chapter| json!({
-                "title": chapter.title,
-                "kind": chapter.kind,
-                "start": chapter.start,
-                "end": chapter.end,
-                "tier": chapter.tier,
-                "state": chapter.state,
-                "programs": chapter.programs,
-                "checklist": chapter.checklist,
-                "monthlyIncome": effect(chapter, "income"),
-                "monthlySpending": effect(chapter, "spending"),
-            })).collect::<Vec<_>>(),
-            "residency": evidence.residency.iter().map(|span| json!({
-                "year": span.year,
-                "state": span.state,
-                "from": span.from,
-                "to": span.to,
-                "days": span.days,
-            })).collect::<Vec<_>>(),
-        }))
-    }
-
-    /// `chapters` given a name: the dates a phrase like "since I moved" or "since joining
-    /// Example Corp" means, kept small for the on-device model's context. A
-    /// move or home is the latest home chapter, a job the latest work chapter, and anything
-    /// else the chapter whose title or state names it.
-    fn chapter_span(&self, arguments: &Value) -> Result<Value, String> {
-        let evidence = &self.insights()?.evidence;
-        let name = arguments["name"]
-            .as_str()
-            .map(str::trim)
-            .filter(|name| !name.is_empty() && name.len() <= 100)
-            .ok_or("Name the chapter, such as a move, a job, or an employer")?;
-        let chapter = chapter_named(evidence, name).ok_or("No chapter matches that name")?;
-        Ok(json!({
-            "title": chapter.title,
-            "kind": chapter.kind,
-            "start": chapter.start,
-            "end": chapter.end,
-            "tier": chapter.tier,
         }))
     }
 
@@ -808,6 +699,7 @@ impl<'a> Ledger<'a> {
 mod tests {
     use super::*;
     use crate::insights::calendar::NamedZone;
+    use crate::transaction_policy::Kind;
 
     /// The synthetic seed as read, with a name given to Checking, and its insights on request.
     fn view(insights: bool) -> View {
@@ -862,6 +754,43 @@ mod tests {
         let after = query(&view);
         assert!((spending(&after) - spending(&before) - 100.0).abs() < 0.001);
         assert!((net(&after) - net(&before)).abs() < 0.001);
+    }
+
+    #[test]
+    fn tools_count_a_month_as_spending_does() {
+        let mut view = view(false);
+        let mut purchase = view
+            .snapshot
+            .transactions
+            .iter()
+            .find(|transaction| transaction.kind() == Some(Kind::Expense))
+            .unwrap()
+            .clone();
+        purchase.id = "late-post".into();
+        purchase.category = "Example Category".into();
+        purchase.splits.clear();
+        purchase.date = "2026-08-31".into();
+        purchase.posted_on = Some("2026-09-02".into());
+        purchase.amount = -70.0;
+        view.snapshot.transactions.push(purchase);
+        let ledger = Ledger::new(&view, NaiveDate::from_ymd_opt(2026, 9, 5).unwrap());
+        let august = ledger.call(
+            "spendingByCategory",
+            &json!({ "start": "2026-08-01", "end": "2026-08-31" }),
+        );
+        let row = august["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["category"] == "Example Category")
+            .cloned();
+        assert_eq!(row.map(|row| row["spending"].clone()), Some(json!(70.0)));
+        let found = ledger.call("searchTransactions", &json!({ "text": "", "limit": 25 }));
+        assert!(found["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["date"] != "2026-09-02"));
     }
 
     #[test]

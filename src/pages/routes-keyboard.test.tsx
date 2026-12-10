@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { COMMAND_HINT_DELAY_MS } from '../components/command-key-hints'
+import { transaction } from '../data/fixtures/records'
 import { FinanceProvider } from '../hooks/finance-provider'
 import { LiveMarketProvider } from '../hooks/live-market-provider'
 import { ActionProvider } from '../lib/action-system'
@@ -19,13 +20,27 @@ import { router } from '../router'
 // focus, and the shell's key dispatch all run, which server-rendered route tests can't show.
 // Activity's total is here too, since it follows filters and selection as they change.
 
+// jsdom can't run an animated figure (NumberFlow) once it updates, as a menu's view does in place.
+vi.mock('@number-flow/react', () => ({
+  default: ({ value }: { value: number }) => <span>{value}</span>,
+}))
+
 // Rust's totals by how many rows were asked about; any other set reads what Rust wrote for the
 // preview. Selections the seed has no totals for answer from here.
 const cannedTotals = vi.hoisted(() => new Map<number, ActivityTotals | Error>())
+// Synthetic rows added to the seed's, for journeys over a long ledger.
+const extraRows = vi.hoisted(() => ({ count: 0 }))
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>()
   return {
     ...actual,
+    getFinanceSnapshot: async () => {
+      const view = await actual.getFinanceSnapshot()
+      const extra = Array.from({ length: extraRows.count }, (_, index) =>
+        transaction({ id: `synthetic-${index}`, date: '2026-08-01', amount: -5 }),
+      )
+      return { ...view, transactions: [...view.transactions, ...extra] }
+    },
     getActivityTotals: async (ids: readonly string[]) => {
       const canned = cannedTotals.get(ids.length)
       if (canned instanceof Error) throw canned
@@ -35,7 +50,7 @@ vi.mock('../lib/api', async (importOriginal) => {
 })
 
 // jsdom has no top layer; opening and closing set the attribute. As in a browser, Escape that
-// nothing handled cancels the open modal (below).
+// nothing prevented cancels the open modal, even when a handler stopped it (in `press`).
 function showModal(this: HTMLDialogElement) {
   this.setAttribute('open', '')
 }
@@ -69,21 +84,14 @@ beforeAll(() => {
   }
   HTMLDialogElement.prototype.showModal = showModal
   HTMLDialogElement.prototype.close = close
-  window.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
-    document.querySelector('dialog[open]')?.dispatchEvent(new Event('cancel', { cancelable: true }))
-  })
 })
-
-// Every test here mounts the whole app; in a full parallel run that outlasts the default five
-// seconds.
-vi.setConfig({ testTimeout: 30_000 })
 
 // A test that fails before its own unmount would leave its app alive, drawing into the next
 // test's page; what is still mounted is taken down here.
 const mounted = new Set<() => Promise<void>>()
 afterEach(async () => {
   vi.useRealTimers()
+  extraRows.count = 0
   for (const unmount of mounted) await unmount()
   document.body.replaceChildren()
 })
@@ -133,7 +141,12 @@ async function mount(path: string, region: string) {
 async function press(key: string) {
   const target = document.activeElement ?? document.body
   await act(async () => {
-    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    target.dispatchEvent(event)
+    if (key === 'Escape' && !event.defaultPrevented)
+      document
+        .querySelector('dialog[open]')
+        ?.dispatchEvent(new Event('cancel', { cancelable: true }))
   })
   await settle()
 }
@@ -170,6 +183,65 @@ it.each([
   await unmount()
 })
 
+it('/activities: focusing another row keeps the drawn rows bounded', async () => {
+  extraRows.count = 600
+  const { rows, unmount } = await mount('/activities', 'Activity entries')
+  for (let page = 0; page < 9; page += 1) {
+    await act(async () => document.querySelector<HTMLElement>('.activity-load-more')?.click())
+    await settle()
+  }
+  const [first, second] = rows()
+  if (!first || !second) throw new Error('The ledger draws rows')
+  await act(async () => first.focus())
+  await settle()
+  const drawn = rows().length
+
+  // Rows drawn for a moment and taken away again count too, so every row added is recorded.
+  let added = 0
+  const observer = new MutationObserver((records) => {
+    for (const record of records)
+      for (const node of record.addedNodes)
+        if (node instanceof HTMLElement)
+          added +=
+            Number(node.matches('[data-keyboard-row]')) +
+            node.querySelectorAll('[data-keyboard-row]').length
+  })
+  observer.observe(document.body, { childList: true, subtree: true })
+  await act(async () => second.focus())
+  await settle()
+  observer.disconnect()
+
+  expect(document.activeElement).toBe(second)
+  expect(document.querySelectorAll('[data-activity-page]')).toHaveLength(10)
+  expect(drawn).toBeLessThanOrEqual(3 * 60)
+  expect(rows()).toHaveLength(drawn)
+  expect(added).toBe(0)
+  await unmount()
+})
+
+it('Escape in a note being typed drops the draft and keeps the inspector open', async () => {
+  const { rows, unmount } = await mount('/activities', 'Activity entries')
+  await stepToSecondRow(rows())
+  await press('Enter')
+  await press('n')
+  const note = document.activeElement
+  if (!(note instanceof HTMLTextAreaElement)) throw new Error('N focuses the note field')
+  const saved = note.value
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+      note,
+      `${saved}draft`,
+    )
+    note.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(note.value).toBe(`${saved}draft`)
+
+  await press('Escape')
+  expect(document.querySelector('dialog[open]')).not.toBeNull()
+  expect(note.value).toBe(saved)
+  await unmount()
+})
+
 it('/: Return on recent activity opens it in Activity, and Escape closes it', async () => {
   const { history, rows, unmount } = await mount('/', 'Activity entries')
   const row = await stepToSecondRow(rows())
@@ -188,11 +260,27 @@ it('/: Return on recent activity opens it in Activity, and Escape closes it', as
   await unmount()
 })
 
-const total = () => document.querySelector('.financial-activity-footer')
+it('/activities: an ?open= arriving after the page mounted opens it, and Back closes it', async () => {
+  const { history, rows, unmount } = await mount('/activities', 'Activity entries')
+  const id = rows()[1]?.dataset.activityId?.replace(/^spending:/, '')
+  expect(document.querySelector('dialog[open]')).toBeNull()
+
+  await act(async () => history.push(`/activities?open=${id}`))
+  await settle()
+  expect(document.querySelector('dialog[open]')).not.toBeNull()
+
+  await act(async () => history.back())
+  await settle()
+  expect(document.querySelector('dialog[open]')).toBeNull()
+  await unmount()
+})
+
+const total = () => document.querySelector('.activity-total')
+/** The net of each currency. */
 const totalFigures = () =>
-  [
-    ...(total()?.querySelectorAll('.activity-total-figures > .financial-activity-amount') ?? []),
-  ].map((amount) => amount.textContent)
+  [...(total()?.querySelectorAll('.activity-total-part > strong') ?? [])].map(
+    (amount) => amount.textContent,
+  )
 /** The Settings picker for a number key, by what it shows. */
 const picker = (key: string) =>
   document.querySelector(`[aria-label="What the ${key} key opens"]`)?.textContent
@@ -231,11 +319,12 @@ describe('/activities total', () => {
     // The seed's three Spotify charges; the figure is Rust's sum, as it wrote it for the preview.
     await act(async () => history.replace('/activities?q=Spotify'))
     for (let attempt = 0; attempt < 20 && !totalFigures().length; attempt += 1) await settle()
-    // It is a row of the columned ledger, laid out on the same columns as the rows above it.
-    expect(total()?.parentElement?.classList.contains('financial-activity-table')).toBe(true)
-    expect(total()?.querySelector('[role="group"]')?.getAttribute('aria-label')).toBe('Total')
+    // It sits under the scrolling rows, never over them.
+    expect(total()?.closest('.activity-page-list')).toBeNull()
+    expect(total()?.getAttribute('aria-label')).toBe('Total')
     expect(totalFigures()).toEqual(['−$36.97'])
-    expect(total()?.textContent).toBe('Total−$36.97')
+    // Only money out, so no In and Out beside the net.
+    expect(total()?.textContent).toBe('3 transactions−$36.97')
 
     // Selecting a row totals the selection instead.
     cannedTotals.set(1, totals([{ currency: 'USD', net: -12.99 }]))
@@ -245,27 +334,27 @@ describe('/activities total', () => {
     await press('x')
     for (let attempt = 0; attempt < 20 && totalFigures()[0] !== '−$12.99'; attempt += 1)
       await settle()
-    expect(total()?.querySelector('[role="group"]')?.getAttribute('aria-label')).toBe(
-      'Total of the selection',
-    )
+    expect(total()?.getAttribute('aria-label')).toBe('Total of the selection')
     expect(totalFigures()).toEqual(['−$12.99'])
 
     // Two currencies are never added; a row without an amount is counted beside the sum.
-    cannedTotals.set(
-      2,
-      totals(
-        [
-          { currency: 'USD', net: -5 },
-          { currency: 'EUR', net: 3 },
-        ],
-        1,
-      ),
+    const mixed = totals(
+      [
+        { currency: 'USD', net: -5 },
+        { currency: 'EUR', net: 3 },
+      ],
+      1,
     )
+    const [dollars] = mixed.currencies
+    if (dollars) Object.assign(dollars, { moneyIn: 10, moneyOut: -15 })
+    cannedTotals.set(2, mixed)
     await act(async () => second.focus())
     await press('x')
     for (let attempt = 0; attempt < 20 && totalFigures().length < 2; attempt += 1) await settle()
     expect(totalFigures()).toEqual(['−$5.00', '€3.00'])
-    expect(total()?.textContent).toContain('excludes 1')
+    expect(total()?.textContent).toBe(
+      '2 selected · 1 without an amountIn $10.00Out −$15.00−$5.00€3.00',
+    )
 
     // A sum Rust couldn't give shows no figure, never a zero.
     cannedTotals.set(1, new Error('Rust is unavailable'))
@@ -273,7 +362,7 @@ describe('/activities total', () => {
     await press('x')
     for (let attempt = 0; attempt < 20 && totalFigures().length; attempt += 1) await settle()
     expect(totalFigures()).toEqual([])
-    expect(total()?.textContent).toBe('Total')
+    expect(total()?.textContent).toBe('1 selected')
 
     await press('Escape')
     await act(async () => history.replace('/activities'))
@@ -378,11 +467,15 @@ describe('number keys', () => {
     expect(picker('4')).toBe('Fees')
     expect(picker('5')).toBe('VTI · Vanguard Total Stock Market ETF')
 
-    const reset = [...document.querySelectorAll('#number-keys button')].find(
-      (button) => button.textContent === 'Reset',
-    )
-    if (!(reset instanceof HTMLButtonElement)) throw new Error('Number keys can be reset')
-    await act(async () => reset.click())
+    // It asks first, and the confirmation's own button reads Reset too.
+    for (let click = 0; click < 2; click += 1) {
+      expect(picker('4')).toBe('Fees')
+      await act(async () =>
+        [...document.querySelectorAll<HTMLButtonElement>('#number-keys button')]
+          .find((button) => button.textContent === 'Reset')
+          ?.click(),
+      )
+    }
     expect(picker('4')).toBe('None')
     expect(picker('5')).toBe('None')
     await unmount()
@@ -459,7 +552,7 @@ describe('⌘ and the sidebar', () => {
     await wait(60)
     // One per sidebar page, in order, and the rest of the visible controls with ⌘ shortcuts.
     expect(hints()).toEqual(
-      expect.arrayContaining(['⌘1', '⌘2', '⌘3', '⌘4', '⌘5', '⌘6', '⌘7', '⌘8', '⌘9', '⌘,']),
+      expect.arrayContaining(['⌘1', '⌘2', '⌘3', '⌘4', '⌘5', '⌘6', '⌘7', '⌘,']),
     )
     expect(document.querySelector('.command-key-hints')?.getAttribute('aria-hidden')).toBe('true')
     await keyup('Meta')
@@ -481,6 +574,19 @@ describe('⌘ and the sidebar', () => {
     await wait(COMMAND_HINT_DELAY_MS)
     expect(hints()).toEqual([])
     await keyup('Meta')
+    await unmount()
+  })
+
+  it('a breadcrumb gets no hint, so none covers the crumb after it', async () => {
+    const { unmount } = await mount('/holdings/retirement', 'Holdings')
+    await blurFocus()
+    const crumb = document.querySelector('.page-route a')
+    const page = document.querySelector('.sidebar-menu-button[href="/holdings"]')
+    expect(crumb).not.toBeNull()
+    const chord = page?.getAttribute('aria-keyshortcuts')?.replace('Meta+', '⌘')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await holdCommand()
+    expect(hints().filter((hint) => hint === chord)).toHaveLength(1)
     await unmount()
   })
 
@@ -518,10 +624,11 @@ it.each([
   const link = row.matches('a') ? row : row.querySelector('[data-keyboard-open]')
   if (!(link instanceof HTMLAnchorElement)) throw new Error('The row links to its page')
   const target = new URL(link.href)
+  const shown = () => `${history.location.pathname}${history.location.search}`
+  // Accounts' list is its menu, so stepping onto a row already shows it.
+  if (region === 'Accounts') expect(shown()).toBe(`${target.pathname}${target.search}`)
 
   await press('Enter')
-  expect(`${history.location.pathname}${history.location.search}`).toBe(
-    `${target.pathname}${target.search}`,
-  )
+  expect(shown()).toBe(`${target.pathname}${target.search}`)
   await unmount()
 })

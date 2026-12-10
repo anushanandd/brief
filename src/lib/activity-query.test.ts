@@ -109,6 +109,26 @@ it('leaves an unfinished word out of the live preview while a suggestion complet
   expect(settledActivityQuery('coffee', [])).toBe('coffee')
 })
 
+it('offers no amount bound for a number that already follows one', () => {
+  const settled = (input: string) => {
+    const suggestions = activityQuerySuggestions(input, vocabulary)
+    expect(suggestions.filter(({ group }) => group === 'Amounts')).toEqual([])
+    const { min, text } = parseActivityQuery(
+      settledActivityQuery(input, suggestions),
+      vocabulary,
+      today,
+    )
+    return { min, text }
+  }
+  expect(settled('over $50')).toEqual({ min: 50, text: '' })
+  expect(settled('coffee over $20')).toEqual({ min: 20, text: 'coffee' })
+  expect(settled('over 50')).toEqual({ min: 50, text: '' })
+  expect(activityQuerySuggestions('50', vocabulary).map(({ label }) => label)).toEqual([
+    'Over $50',
+    'Under $50',
+  ])
+})
+
 it('reads explicit ranges, open-ended dates, and abbreviated months', () => {
   expect(parseActivityQuery('aug 1 to aug 15 dining', vocabulary, today)).toMatchObject({
     categories: ['Dining'],
@@ -147,6 +167,14 @@ it('reads typed dates in search as a range', () => {
   expect(dates('12/25')).toMatchObject({ from: '2025-12-25', to: '2025-12-25' })
   expect(dates('2026-02-03 to 3/4/26')).toMatchObject({ from: '2026-02-03', to: '2026-03-04' })
   expect(dates('2/31')).toEqual({ from: undefined, to: undefined, text: '2/31' })
+  expect(dates('aug 1-sep 2')).toMatchObject({ from: '2026-08-01', to: '2026-09-02' })
+})
+
+it('keeps a hyphenated name as typed when it holds no date', () => {
+  for (const name of ['7-eleven', '1-800-flowers', '24-hour fitness']) {
+    const { from, to, text } = parseActivityQuery(name, vocabulary, today)
+    expect({ from, to, text }).toEqual({ from: undefined, to: undefined, text: name })
+  }
 })
 
 it('reads whose money a search asks for', () => {

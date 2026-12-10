@@ -22,7 +22,8 @@ unlabeled: number,
  */
 employer: number, 
 /**
- * The last day an export shows a contribution this year.
+ * The last day `deferred` covers: the export's last contribution this year, or the
+ * latest pay statement's date.
  */
 through?: string, 
 /**

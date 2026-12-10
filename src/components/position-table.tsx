@@ -34,7 +34,6 @@ export type PositionRow = Pick<
 export function PositionTable({
   title,
   positions,
-  externalLogosEnabled,
   accountNames,
   marketChangeNote,
   marketLoading = false,
@@ -43,7 +42,6 @@ export function PositionTable({
 }: {
   title?: ReactNode
   positions: readonly PositionRow[]
-  externalLogosEnabled: boolean
   accountNames?: Record<string, string>
   marketLoading?: boolean
   marketChangeNote?: string
@@ -95,15 +93,21 @@ export function PositionTable({
           {positions.map((holding) => (
             <tr
               key={`${holding.accountId ?? ''}:${holding.ticker}`}
+              className="list-row"
               data-keyboard-row
+              data-keyboard-open={holding.ticker ? true : undefined}
               tabIndex={-1}
+              // The row washes as one, so a click anywhere on it opens the security.
+              onClick={(event) => {
+                if (event.target instanceof Element && !event.target.closest('a, button'))
+                  event.currentTarget.querySelector('a')?.click()
+              }}
             >
               <th scope="row">
                 <SecurityLink
                   ticker={holding.ticker}
                   name={holding.name}
                   note={holding.valuationNote ?? formatSecurityName(holding.name)}
-                  externalLogosEnabled={externalLogosEnabled}
                 />
               </th>
               {accountNames ? (

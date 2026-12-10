@@ -23,7 +23,8 @@ import {
   formatCurrencyRange,
   formatProseCurrency,
 } from '../lib/format'
-import { getExternalLogosEnabled } from '../lib/logos'
+import { listMotions } from '../lib/keyboard-regions'
+import { useExternalLogosEnabled } from '../lib/logos'
 import type {
   BenefitActivity,
   BenefitHistory,
@@ -117,9 +118,12 @@ function GridCell({
           <strong>
             {period.label} · {periodStateText[period.state]}
           </strong>
-          <span className="sensitive-value">
-            {formatCurrency(period.credited)} of {formatCurrency(period.cap)}
-          </span>
+          {/* Before history, what was credited isn't known, as the cell and inspector say. */}
+          {period.state === 'before-history' ? null : (
+            <span className="sensitive-value">
+              {formatCurrency(period.credited)} of {formatCurrency(period.cap)}
+            </span>
+          )}
         </div>
         {evidence.length || period.planned?.length ? (
           <div className="treemap-tooltip-composition">
@@ -170,6 +174,7 @@ function RowName({
   waiting?: number
   onOpen: () => void
 }) {
+  const externalLogosEnabled = useExternalLogosEnabled()
   return (
     <th scope="row">
       <button type="button" className="benefit-row-name" data-keyboard-open onClick={onOpen}>
@@ -180,7 +185,7 @@ function RowName({
           logoUrl={mark.logoUrl}
           logoBrand={mark.logoBrand}
           category={mark.category}
-          externalLogosEnabled={getExternalLogosEnabled()}
+          externalLogosEnabled={externalLogosEnabled}
         />
         <span>{withoutCredit(name)}</span>
         {waiting ? (
@@ -231,15 +236,15 @@ function GridRow({
         ),
       )}
       <td className="benefit-grid-figure sensitive-value">
-        {benefit.external ? null : formatCurrency(totals.captured)}
+        {benefit.external ? null : formatCurrency(totals?.captured)}
       </td>
       <td
-        className={`benefit-grid-figure sensitive-value${totals.missed.high > 0 ? ' negative' : ''}`}
+        className={`benefit-grid-figure sensitive-value${totals && totals.missed.high > 0 ? ' negative' : ''}`}
       >
-        {benefit.external ? null : formatCurrencyRange(totals.missed)}
+        {benefit.external ? null : formatCurrencyRange(totals?.missed)}
       </td>
       <td className="benefit-grid-figure sensitive-value">
-        {benefit.external || !totals.planned ? null : formatCurrency(totals.planned)}
+        {benefit.external || !totals?.planned ? null : formatCurrency(totals.planned)}
       </td>
     </tr>
   )
@@ -253,12 +258,12 @@ function WindowRow({ benefit, onOpen }: { benefit: BenefitWindow; onOpen: () => 
       <td colSpan={12}>
         <button type="button" className="benefit-cell is-renewal" onClick={onOpen}>
           <span className="benefit-cell-text sensitive-value">
-            {benefitStatus(benefit).text} · {benefitNote(benefit)}
+            {[benefitStatus(benefit).text, benefitNote(benefit)].filter(Boolean).join(' · ')}
           </span>
         </button>
       </td>
       <td className="benefit-grid-figure sensitive-value">
-        {formatProseCurrency(benefit.creditedAmount)}
+        {formatCurrency(benefit.creditedAmount)}
       </td>
       <td />
       <td />
@@ -284,7 +289,7 @@ const reviewQuestion = (item: BenefitReview, benefitName: string) => {
  * A possible match and the decision it needs, in the inspector's flag style. Each decision saves
  * a transaction annotation and can be undone from its confirmation.
  */
-function ReviewFlag({
+export function ReviewFlag({
   item,
   data,
   transactions,
@@ -295,7 +300,7 @@ function ReviewFlag({
   transactions: Map<string, Transaction>
   onOpen: (id: string) => void
 }) {
-  const { annotate } = useFinanceEdits()
+  const { annotate, restore } = useFinanceEdits()
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
   const options = data.insights?.benefitOptions ?? []
@@ -312,21 +317,17 @@ function ReviewFlag({
     setPending(true)
     setFailed(false)
     annotate({ [target]: change })
-      .then(() =>
+      .then((previous) =>
         toast.success(done, {
           action: {
             label: 'Undo',
-            onClick: () =>
-              void annotate({ [target]: { clearBenefit: true } }).catch(() =>
-                toast.error('Couldn’t undo that'),
-              ),
+            onClick: () => void restore(previous).catch(() => toast.error('Couldn’t undo that')),
           },
         }),
       )
-      .catch(() => {
-        setPending(false)
-        setFailed(true)
-      })
+      .catch(() => setFailed(true))
+      // The item can stay in review after a save, so its buttons come back either way.
+      .finally(() => setPending(false))
   }
   const evidence = (value: Transaction, lead = '') => (
     <button type="button" className="benefit-flag-transaction" onClick={() => onOpen(value.id)}>
@@ -456,60 +457,7 @@ function Inspector({
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
   // Its keys run through the app's dispatcher, scoped to this dialog: a transaction opened from
   // here sits on top and takes them over.
-  const actions = useMemo<AppAction[]>(() => {
-    const rows = () =>
-      [...(dialog?.querySelectorAll<HTMLElement>('[data-keyboard-row]') ?? [])].filter(
-        (row) => row.getClientRects().length > 0,
-      )
-    const focused = () => document.activeElement?.closest<HTMLElement>('[data-keyboard-row]')
-    const step = (direction: 1 | -1) => {
-      const all = rows()
-      const current = focused()
-      const index = current ? all.indexOf(current) : direction > 0 ? -1 : all.length
-      const next = all[Math.max(0, Math.min(all.length - 1, index + direction))]
-      next?.focus()
-      next?.scrollIntoView({ block: 'nearest' })
-    }
-    return [
-      {
-        id: 'inspector.rows.next',
-        title: 'Next item',
-        group: 'Here',
-        scope: 'dialog',
-        bindings: [
-          { sequence: ['j'], label: 'J' },
-          { sequence: ['ArrowDown'], label: '↓' },
-        ],
-        run: () => step(1),
-      },
-      {
-        id: 'inspector.rows.previous',
-        title: 'Previous item',
-        group: 'Here',
-        scope: 'dialog',
-        bindings: [
-          { sequence: ['k'], label: 'K' },
-          { sequence: ['ArrowUp'], label: '↑' },
-        ],
-        run: () => step(-1),
-      },
-      {
-        id: 'inspector.rows.open',
-        title: 'Open item',
-        group: 'Here',
-        scope: 'dialog',
-        bindings: [{ sequence: ['Enter'], label: '↵' }],
-        run: () => {
-          const current = focused()
-          if (!current || document.activeElement !== current) return
-          const target = current.matches('[data-keyboard-open]')
-            ? current
-            : current.querySelector<HTMLElement>('[data-keyboard-open]')
-          target?.click()
-        },
-      },
-    ]
-  }, [dialog])
+  const actions = useMemo<AppAction[]>(() => (dialog ? listMotions(dialog) : []), [dialog])
   return (
     <Dialog
       ref={setDialog}
@@ -528,7 +476,7 @@ function Inspector({
               Next <Keys label="J" /> <Keys label="K" />
             </span>
             <span className="command-footer-hint">
-              Open <Keys label="Return" />
+              Open <Keys label="↵" />
             </span>
             <span className="command-footer-hint">
               Close <Keys label="Esc" />
@@ -665,6 +613,7 @@ function BenefitDetail({
         .filter(({ state }) => state !== 'future')
         .toReversed()
     : []
+  const externalLogosEnabled = useExternalLogosEnabled()
   const [open, setOpen] = useState(
     () =>
       new Set(
@@ -690,7 +639,7 @@ function BenefitDetail({
             logoUrl={benefit?.logoUrl ?? current?.logoUrl}
             logoBrand={benefit?.logoBrand ?? current?.logoBrand}
             category={benefit?.category ?? current?.category}
-            externalLogosEnabled={getExternalLogosEnabled()}
+            externalLogosEnabled={externalLogosEnabled}
           />
         }
         title={name}
@@ -705,20 +654,20 @@ function BenefitDetail({
         <div className="benefit-metrics benefit-detail-metrics">
           <Metric
             label="Captured"
-            value={<span className="sensitive-value">{formatCurrency(totals.captured)}</span>}
+            value={<span className="sensitive-value">{formatCurrency(totals?.captured)}</span>}
           />
           <Metric
             label="Missed"
-            tone={totals.missed.high > 0 ? 'negative' : undefined}
-            value={<span className="sensitive-value">{formatCurrencyRange(totals.missed)}</span>}
+            tone={totals && totals.missed.high > 0 ? 'negative' : undefined}
+            value={<span className="sensitive-value">{formatCurrencyRange(totals?.missed)}</span>}
           />
-          {totals.left.high > 0 ? (
+          {totals && totals.left.high > 0 ? (
             <Metric
               label="Left now"
               value={<span className="sensitive-value">{formatCurrencyRange(totals.left)}</span>}
             />
           ) : null}
-          {totals.planned > 0 ? (
+          {totals && totals.planned > 0 ? (
             <Metric
               label="Estimated"
               value={<span className="sensitive-value">{formatCurrency(totals.planned)}</span>}
@@ -792,11 +741,12 @@ function BenefitDetail({
                 const expanded = open.has(period.start)
                 const items = rows(period.activityIds)
                 return (
-                  <li key={period.start} data-keyboard-row tabIndex={-1}>
+                  <li key={period.start}>
                     <button
                       type="button"
-                      className="benefit-period-row"
+                      className="list-row benefit-period-row"
                       aria-expanded={expanded}
+                      data-keyboard-row
                       data-keyboard-open
                       onClick={() =>
                         setOpen((shown) => {
@@ -1004,7 +954,7 @@ export function BenefitGrid({
     ) : null
 
   // Your share and theirs add up to the year's captured credits.
-  const forOthers = totals.forOthers
+  const forOthers = totals?.forOthers ?? 0
 
   return (
     <>
@@ -1015,11 +965,7 @@ export function BenefitGrid({
           <div className="benefit-metrics">
             <Metric
               label={`For you in ${year}`}
-              value={
-                <span className="sensitive-value">
-                  {formatCurrency(totals.captured - forOthers)}
-                </span>
-              }
+              value={<span className="sensitive-value">{formatCurrency(totals?.forYou)}</span>}
             />
             {forOthers > 0 ? (
               <Metric
@@ -1029,10 +975,10 @@ export function BenefitGrid({
             ) : null}
             <Metric
               label="Missed"
-              tone={totals.missed.high > 0 ? 'negative' : undefined}
-              value={<span className="sensitive-value">{formatCurrencyRange(totals.missed)}</span>}
+              tone={totals && totals.missed.high > 0 ? 'negative' : undefined}
+              value={<span className="sensitive-value">{formatCurrencyRange(totals?.missed)}</span>}
             />
-            {totals.planned > 0 ? (
+            {totals && totals.planned > 0 ? (
               <Metric
                 label="Estimated"
                 value={<span className="sensitive-value">{formatCurrency(totals.planned)}</span>}

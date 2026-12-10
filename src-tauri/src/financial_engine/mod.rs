@@ -4,18 +4,18 @@ use std::{
     str::FromStr,
 };
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rust_decimal::{prelude::ToPrimitive, Decimal, RoundingStrategy};
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::{
     finance_contract::{
-        Account, AccountChange, AccountMovement, Allocation, Change, Counterparty, CreditApr,
-        CreditLiability, DividendRecord, FixedIncome, HistoryCheck, Holding, MarketProjection,
-        OptionContract, Performance, PerformancePoint, Point, PossibleDuplicate, Provenance,
-        RecurringStream, SecurityIdentifiers, Snapshot, Source, Spending, Trade, Transaction,
-        TransactionChange, TransactionChangeKind, TransactionLocation,
+        Account, AccountChange, AccountMovement, Change, Counterparty, CreditApr, CreditLiability,
+        DividendRecord, FixedIncome, HistoryCheck, Holding, MarketProjection, OptionContract,
+        Performance, PerformancePoint, Point, PossibleDuplicate, Provenance, SecurityIdentifiers,
+        Snapshot, Source, Trade, Transaction, TransactionChange, TransactionChangeKind,
+        TransactionLocation,
     },
     providers::{CorporateAction, MarketSnapshot, ProviderSync},
     storage::Annotation,
@@ -56,11 +56,11 @@ use wallet::*;
 const COLORS: [&str; 6] = [
     "#232424", "#71877c", "#b87543", "#9d9588", "#6f7680", "#a39b8e",
 ];
-const SPENDING_COLORS: [&str; 6] = [
-    "#477d75", "#4f78a8", "#b58a3f", "#7d6da5", "#a45f79", "#79924b",
-];
-pub(crate) use imported::{provider_activity, reconciles};
-pub(crate) const CALCULATION_VERSION: u32 = 44;
+pub(crate) use gains::{long_term_on, replay, OpenLot, Replay, Sale, WASH_DAYS};
+pub(crate) use imported::{card, provider_activity, reconciles};
+pub(crate) const CALCULATION_VERSION: u32 = 48;
+/// Daily history is bounded; anything that starts further back starts here.
+const MAX_HISTORY_DAYS: i64 = 366 * 15;
 
 pub fn project(
     sync: &ProviderSync,
@@ -99,7 +99,7 @@ pub fn project(
 
     let Imported {
         plaid_transactions: imported_plaid,
-        history_starts: imported_starts,
+        statement_spans,
         transactions: imported_transactions,
         trades: imported_trades,
         reconciliation: statement_reconciliation,
@@ -110,6 +110,7 @@ pub fn project(
         &sync.statements,
         &accounts,
         &plaid_transactions,
+        &parsed.plaid_investment_transactions,
         &parsed.snap_activities,
         &mut warnings,
     );
@@ -126,7 +127,7 @@ pub fn project(
         &parsed.plaid_accounts,
         &plaid_transactions,
         &sync.plaid.transaction_history_start,
-        &imported_starts,
+        &statement_spans,
         today,
     );
     let account_names = parsed
@@ -162,11 +163,10 @@ pub fn project(
     transactions.extend(imported_transactions);
     trades.extend(imported_trades);
     let plaid_investment_activity = plaid_investment_activity(
-        &sync.plaid,
+        &parsed.plaid_investment_transactions,
         &included_plaid_ids,
         &parsed.plaid_securities,
         &included_plaid_investments,
-        &mut warnings,
     );
     trades.extend(plaid_investment_activity.trades);
     transactions.extend(plaid_investment_activity.transactions);
@@ -192,13 +192,24 @@ pub fn project(
         .iter()
         .map(|id| format!("plaid:{id}"))
         .collect::<BTreeSet<_>>();
-    add_estimated_realized_gains(&mut trades, &holdings, &|account_id: &str| {
-        if account_id.starts_with("plaid:") {
-            plaid_history.contains(account_id)
-        } else {
-            sync.snaptrade.activity_complete
-        }
-    });
+    add_estimated_realized_gains(
+        &mut trades,
+        &holdings,
+        &|account_id: &str| {
+            if account_id.starts_with("plaid:") {
+                plaid_history.contains(account_id)
+            } else {
+                sync.snaptrade.activity_complete
+            }
+        },
+        // Accounts Brief doesn't know, like a statement-only account, are taxable.
+        &|account_id: &str| {
+            accounts
+                .iter()
+                .find(|account| account.id == account_id)
+                .is_none_or(Account::taxable)
+        },
+    );
     let dividend_history = dividend_history(&sync.corporate_actions, &holdings, calendar_date);
 
     let today = today.to_string();
@@ -243,9 +254,13 @@ pub fn project(
     }
     crate::transaction_policy::apply(
         &mut transactions,
-        accounts
-            .iter()
-            .map(|account| (account.id.as_str(), account.name.as_str())),
+        accounts.iter().map(|account| {
+            (
+                account.id.as_str(),
+                account.name.as_str(),
+                account.r#type.as_str(),
+            )
+        }),
         &BTreeMap::new(),
         cards,
     );
@@ -262,9 +277,6 @@ pub fn project(
         &trades,
         &today[..4],
     );
-
-    let month_start = calendar_date.with_day(1).unwrap_or(calendar_date);
-    let spending = spending(&transactions, month_start);
 
     if incomplete {
         warnings.push("Totals exclude balances without a USD value".into());
@@ -333,9 +345,7 @@ pub fn project(
         wallet: wallet.summary,
         contribution_years,
         dividend_history,
-        recurring_streams: recurring_streams(&sync.plaid.recurring_streams),
         account_links: account_links.clone(),
-        spending,
         last_change: change,
         provider_status: None,
         recovery: None,
@@ -380,22 +390,19 @@ pub fn apply_edits(
     embedder: Option<&dyn crate::search::embeddings::Embedder>,
     cards: &crate::insights::benefits::Catalog,
 ) -> Result<(), String> {
-    let updated_at = DateTime::parse_from_rfc3339(&snapshot.updated_at)
+    DateTime::parse_from_rfc3339(&snapshot.updated_at)
         .map_err(|_| "Committed snapshot timestamp is invalid")?;
-    let calendar_date = snapshot
-        .calendar_date
-        .as_deref()
-        .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
-        .unwrap_or_else(|| updated_at.date_naive());
-    let month_start = calendar_date
-        .with_day(1)
+    let calendar_date = refresh_changes::saved_day(snapshot)
         .ok_or("Committed snapshot calendar date is invalid")?;
     crate::transaction_policy::apply(
         &mut snapshot.transactions,
-        snapshot
-            .accounts
-            .iter()
-            .map(|account| (account.id.as_str(), account.name.as_str())),
+        snapshot.accounts.iter().map(|account| {
+            (
+                account.id.as_str(),
+                account.name.as_str(),
+                account.r#type.as_str(),
+            )
+        }),
         annotations,
         cards,
     );
@@ -405,7 +412,6 @@ pub fn apply_edits(
         embedder,
         cards,
     );
-    snapshot.spending = spending(&snapshot.transactions, month_start);
     let year = calendar_date.format("%Y").to_string();
     for account in &mut snapshot.accounts {
         // Only investment accounts carry income; the projection set it for them.
@@ -485,7 +491,7 @@ fn apply_market_snapshots_with_freshness(
         }
         holding.price = Some(scaled(price, 8));
         holding.value = Some(money(value));
-        holding.daily_change_pct = Some(quote.daily_change_pct);
+        holding.daily_change_pct = quote.day_change_pct();
         holding.weekly_change_pct = quote.weekly_change_pct;
         holding.weekly_reference_price = quote.weekly_reference_price;
         holding.weekly_reference_date = quote.weekly_reference_date.clone();

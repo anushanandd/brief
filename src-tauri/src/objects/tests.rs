@@ -120,39 +120,128 @@ fn ids_derive_from_names_so_every_read_gives_the_same_ones() {
 }
 
 #[test]
-fn reads_come_from_the_tables_which_never_drift_from_the_view() {
-    let (directory, mut storage) = lived(3);
+fn a_trade_and_a_wallet_match_each_find_their_own_records() {
+    let (directory, storage) = lived(1);
+    let mut data = storage.data.clone();
+    data.provider_data.snaptrade = Some(crate::providers::SnapTradeData {
+        activities: BTreeMap::from([("account".into(), vec![json!({ "id": "buy", "units": 2 })])]),
+        ..Default::default()
+    });
+    data.provider_data.wallet = Some(crate::providers::wallet::WalletData {
+        rows: vec![crate::providers::wallet::WalletRow {
+            id: "record".into(),
+            merchant_code: Some(7929),
+            amount: 400_000,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let object = |kind: Kind, key: &str, record: Value| Object {
+        id: kind.id(key),
+        kind,
+        title: String::new(),
+        subtitle: None,
+        date: None,
+        amount: None,
+        text: String::new(),
+        record,
+    };
+    let trade = source_records(&data, &object(Kind::Trade, "buy", json!({})));
+    assert_eq!(trade["SnapTrade"]["units"], 2);
+    let matched = object(
+        Kind::Transaction,
+        "unknown",
+        json!({ "wallet": { "recordId": "record" } }),
+    );
+    let sources = source_records(&data, &matched);
+    assert_eq!(sources.keys().collect::<Vec<_>>(), ["Apple Wallet"]);
+    assert_eq!(sources["Apple Wallet"]["merchantCode"], 7929);
+    // Wallet's ten-thousandths read as dollars.
+    assert_eq!(sources["Apple Wallet"]["amount"], 40.0);
+    // A row that exists only in Wallet names its record in its id.
+    let only = object(Kind::Transaction, "wallet:record", json!({}));
+    assert!(source_records(&data, &only).contains_key("Apple Wallet"));
+    drop(storage);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn an_object_is_read_from_the_built_graph() {
+    let (directory, storage) = lived(3);
+    // Nothing on disk holds the graph.
+    let tables: i64 = rusqlite::Connection::open(storage.database_path())
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'graph_%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0);
     let transaction = storage.read_view().unwrap().snapshot.transactions[0].clone();
     let id = Kind::Transaction.id(&transaction.id);
     let detail = storage.object(&id).unwrap().unwrap();
+    let graph = storage.graph().unwrap();
+    assert_eq!(
+        Some(&detail.object),
+        graph.objects.iter().find(|object| object.id == id)
+    );
     assert_eq!(detail.object.title, transaction.merchant);
     assert!(detail
         .links
         .iter()
         .any(|link| link.relation == Relation::Account && link.from == id));
+    assert!(detail
+        .links
+        .iter()
+        .all(|link| link.from == id || link.to == id));
     assert!(detail.facts.iter().any(|fact| fact.predicate == "amount"));
-    assert!(detail.provider.is_some(), "Plaid's own record of it");
-
-    // A row changed behind Brief's back is rewritten before it's read.
-    rusqlite::Connection::open(storage.database_path())
-        .unwrap()
-        .execute(
-            "UPDATE graph_objects SET title = 'Changed' WHERE id = ?1",
-            [&id],
-        )
-        .unwrap();
-    assert_eq!(
-        storage.object(&id).unwrap().unwrap().object.title,
-        transaction.merchant
+    assert!(detail.facts.iter().all(|fact| fact.subject == id));
+    assert!(
+        detail.sources.contains_key("Plaid"),
+        "Plaid's own record of it"
     );
     assert!(storage.object("transaction:missing").unwrap().is_none());
+    drop(storage);
+    std::fs::remove_dir_all(directory).unwrap();
+}
 
-    storage.erase().unwrap();
-    let cleared: i64 = rusqlite::Connection::open(storage.database_path())
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM graph_objects", [], |row| row.get(0))
+#[test]
+fn search_rebuilds_only_when_the_graph_key_changes() {
+    let (directory, mut storage) = lived(3);
+    let mut index = None;
+    let mut builds = 0;
+    let mut refresh = |storage: &Storage| {
+        crate::search::refresh_index(&mut index, storage.graph_key().unwrap(), || {
+            builds += 1;
+            Ok(storage.graph()?.objects.clone())
+        })
         .unwrap();
-    assert_eq!(cleared, 0);
+    };
+    refresh(&storage);
+    refresh(&storage);
+    // An edit changes the graph, so the next search builds again.
+    let purchase = storage.data.snapshot.transactions[0].id.clone();
+    storage
+        .save_annotations(
+            std::collections::BTreeMap::from([(
+                purchase,
+                crate::storage::Annotation {
+                    note: Some("Team lunch".into()),
+                    ..Default::default()
+                },
+            )]),
+            false,
+        )
+        .unwrap();
+    refresh(&storage);
+    refresh(&storage);
+    drop(refresh);
+    assert_eq!(builds, 2);
+    assert_eq!(
+        storage.graph_key().unwrap(),
+        storage.graph().unwrap().hash().unwrap()
+    );
     drop(storage);
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -217,7 +306,6 @@ fn every_stored_field_has_a_place_to_be_seen() {
         "netWorthProvisional",
         "accountMovements",
         "transactionChanges",
-        "spending",
         "netWorthHistory",
         "netWorthHistoryEstimated",
         "benchmarkHistory",
@@ -225,7 +313,6 @@ fn every_stored_field_has_a_place_to_be_seen() {
         "accountBalanceHistory",
         "observedNetWorthHistory",
         "possibleDuplicateAccounts",
-        "recurringStreams",
         "dividendHistory",
         "historyCheck",
         "statementReconciliation",

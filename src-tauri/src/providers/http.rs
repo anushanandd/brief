@@ -102,6 +102,13 @@ pub async fn counted<T>(
         .await
 }
 
+/// reqwest is built without a TLS crypto provider, so every client installs rustls's ring
+/// provider first, the one the updater plugin installs too.
+pub fn client_builder() -> reqwest::ClientBuilder {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+}
+
 /// Counts one request sent to `provider`, a retry when `retry`, for the counted operation.
 pub fn count_request(provider: &str, retry: bool) {
     let _ = USAGE.try_with(|usage| {
@@ -183,6 +190,11 @@ impl ProviderError {
             retryable: false,
             retry_at: None,
         }
+    }
+
+    /// The status the provider answered with, when it answered.
+    pub fn status(&self) -> Option<u16> {
+        self.http_status
     }
 
     pub async fn from_response(
@@ -353,7 +365,8 @@ pub(super) fn safe_metadata(value: Option<&Value>) -> Option<String> {
 
 fn safe_endpoint(path: &str) -> String {
     let path = path.split('?').next().unwrap_or_default();
-    if path.starts_with("/accounts/") && !path.starts_with("/accounts/balance/") {
+    // SnapTrade's account paths carry an id; Plaid's `/accounts/get` does not.
+    if path.starts_with("/accounts/") && path != "/accounts/get" {
         return redact_path_segment(path, 2, ":id");
     }
     if path.starts_with("/v2/stocks/") {
@@ -372,7 +385,10 @@ fn redact_path_segment(path: &str, index: usize, replacement: &str) -> String {
 
 fn request_reference(request_id: &str) -> String {
     let digest = Sha256::digest(request_id.as_bytes());
-    format!("{:x}", digest)[..12].to_owned()
+    digest[..6]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn bounded(value: &str, max: usize) -> String {
@@ -434,7 +450,11 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n")
                 .unwrap();
         });
-        let response = reqwest::get(format!("http://{address}/large"))
+        let response = client_builder()
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/large"))
+            .send()
             .await
             .unwrap();
         assert!(response_bytes(response, 8).await.is_err());
@@ -460,17 +480,17 @@ mod tests {
             )
             .unwrap();
         });
-        let response = reqwest::get(format!("http://{address}/failure"))
+        let response = client_builder()
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/failure"))
+            .send()
             .await
             .unwrap();
-        let error = ProviderError::from_response(
-            "Plaid",
-            "/accounts/balance/get?access_token=secret",
-            response,
-            1,
-        )
-        .await
-        .unwrap_err();
+        let error =
+            ProviderError::from_response("Plaid", "/accounts/get?access_token=secret", response, 1)
+                .await
+                .unwrap_err();
         server.join().unwrap();
 
         let diagnostic = error.diagnostic();
@@ -479,7 +499,7 @@ mod tests {
             Some("INSTITUTION_RATE_LIMIT")
         );
         assert_eq!(diagnostic.http_status, Some(429));
-        assert_eq!(diagnostic.endpoint, "/accounts/balance/get");
+        assert_eq!(diagnostic.endpoint, "/accounts/get");
         assert_eq!(diagnostic.request_ref.as_deref().map(str::len), Some(12));
         assert!(!serde_json::to_string(&diagnostic)
             .unwrap()

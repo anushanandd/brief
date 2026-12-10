@@ -92,7 +92,6 @@ pub struct Snapshot {
     /// different amount, ones that vanished, ones the bank amended, and new ones.
     #[serde(default)]
     pub transaction_changes: Vec<TransactionChange>,
-    pub spending: Spending,
     pub net_worth_history: Vec<Point>,
     #[serde(default)]
     pub net_worth_history_estimated: bool,
@@ -106,9 +105,6 @@ pub struct Snapshot {
     pub observed_net_worth_history: Vec<Point>,
     #[serde(default)]
     pub possible_duplicate_accounts: Vec<PossibleDuplicate>,
-    /// Plaid's recurring streams, when the user enabled Recurring Transactions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recurring_streams: Vec<RecurringStream>,
     /// Cash dividends per share for held symbols, from a year back through those announced.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dividend_history: Vec<DividendRecord>,
@@ -129,26 +125,6 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_change: Option<Change>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct RecurringStream {
-    pub stream_id: String,
-    pub account_id: String,
-    /// `in` or `out`.
-    pub direction: String,
-    pub description: String,
-    pub merchant_name: Option<String>,
-    /// Plaid's cadence, such as `MONTHLY` or `BIWEEKLY`.
-    pub frequency: String,
-    /// `MATURE`, `EARLY_DETECTION`, `TOMBSTONED`, or `UNKNOWN`.
-    pub status: String,
-    pub is_active: bool,
-    pub last_date: Option<String>,
-    pub predicted_next_date: Option<String>,
-    /// Plaid's sign: positive leaves the account.
-    pub average_amount: Option<f64>,
-    pub transaction_ids: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]
@@ -224,10 +200,6 @@ pub struct Account {
     pub positions_as_of: Option<String>,
     #[serde(default)]
     pub activity_as_of: Option<String>,
-    /// `live` for a real-time Plaid Balance request, `cached` for Plaid's last bank sync.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub balance_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub liability: Option<CreditLiability>,
@@ -410,8 +382,9 @@ pub struct Transaction {
     pub date: String,
     #[serde(default)]
     pub occurred_on: Option<String>,
-    /// The moment of purchase at the place it happened, as RFC 3339 with that place's offset.
-    /// Absent unless a source reports the time and its zone.
+    /// The moment of purchase, as RFC 3339: with the place's offset when Wallet saw it, or in
+    /// UTC (ending `Z`) as Plaid reports it, which the renderer reads in the Mac's zone. Absent
+    /// unless a source reports the time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub occurred_at: Option<String>,
@@ -492,7 +465,8 @@ pub struct Transaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pending_transaction_id: Option<String>,
-    /// View-time fields assigned by `transaction_policy::apply`; committed rows omit them.
+    /// View-time fields assigned by `transaction_policy::apply`. Committed rows carry the last
+    /// projection's, which every read decides again from the provider's values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub category_source: Option<crate::transaction_policy::CategorySource>,
@@ -525,6 +499,11 @@ pub struct Transaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub refund_of: Option<String>,
+    /// For a purchase with paybacks linked to it, what is left yours once they are taken off.
+    /// Set when insights are read (`transaction_policy::your_shares`), so no saved row has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub your_share: Option<f64>,
     /// The other leg of a move between two of your accounts, by id, as
     /// `transaction_policy` paired them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -562,7 +541,12 @@ pub struct Transaction {
     /// Who was on the other side: the merchant, a payment app, a marketplace, or a bank.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub counterparties: Vec<Counterparty>,
-    /// `qualified` or `nonQualified`, for a dividend whose provider says which.
+    /// What the bank's payment record says: who paid whom, its reference, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub payment_meta: Option<PaymentMeta>,
+    /// `qualified` or `nonQualified`, for a dividend whose provider says which, or
+    /// `capitalGain` for a fund's long-term capital gain distribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub dividend_type: Option<String>,
@@ -681,6 +665,10 @@ pub struct WalletDetail {
     /// The category is the card network's merchant code, because Plaid wasn't sure of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub categorized: bool,
+    /// The category the network's merchant code files it under, whichever one Brief used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub code_category: Option<String>,
 }
 
 /// A Wallet charge the provider never reported, past the days it could still be pending.
@@ -829,6 +817,37 @@ pub struct MissingStatementRow {
     /// The user confirmed it, so it is in history until Plaid reports it.
     pub confirmed: bool,
 }
+/// Plaid's payment record for a transfer, check, or payment-app transaction; each field only
+/// when the bank sent it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub payer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub payee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub by_order_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reference_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ppd_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub payment_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub payment_processor: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Counterparty {
@@ -977,6 +996,13 @@ pub struct Trade {
     #[ts(optional)]
     pub split_ratio: Option<f64>,
 }
+
+impl Trade {
+    /// Read from an imported statement, so no provider activity carries its cash.
+    pub fn is_statement(&self) -> bool {
+        self.id.starts_with("statement:")
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountMovement {
@@ -1027,19 +1053,6 @@ pub enum TransactionChangeKind {
 pub struct Point {
     pub date: String,
     pub value: f64,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
-pub struct Allocation {
-    pub name: String,
-    pub value: f64,
-    pub percent: f64,
-    pub color: String,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct Spending {
-    pub month_total: f64,
-    pub categories: Vec<Allocation>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

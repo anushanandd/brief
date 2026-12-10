@@ -2,7 +2,7 @@
 //! out, interest, and dividends, and for an investment account the new money and the market's
 //! movement. The combined account counts every account; a brokerage counts the bank-feed
 //! accounts linked to it.
-use chrono::{Duration, NaiveDate};
+use chrono::NaiveDate;
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -46,18 +46,22 @@ pub struct Totals {
 }
 
 /// Each day's and each month's spending and income, by the date each transaction carries.
-/// Transfers and credits are neither; income, interest, and dividends are income; what native
-/// policy counts as spending is spent.
-pub fn calendar_totals(snapshot: &Snapshot) -> (Vec<Totals>, Vec<Totals>) {
+/// Credits are neither; income, interest, and dividends coming in are income; an outflow
+/// native policy counts as spending is spent, interest paid and a payment to a person included. Every day and month from the first
+/// transaction through `today` has an entry, zero when quiet; one before it has none, since
+/// what happened then is unknown.
+pub fn calendar_totals(snapshot: &Snapshot, today: NaiveDate) -> (Vec<Totals>, Vec<Totals>) {
     let mut days = std::collections::BTreeMap::<NaiveDate, (i64, i64)>::new();
+    let mut first = None::<NaiveDate>;
     for transaction in &snapshot.transactions {
         let (Some(classification), Some(date)) = (
             transaction.classification.as_ref(),
-            calendar::transaction_date(&transaction.date),
+            calendar::Basis::Made.day(transaction),
         ) else {
             continue;
         };
-        if classification.mark == Mark::Transfer || classification.credit {
+        first = Some(first.map_or(date, |first| first.min(date)));
+        if classification.credit {
             continue;
         }
         let amount = minor_units(transaction.amount);
@@ -65,14 +69,17 @@ pub fn calendar_totals(snapshot: &Snapshot) -> (Vec<Totals>, Vec<Totals>) {
             classification.mark,
             Mark::Income | Mark::Interest | Mark::Dividend
         );
-        let entry = days.entry(date).or_default();
-        if income {
-            if amount > 0 {
-                entry.1 += amount;
-            }
+        if income && amount > 0 {
+            days.entry(date).or_default().1 += amount;
         } else if classification.spending && amount < 0 {
-            entry.0 -= amount;
+            days.entry(date).or_default().0 -= amount;
         }
+    }
+    for date in first.into_iter().flat_map(|first| first.iter_days()) {
+        if date > today {
+            break;
+        }
+        days.entry(date).or_default();
     }
     let totals = |period: String, (spent, income): (i64, i64)| Totals {
         period,
@@ -88,12 +95,10 @@ pub fn calendar_totals(snapshot: &Snapshot) -> (Vec<Totals>, Vec<Totals>) {
     }
     (
         days.into_iter()
-            .filter(|(_, sums)| *sums != (0, 0))
             .map(|(date, sums)| totals(date.to_string(), sums))
             .collect(),
         months
             .into_iter()
-            .filter(|(_, sums)| *sums != (0, 0))
             .map(|(month, sums)| totals(month, sums))
             .collect(),
     )
@@ -141,12 +146,8 @@ fn investment_flows(
     (contributions.map(from_minor), market.map(from_minor))
 }
 
-/// Each account's flows, and the combined account's, over each chart period ending on the
-/// snapshot's day.
-pub fn flows(snapshot: &Snapshot) -> Vec<AccountFlows> {
-    let Some(end) = calendar::transaction_date(&snapshot.updated_at) else {
-        return Vec::new();
-    };
+/// Each account's flows, and the combined account's, over each chart period ending on `end`.
+pub fn flows(snapshot: &Snapshot, end: NaiveDate) -> Vec<AccountFlows> {
     let posted = snapshot
         .transactions
         .iter()
@@ -186,8 +187,8 @@ pub fn flows(snapshot: &Snapshot) -> Vec<AccountFlows> {
                 })
             })
             .collect::<Vec<_>>();
-        for (window, days) in WINDOWS {
-            let start = days.map(|days| end - Duration::days(days));
+        for (window, _) in WINDOWS {
+            let start = window.first_day(end);
             let (mut money_in, mut money_out, mut interest, mut dividends) = (0, 0, 0, 0);
             for (date, transaction) in &posted {
                 if start.is_some_and(|start| *date < start)
@@ -268,7 +269,7 @@ mod tests {
             value
         })
         .unwrap();
-        let result = flows(&snapshot);
+        let result = flows(&snapshot, NaiveDate::from_ymd_opt(2026, 9, 16).unwrap());
         let find = |id: &str, window: Window| {
             result
                 .iter()
@@ -278,7 +279,7 @@ mod tests {
         let week = find("cash", Window::Week);
         assert_eq!(
             week.start,
-            Some(NaiveDate::from_ymd_opt(2026, 9, 9).unwrap())
+            Some(NaiveDate::from_ymd_opt(2026, 9, 10).unwrap())
         );
         assert_eq!(
             (week.money_in, week.money_out, week.net_flow, week.interest),
@@ -300,10 +301,12 @@ mod tests {
         );
         // The calendar's days and months: income is income, and a non-spending outflow is
         // neither.
-        let (days, months) = calendar_totals(&snapshot);
+        let (days, months) =
+            calendar_totals(&snapshot, NaiveDate::from_ymd_opt(2026, 9, 16).unwrap());
         let day = days.iter().find(|day| day.period == "2026-09-15").unwrap();
         assert_eq!((day.spent, day.income, day.net), (0.0, 100.0, 100.0));
-        assert!(days.iter().all(|day| day.period != "2026-09-10"));
+        let rent = days.iter().find(|day| day.period == "2026-09-10").unwrap();
+        assert_eq!((rent.spent, rent.income), (0.0, 0.0));
         let september = months
             .iter()
             .find(|month| month.period == "2026-09")
@@ -337,16 +340,60 @@ mod tests {
             value
         })
         .unwrap();
-        let (days, _) = calendar_totals(&snapshot);
+        let (days, months) = calendar_totals(&snapshot, day("2026-09-16"));
         // Counted on the date the transaction carries, not its posting date.
         assert_eq!(
-            days,
-            [Totals {
+            days[0],
+            Totals {
                 period: "2026-09-02".into(),
                 spent: 30.0,
                 income: 200.0,
                 net: 170.0,
-            }]
+            }
         );
+        // A quiet day inside the history is zero; one before it began has no total.
+        let on = |date: &str| days.iter().find(|totals| totals.period == date);
+        assert_eq!(on("2026-09-10").map(|totals| totals.spent), Some(0.0));
+        assert_eq!(days.len(), 15);
+        assert!(on("2026-09-01").is_none() && on("2026-09-17").is_none());
+        assert_eq!(
+            months
+                .iter()
+                .map(|month| month.period.as_str())
+                .collect::<Vec<_>>(),
+            ["2026-09"]
+        );
+    }
+
+    #[test]
+    fn interest_you_pay_is_spent_on_the_calendar() {
+        let snapshot: Snapshot = serde_json::from_value({
+            let mut value: serde_json::Value =
+                serde_json::from_str(include_str!("../../../src/data/empty.json")).unwrap();
+            value["updatedAt"] = json!("2026-09-16T12:00:00Z");
+            let txn = |id: &str, amount: f64, kind: &str, spending: bool| {
+                json!({
+                    "id": id, "merchant": id, "category": "Fees", "date": "2026-09-02",
+                    "amount": amount, "account": "Card", "accountId": "card", "pending": false,
+                    "description": null,
+                    "classification": {
+                        "mark": "interest", "kind": kind, "spending": spending, "zelle": false,
+                    },
+                })
+            };
+            value["transactions"] = json!([
+                txn("charge", -30.0, "fee", true),
+                txn("earned", 2.0, "interest", false),
+            ]);
+            value
+        })
+        .unwrap();
+        let (days, months) = calendar_totals(&snapshot, day("2026-09-16"));
+        assert_eq!((days[0].spent, days[0].income), (30.0, 2.0));
+        assert_eq!((months[0].spent, months[0].income), (30.0, 2.0));
+    }
+
+    fn day(value: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap()
     }
 }

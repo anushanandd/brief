@@ -1,33 +1,46 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { benefitDraft, cardDraft, termCheck } from '../data/fixtures/card-drafts'
-import { ChangeList, ConfidenceChip, DraftTable, UnmatchedCredits } from './card-rules-draft'
+import {
+  CardDraftReview,
+  ChangeList,
+  ConfidenceChip,
+  DraftTable,
+  UnmatchedCredits,
+} from './card-rules-draft'
+
+const api = vi.hoisted(() => ({ draftCardRules: vi.fn() }))
+vi.mock('../lib/api', () => ({ ...api, recheckCardRules: vi.fn(), searchCardCatalog: vi.fn() }))
 
 const drafted = cardDraft([
   benefitDraft('streaming', [
-    termCheck('cap', 'explained', { sentence: 0, source: 'terms' }),
     termCheck('alignment', 'suggested'),
     termCheck('creditMatches', 'observed', {
       source: 'history',
       quote: 'TEST BANK STREAMING CREDIT',
     }),
   ]),
-  benefitDraft('dining', [termCheck('cap', 'conflict', { note: 'The terms say $25' })], false),
+  benefitDraft(
+    'dining',
+    [termCheck('cap', 'unconfirmed', { note: 'No credit has posted yet' })],
+    false,
+  ),
 ])
 
-it('labels each drafted term by its evidence and cites the sentence or credit behind it', () => {
+it('labels each drafted term by its evidence and cites the credit behind it', () => {
   const html = renderToStaticMarkup(<DraftTable draft={drafted} edits={{}} onEdit={() => {}} />)
-  for (const label of ['Explained', 'Suggested', 'Observed', 'Conflict']) {
+  for (const label of ['Suggested', 'Observed', 'Unconfirmed']) {
     expect(html).toContain(`>${label}</span>`)
   }
-  expect(html).toContain(
-    '<blockquote>You get up to $10 each month in streaming credits.</blockquote>',
-  )
   expect(html).toContain('<blockquote>TEST BANK STREAMING CREDIT</blockquote>')
-  expect(html).toContain('The terms say $25')
+  expect(html).toContain('No credit has posted yet')
   // A benefit the draft leaves out reads as left out, unchecked.
-  expect(html).toMatch(/<tr[^>]*class="is-left-out"/)
+  expect(html).toMatch(/<tr[^>]*class="list-row is-left-out"/)
   expect(html).toMatch(/aria-label="Keep streaming" checked=""/)
 })
 
@@ -66,6 +79,35 @@ it('lists a change’s terms before and after', () => {
   )
   expect(html).toContain('<del>$10</del>')
   expect(html).toContain('<ins>$15</ins>')
+})
+
+it('a rejected save keeps the review open', async () => {
+  api.draftCardRules.mockResolvedValue(drafted)
+  const save = vi.fn(async () => false)
+  const onDone = vi.fn()
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  await act(async () =>
+    root.render(
+      <CardDraftReview accountId="card" accountName="Card" save={save} onDone={onDone} />,
+    ),
+  )
+  const pattern = document.querySelector<HTMLInputElement>(
+    '[aria-label="streaming credit wording"]',
+  )
+  await act(async () => {
+    Reflect.set(HTMLInputElement.prototype, 'value', 'typed credit', pattern)
+    pattern?.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const saveButton = [...document.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Save rules',
+  )
+  await act(async () => saveButton?.click())
+  expect(save).toHaveBeenCalledOnce()
+  expect(onDone).not.toHaveBeenCalled()
+  expect(
+    document.querySelector<HTMLInputElement>('[aria-label="streaming credit wording"]')?.value,
+  ).toBe('typed credit')
+  await act(async () => root.unmount())
 })
 
 it('never relies on color alone for confidence', () => {

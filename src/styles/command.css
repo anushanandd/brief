@@ -394,8 +394,10 @@ kbd.keycap {
   content: '';
 }
 
-/* Keyboard shortcuts (⌘/): every shortcut, one row each, in Settings' dialog frame. */
-.shortcuts-dialog {
+/* Keyboard shortcuts (⌘/): every shortcut, one row each, in Settings' dialog frame. An expanded
+   chart shares the frame. */
+.shortcuts-dialog,
+.chart-dialog {
   width: min(520px, calc(100vw - 48px));
   max-width: none;
   max-height: min(720px, calc(100dvh - 64px));
@@ -408,34 +410,39 @@ kbd.keycap {
   background: var(--popup-sheen), var(--popup-surface);
   box-shadow: var(--shadow-modal);
   color: var(--text-primary);
+}
+/* An expanded chart fills most of the window, with room around it to show it opened over the
+   page. */
+.chart-dialog {
+  width: min(1440px, calc(100vw - 160px));
+  height: min(900px, calc(100dvh - 140px));
+  max-height: none;
+}
+/* Both rise in and leave at once: only the open state transitions. */
+.shortcuts-dialog[open],
+.chart-dialog[open] {
   transition:
     opacity var(--duration-modal) var(--ease-out),
-    transform var(--duration-modal-lift) var(--ease-lift),
-    display var(--duration-modal-lift) allow-discrete,
-    overlay var(--duration-modal-lift) allow-discrete;
+    transform var(--duration-modal-lift) var(--ease-lift);
 }
-.shortcuts-dialog:not([open]) {
-  opacity: 0;
-  transform: var(--modal-enter-from);
-}
-.shortcuts-dialog::backdrop {
+.shortcuts-dialog::backdrop,
+.chart-dialog::backdrop {
   background: var(--dialog-backdrop);
   -webkit-backdrop-filter: var(--dialog-backdrop-filter);
   backdrop-filter: var(--dialog-backdrop-filter);
-  transition:
-    opacity var(--duration-modal) var(--ease-out),
-    display var(--duration-modal-lift) allow-discrete,
-    overlay var(--duration-modal-lift) allow-discrete;
 }
-.shortcuts-dialog:not([open])::backdrop {
-  opacity: 0;
+.shortcuts-dialog[open]::backdrop,
+.chart-dialog[open]::backdrop {
+  transition: opacity var(--duration-modal) var(--ease-out);
 }
 @starting-style {
-  .shortcuts-dialog[open] {
+  .shortcuts-dialog[open],
+  .chart-dialog[open] {
     opacity: 0;
     transform: var(--modal-enter-from);
   }
-  .shortcuts-dialog[open]::backdrop {
+  .shortcuts-dialog[open]::backdrop,
+  .chart-dialog[open]::backdrop {
     opacity: 0;
   }
 }
@@ -563,9 +570,6 @@ kbd.keycap {
 .raw-list {
   margin: 0;
   padding-left: 20px;
-}
-.raw-null {
-  color: var(--text-tertiary);
 }
 .object-link {
   padding: 0;

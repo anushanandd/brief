@@ -6,9 +6,11 @@ import {
   amountsHidden,
   formatCurrency,
   formatPercent,
+  formatPublicCurrency,
   formatSignedCurrency,
   valueTone,
 } from '../lib/format'
+import { useGraphScrolling } from '../lib/graph-preferences'
 import { FilterSelect } from './filter-select'
 import type { IconComponent } from './icons'
 
@@ -16,26 +18,68 @@ export function AnimatedCurrency({
   value,
   className,
   publicValue = false,
+  still = false,
 }: {
   value: number | null | undefined
   className?: string
   /** A public market price, which screen privacy leaves visible. */
   publicValue?: boolean
+  /** Plain text, for a figure that changes every frame. */
+  still?: boolean
 }) {
+  const scrolling = useGraphScrolling()
   // NumberFlow draws its own digits, so a hidden amount never reaches it.
-  if (value == null || (amountsHidden() && !publicValue))
-    return <span className={className}>{formatCurrency(value)}</span>
+  if (still || value == null || (amountsHidden() && !publicValue))
+    return (
+      <PlainCurrency
+        className={className}
+        text={(publicValue ? formatPublicCurrency : formatCurrency)(value)}
+      />
+    )
+  return (
+    // The sign sits outside the digits: Brief writes a true minus, and Intl a hyphen.
+    <FlowNumber
+      className={className}
+      value={Math.abs(value)}
+      animated={scrolling}
+      prefix={sign(value, '')}
+      format={{ style: 'currency', currency: 'USD', maximumFractionDigits: 2 }}
+    />
+  )
+}
 
-  // Values change when data arrives or a key steps through rows, never by a gesture worth
-  // animating, so digits update in place rather than rolling.
+/** Formatted currency split into NumberFlow's parts, so styles for its parts apply to both. */
+function PlainCurrency({ className, text }: { className?: string; text: string }) {
+  const parts = /^(.*?)(\$)([\d,•]+)(\.\d+)?$/.exec(text)
+  if (!parts) return <span className={className}>{text}</span>
+  const [, minus, currency, integer, fraction] = parts
+  return (
+    <span className={className}>
+      {minus}
+      <span className="currency">{currency}</span>
+      <span className="integer">{integer}</span>
+      {fraction ? <span className="fraction">{fraction}</span> : null}
+    </span>
+  )
+}
+
+const sign = (value: number, plus: string) => (value < 0 ? '−' : value > 0 ? plus : '')
+const percentFormat = {
+  style: 'percent',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+} as const
+const percentFormatter = new Intl.NumberFormat('en-US', percentFormat)
+
+/**
+ * A figure in NumberFlow's own digits. Values change when data arrives or a key steps through
+ * rows, which update in place; only a scroll through time, a gesture the eye follows, rolls them.
+ */
+function FlowNumber(props: Omit<ComponentPropsWithRef<typeof NumberFlow>, 'locales'>) {
   return (
     <NumberFlow
-      className={className}
-      value={value}
       locales="en-US"
-      animated={false}
       respectMotionPreference
-      format={{ style: 'currency', currency: 'USD', maximumFractionDigits: 2 }}
       transformTiming={{
         duration: 200,
         easing: 'cubic-bezier(0.77, 0, 0.175, 1)',
@@ -44,6 +88,7 @@ export function AnimatedCurrency({
         duration: 120,
         easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
       }}
+      {...props}
     />
   )
 }
@@ -108,23 +153,46 @@ export function ScrollCueCard({
   useLayoutEffect(() => {
     const card = ref.current
     if (!card) return undefined
-    const scrollRegion = card.querySelector<HTMLElement>(scrollSelector)
-    if (!scrollRegion) return undefined
+    let region: HTMLElement | null = null
+    let content: Element | null = null
     const update = () => {
-      if (hasMoreBelow(scrollRegion)) scrollRegion.dataset.moreBelow = ''
-      else delete scrollRegion.dataset.moreBelow
+      if (!region) return
+      if (hasMoreBelow(region)) region.dataset.moreBelow = ''
+      else delete region.dataset.moreBelow
     }
-    const observer = new ResizeObserver(update)
-    observer.observe(card)
-    observer.observe(scrollRegion)
-    if (scrollRegion.firstElementChild) observer.observe(scrollRegion.firstElementChild)
-    scrollRegion.addEventListener('scroll', update, { passive: true })
-    update()
+    const sizes = new ResizeObserver(update)
+    // Content can replace the region or its list without a resize, so each change finds them again.
+    const attach = () => {
+      const nextRegion = card.querySelector<HTMLElement>(scrollSelector)
+      if (nextRegion !== region) {
+        if (region) {
+          sizes.unobserve(region)
+          region.removeEventListener('scroll', update)
+        }
+        if (nextRegion) {
+          sizes.observe(nextRegion)
+          nextRegion.addEventListener('scroll', update, { passive: true })
+        }
+        region = nextRegion
+      }
+      const nextContent = region?.firstElementChild ?? null
+      if (nextContent !== content) {
+        if (content) sizes.unobserve(content)
+        if (nextContent) sizes.observe(nextContent)
+        content = nextContent
+      }
+      update()
+    }
+    const mutations = new MutationObserver(attach)
+    sizes.observe(card)
+    mutations.observe(card, { childList: true, subtree: true })
+    attach()
     return () => {
-      observer.disconnect()
-      scrollRegion.removeEventListener('scroll', update)
+      sizes.disconnect()
+      mutations.disconnect()
+      region?.removeEventListener('scroll', update)
     }
-  }, [children, scrollSelector])
+  }, [scrollSelector])
 
   return (
     <Card ref={ref} className={className} {...props}>
@@ -231,13 +299,17 @@ export function ChartChange({
   percent,
   favorable = 'increase',
   ariaLabel,
+  still = false,
 }: {
   amount: number | null | undefined
   percent: number | null | undefined
   favorable?: 'increase' | 'decrease'
   ariaLabel?: string
+  /** Plain text, for a change that moves every frame. */
+  still?: boolean
 }) {
   const tone = valueTone(amount == null || favorable === 'increase' ? amount : -amount)
+  const scrolling = useGraphScrolling()
 
   if (amount == null && percent == null)
     return (
@@ -252,9 +324,36 @@ export function ChartChange({
 
   return (
     <strong className="hero-change" role={ariaLabel ? 'group' : undefined} aria-label={ariaLabel}>
-      <span className={tone}>{formatSignedCurrency(amount)}</span>
-      {percent == null ? null : (
-        <span className={tone}>({formatPercent(percent).replace(/^\+/, '')})</span>
+      {still || amount == null || amountsHidden() ? (
+        <span className={tone}>{formatSignedCurrency(amount)}</span>
+      ) : (
+        // The sign sits outside the digits: Brief writes a true minus, and Intl a hyphen.
+        <FlowNumber
+          className={tone}
+          value={Math.abs(amount)}
+          animated={scrolling}
+          prefix={sign(amount, '+')}
+          format={{
+            style: 'currency',
+            currency: 'USD',
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          }}
+        />
+      )}
+      {percent == null ? null : still ? (
+        <span className={tone}>
+          {`(${sign(percent, '')}${percentFormatter.format(Math.abs(percent) / 100)})`}
+        </span>
+      ) : (
+        <FlowNumber
+          className={tone}
+          value={Math.abs(percent) / 100}
+          animated={scrolling}
+          prefix={`(${sign(percent, '')}`}
+          suffix=")"
+          format={percentFormat}
+        />
       )}
     </strong>
   )

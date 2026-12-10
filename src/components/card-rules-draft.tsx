@@ -28,12 +28,12 @@ import { localDateKey } from '../lib/dates'
 import { errorMessage } from '../lib/errors'
 import { formatCurrency } from '../lib/format'
 import type { FinanceSettings } from '../lib/schema'
-import { ExternalLink } from './external-link'
 import { FilterSelect } from './filter-select'
 import { Check, RefreshCw, Search, X } from './icons'
 import { Button, EmptyState } from './ui'
 
-type Save = (change: (current: FinanceSettings) => FinanceSettings) => unknown
+/** Says whether the save landed; a failure has already been reported. */
+type Save = (change: (current: FinanceSettings) => FinanceSettings) => Promise<boolean>
 
 const sourceLabels = {
   catalog: 'Catalog',
@@ -91,7 +91,12 @@ export function DraftTable({
           const keep = included(benefit, edits)
           const cadence = edit.cadence ?? rule?.cadence
           return (
-            <tr key={benefit.id} data-keyboard-row className={keep ? undefined : 'is-left-out'}>
+            <tr
+              key={benefit.id}
+              data-keyboard-row
+              tabIndex={-1}
+              className={keep ? 'list-row' : 'list-row is-left-out'}
+            >
               <td>
                 <input
                   type="checkbox"
@@ -101,7 +106,7 @@ export function DraftTable({
                 />
               </td>
               <td>
-                <BenefitEvidence benefit={benefit} sentences={draft.sentences} />
+                <BenefitEvidence benefit={benefit} />
               </td>
               <TermCell term={termFor(benefit, 'cap') ?? termFor(benefit, 'cadence')}>
                 <input
@@ -144,7 +149,7 @@ export function DraftTable({
   )
 }
 
-function BenefitEvidence({ benefit, sentences }: { benefit: BenefitDraft; sentences: string[] }) {
+function BenefitEvidence({ benefit }: { benefit: BenefitDraft }) {
   const level = weakest(benefit.terms)
   return (
     <details className="card-draft-evidence">
@@ -165,11 +170,7 @@ function BenefitEvidence({ benefit, sentences }: { benefit: BenefitDraft; senten
             </span>
             <ConfidenceChip confidence={term.confidence} />
             {term.source ? <small>{sourceLabels[term.source]}</small> : null}
-            {term.sentence != null && sentences[term.sentence] ? (
-              <blockquote>{sentences[term.sentence]}</blockquote>
-            ) : term.quote ? (
-              <blockquote>{term.quote}</blockquote>
-            ) : null}
+            {term.quote ? <blockquote>{term.quote}</blockquote> : null}
             {term.note ? <small>{term.note}</small> : null}
           </li>
         ))}
@@ -186,22 +187,18 @@ function BenefitEvidence({ benefit, sentences }: { benefit: BenefitDraft; senten
 export function CardDraftReview({
   accountId,
   accountName,
-  canReadTerms,
   saved,
   save,
   onDone,
 }: {
   accountId: string
   accountName: string
-  /** Research is on and Exa is connected. */
-  canReadTerms: boolean
   saved?: CardRules
   save: Save
   onDone: () => void
 }) {
   // The rules as they were when the review opened; a later save doesn't restart it.
   const [opened] = useState(saved)
-  const [readTerms, setReadTerms] = useState(false)
   const [catalogId, setCatalogId] = useState(opened?.catalog?.id)
   const [draft, setDraft] = useState<CardDraft>()
   const [edits, setEdits] = useState<DraftEdits>({})
@@ -212,7 +209,7 @@ export function CardDraftReview({
     let current = true
     setLoading(true)
     setError(undefined)
-    draftCardRules({ accountId, catalogId, readTerms })
+    draftCardRules({ accountId, catalogId })
       .then((next) => {
         if (!current) return
         setDraft(next)
@@ -223,7 +220,7 @@ export function CardDraftReview({
     return () => {
       current = false
     }
-  }, [accountId, catalogId, readTerms, opened])
+  }, [accountId, catalogId, opened])
   const edit = useCallback(
     (id: string, change: BenefitEdit) =>
       setEdits((current) => ({ ...current, [id]: { ...current[id], ...change } })),
@@ -231,12 +228,8 @@ export function CardDraftReview({
   )
   const approve = useCallback(async () => {
     if (!draft) return
-    try {
-      await save((current) => savedRules(current, reviewedRules(draft, edits, opened), accountId))
-      onDone()
-    } catch (caught) {
-      setError(errorMessage(caught))
-    }
+    const rules = reviewedRules(draft, edits, opened)
+    if (await save((current) => savedRules(current, rules, accountId))) onDone()
   }, [accountId, draft, edits, onDone, save, opened])
   const latest = useRef(approve)
   latest.current = approve
@@ -304,17 +297,6 @@ export function CardDraftReview({
           onCancel={() => setSearching(false)}
         />
       ) : null}
-      {canReadTerms ? (
-        <label className="settings-inline-check">
-          <input
-            type="checkbox"
-            checked={readTerms}
-            onChange={(event) => setReadTerms(event.target.checked)}
-          />
-          Also read the issuer’s terms page. Only the card’s public name and the page’s address
-          leave the Mac.
-        </label>
-      ) : null}
       {loading ? <EmptyState>Drafting…</EmptyState> : null}
       {draft && !loading ? (
         <>
@@ -329,11 +311,6 @@ export function CardDraftReview({
             <EmptyState>No benefits to draft for this card.</EmptyState>
           )}
           <UnmatchedCredits draft={draft} edits={edits} onEdit={edit} />
-          {draft.termsUrl ? (
-            <p className="card-draft-match">
-              Checked against <ExternalLink href={draft.termsUrl}>the issuer’s terms</ExternalLink>
-            </p>
-          ) : null}
           <div className="chapter-actions">
             <Button
               size="compact"
@@ -374,7 +351,7 @@ export function UnmatchedCredits({
       <h3>Credits no benefit explains</h3>
       <ul>
         {draft.unmatchedCredits.map((descriptor) => (
-          <li key={descriptor} data-keyboard-row>
+          <li className="list-row" key={descriptor} data-keyboard-row tabIndex={-1}>
             <code>{descriptor}</code>
             {kept.length ? (
               <FilterSelect
@@ -441,7 +418,7 @@ function CatalogSearch({
       </Button>
       <ul>
         {results.map((card) => (
-          <li key={card.id} data-keyboard-row>
+          <li className="list-row" key={card.id} data-keyboard-row tabIndex={-1}>
             <span className="chapters-row-copy">
               <strong>{card.name}</strong>
               <small>
@@ -478,8 +455,8 @@ export function ChangeList({ change }: { change: CardRulesChange }) {
 }
 
 /**
- * The user's rules whose catalog entry or terms page changed since they saved them. Applying a
- * change keeps the old allowance as the terms before today.
+ * The user's rules whose catalog entry changed since they saved them. Applying a change keeps
+ * the old allowance as the terms before today.
  */
 export function CardRulesChanges({ save }: { save: Save }) {
   const [changes, setChanges] = useState<CardRulesChange[]>()
@@ -498,22 +475,18 @@ export function CardRulesChanges({ save }: { save: Save }) {
   }, [])
   const apply = async (change: CardRulesChange) => {
     const today = localDateKey(Date.now() / 1000)
-    try {
-      await save((current) => {
-        const saved = (current.cardRules ?? []).find(({ product }) => product === change.product)
-        const next = saved ? appliedChange(saved, change.draft.rules, today) : change.draft.rules
-        return {
-          ...current,
-          cardRules: [
-            ...(current.cardRules ?? []).filter(({ product }) => product !== change.product),
-            next,
-          ],
-        }
-      })
-      setChanges((current) => current?.filter((item) => item !== change))
-    } catch (caught) {
-      setError(errorMessage(caught))
-    }
+    const saved = await save((current) => {
+      const rules = (current.cardRules ?? []).find(({ product }) => product === change.product)
+      const next = rules ? appliedChange(rules, change.draft.rules, today) : change.draft.rules
+      return {
+        ...current,
+        cardRules: [
+          ...(current.cardRules ?? []).filter(({ product }) => product !== change.product),
+          next,
+        ],
+      }
+    })
+    if (saved) setChanges((current) => current?.filter((item) => item !== change))
   }
   const latest = useRef(check)
   latest.current = check

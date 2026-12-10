@@ -56,7 +56,7 @@ export const SettingsDialog = memo(function SettingsDialog() {
   const { open, target, show, close } = useSettingsDialog()
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
   const titleId = useId()
-  // The panel stays while the dialog settles back down.
+  // The panel stays mounted until the dialog has closed.
   const present = usePresence(open, dialog)
 
   return (
@@ -82,18 +82,17 @@ export const SettingsDialog = memo(function SettingsDialog() {
 /** A link that opens Settings at a section or row without leaving the current page. */
 export function SettingsLink({
   target,
-  className,
   children,
-}: {
+  ...props
+}: Omit<ComponentProps<'a'>, 'href' | 'onClick'> & {
   target?: string
-  className?: string
   children: ReactNode
 }) {
   const { show } = useSettingsDialog()
   return (
     <a
+      {...props}
       href={`#settings${target ? `/${target}` : ''}`}
-      className={className}
       data-command="settings.open"
       onClick={(event) => {
         event.preventDefault()

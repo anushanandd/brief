@@ -16,7 +16,7 @@ mod statement;
 pub use read::Reading;
 
 /// Raised whenever a reader reads documents better, so those read before can be read again.
-pub const READER_VERSION: u32 = 4;
+pub const READER_VERSION: u32 = 6;
 
 /// Imports refuse anything larger; a phone photo of a form is a few megabytes.
 pub const MAX_DOCUMENT_BYTES: usize = 40 * 1024 * 1024;
@@ -175,6 +175,24 @@ impl Document {
 
     pub fn ytd(&self, key: &str) -> Option<f64> {
         self.field(key).and_then(|field| field.ytd)
+    }
+
+    /// A safe name for a copy of the original, with the extension its type takes rather than
+    /// the one it was imported with, so the Mac opens it as what it is.
+    pub fn copy_name(&self) -> String {
+        let extension = match self.media_type.as_str() {
+            "application/pdf" => "pdf",
+            "image/jpeg" => "jpg",
+            "image/png" => "png",
+            "image/heic" => "heic",
+            "text/csv" => "csv",
+            _ => "xlsx",
+        };
+        let stem = self
+            .file_name
+            .rsplit_once('.')
+            .map_or(self.file_name.as_str(), |(stem, _)| stem);
+        crate::files::safe_name(&format!("{stem}.{extension}"))
     }
 
     /// Checks the saved form before it is persisted.

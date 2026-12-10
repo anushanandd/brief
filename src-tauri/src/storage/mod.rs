@@ -5,10 +5,10 @@
 //! opened opens read-only from the newest retained copy, and writes stay blocked until the user
 //! restores or starts fresh.
 //!
-//! A read derives the view and saves nothing but the object graph. The view is reused until
-//! saved data or the quarter hour changes; every time zone's offset is a whole number of
-//! quarter hours, so a local midnight anywhere starts a new view. No read waits on the network
-//! or the on-device model.
+//! A read derives the view and saves nothing; the object graph is built from it in memory. The
+//! view is reused until saved data or the quarter hour changes; every time zone's offset is a
+//! whole number of quarter hours, so a local midnight anywhere starts a new view. No read waits
+//! on the network or the on-device model.
 //!
 //! Only `finance-state.sqlite3` and `documents.sqlite3` are authoritative; the other databases
 //! are caches. Files are private to the user (`protect_directory`) but not encrypted; only
@@ -80,9 +80,21 @@ struct PendingRefresh {
     id: String,
     started_at: String,
     revision: u64,
+    /// What the projection reads that an edit can change without a new revision.
+    inputs: Value,
     expires: Instant,
     refresh: change::Refresh,
     diagnostics: SyncDiagnostics,
+}
+
+/// The saved inputs a refresh's projection reads besides the snapshot and statements, which a
+/// new revision already guards: account links and card rules. Replay projects the refresh with
+/// the ones logged before it, so a commit after either changed would replay differently.
+fn projection_inputs(data: &FinanceState) -> Value {
+    serde_json::json!({
+        "accountLinks": data.account_links,
+        "cardRules": data.settings.card_rules,
+    })
 }
 
 pub(crate) enum CommitError {
@@ -114,6 +126,9 @@ pub struct Storage {
     pub data: FinanceState,
     pending: Option<PendingRefresh>,
     recovery: Option<Recovery>,
+    /// The copy recovery shows, which restoring installs whole; absent when what it shows came
+    /// from an earlier version's JSON.
+    recovery_source: Option<PathBuf>,
     /// When the retained copy was last refreshed for a small edit, and at which revision.
     edit_backup: Option<(Instant, u64)>,
     /// The last derived view, reused while nothing it depends on has changed.
@@ -141,6 +156,8 @@ struct CachedView {
     json: Value,
     /// The object graph of this view, built on the first read that needs it.
     graph: Option<std::sync::Arc<crate::objects::Graph>>,
+    /// The graph's hash, computed the first time search asks for it.
+    graph_key: std::cell::OnceCell<String>,
 }
 
 /// The view as the renderer receives it: the snapshot with the edits and insights it was
@@ -199,15 +216,22 @@ pub(crate) fn empty_state() -> Result<FinanceState, String> {
     })
 }
 
+/// What opening a database requires of each saved annotation, so no write can save one it refuses.
+fn valid_annotation(id: &str, annotation: &Annotation) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && !annotation
+            .category
+            .as_ref()
+            .is_some_and(|category| category.trim().is_empty() || category.len() > 100)
+}
+
 fn validate_state(data: FinanceState) -> Result<FinanceState, String> {
-    if data.annotations.iter().any(|(id, annotation)| {
-        id.is_empty()
-            || id.len() > 200
-            || annotation
-                .category
-                .as_ref()
-                .is_some_and(|category| category.trim().is_empty() || category.len() > 100)
-    }) {
+    if !data
+        .annotations
+        .iter()
+        .all(|(id, annotation)| valid_annotation(id, annotation))
+    {
         return Err("Invalid saved annotations".into());
     }
     if data.schema_version != 1 {
@@ -250,20 +274,23 @@ pub(crate) fn derive_view(
     now: chrono::DateTime<chrono::Utc>,
     zone: &dyn crate::insights::calendar::Zone,
 ) -> Result<(crate::insights::View, Value), String> {
-    derive_view_with(data, recovery, searches, None, now, zone)
+    derive_view_with(data, recovery, searches, None, &[], now, zone)
 }
 
-/// `derive_view`, with an embedder for suggesting categories from merchants with similar names.
+/// `derive_view`, with an embedder for suggesting categories from merchants with similar names,
+/// and the travel events trips read from the user's calendars.
 pub(crate) fn derive_view_with(
     data: &FinanceState,
     recovery: Option<Recovery>,
     searches: &BTreeMap<String, Vec<crate::places::overture::OverturePlace>>,
     embedder: Option<&dyn crate::search::embeddings::Embedder>,
+    travel: &[crate::event_calendar::Event],
     now: chrono::DateTime<chrono::Utc>,
     zone: &dyn crate::insights::calendar::Zone,
 ) -> Result<(crate::insights::View, Value), String> {
     let mut snapshot = data.snapshot.clone();
     snapshot.recovery = recovery;
+    let cards = crate::insights::benefits::Catalog::from_settings(&data.settings);
     let closed_accounts =
         crate::financial_engine::manual::adjust_snapshot(&mut snapshot, &data.settings);
     crate::financial_engine::apply_edits(
@@ -277,16 +304,17 @@ pub(crate) fn derive_view_with(
             .map(|(id, review)| (id.clone(), review.category.clone()))
             .collect(),
         embedder,
-        &crate::insights::benefits::Catalog::from_settings(&data.settings),
+        &cards,
     )?;
-    crate::places::matching::apply(&mut snapshot.transactions, searches);
-    let places = crate::places::matching::status(&snapshot.transactions, searches);
+    let places = crate::places::matching::apply(&mut snapshot.transactions, searches);
     crate::quality::apply(&mut snapshot);
     // Insights are a view of saved data; failing to derive them never hides the snapshot.
     let insights = crate::insights::derive_with_documents(
         &mut snapshot,
         &data.settings,
+        &cards,
         &data.documents,
+        travel,
         now,
         zone,
     )
@@ -362,8 +390,8 @@ fn protect_directory(directory: &Path) -> Result<(), String> {
             .map_err(|error| format!("Could not protect local financial data: {error}"))?;
     }
     for name in [
-        "finance-state.sqlite3",
-        "finance-state.backup.sqlite3",
+        generations::LIVE,
+        generations::ROLLING,
         "market-prices.sqlite3",
         "news.sqlite3",
         "startup-market.sqlite3",
@@ -386,13 +414,28 @@ enum Opening {
 fn load_database(path: &Path) -> Result<(Database, FinanceState), String> {
     let mut database = Database::open(path)?;
     let (data, tables) = change::authoritative(&database)?;
-    let data = validate_state(data)?;
+    let mut data = validate_state(data)?;
     match tables {
         change::Tables::Current => {}
         change::Tables::Rebuild => database.rebuild_tables(&data)?,
-        change::Tables::Checkpoint => database.checkpoint(&data, change::Reason::Upgrade)?,
+        change::Tables::Checkpoint => {
+            // An older calculation is projected again in the same checkpoint, so an update
+            // appends one, not one here and another in `upgrade_projection`.
+            if projection_outdated(&data) {
+                data = change::reproject(&data, data.statements.clone())?;
+            }
+            database.checkpoint(&data, change::Reason::Upgrade)?
+        }
     }
     Ok((database, data))
+}
+
+/// Whether saved provider data was projected by an older calculation.
+fn projection_outdated(data: &FinanceState) -> bool {
+    data.snapshot
+        .calculation_version
+        .is_none_or(|version| version < crate::financial_engine::CALCULATION_VERSION)
+        && (data.provider_data.plaid.is_some() || data.provider_data.snaptrade.is_some())
 }
 
 /// A retained copy's state as its change log holds it, read from a scratch copy in `directory`
@@ -400,9 +443,7 @@ fn load_database(path: &Path) -> Result<(Database, FinanceState), String> {
 /// Brief can still open.
 fn read_backup(path: &Path, directory: &Path) -> Result<FinanceState, String> {
     Database::validate_backup(path)?;
-    let scratch = backup::Scratch::new(
-        directory.join(format!("finance-state.{}.candidate", uuid::Uuid::new_v4())),
-    );
+    let scratch = generations::scratch(directory);
     Database::copy_backup(path, scratch.path())?;
     let database = Database::open(scratch.path())?;
     let (data, _) = change::authoritative(&database)?;
@@ -450,6 +491,15 @@ impl Storage {
             .saved_summary(crate::summary::saved::scope(ticker), start)
     }
 
+    /// The summary of `ticker` (or the portfolio) saved most recently, for any period start.
+    pub fn latest_summary(
+        &self,
+        ticker: Option<&str>,
+    ) -> Result<Option<crate::database::SavedSummary>, String> {
+        self.database
+            .latest_summary(crate::summary::saved::scope(ticker))
+    }
+
     /// Saves a summary in place of the one before for its scope and period start. A recovered
     /// copy is read-only, so nothing is saved while recovering.
     pub fn save_summary(
@@ -477,42 +527,6 @@ impl Storage {
     /// The saved finance settings.
     pub fn settings(&self) -> &crate::settings::FinanceSettings {
         &self.data.settings
-    }
-
-    /// The research log, newest first, and what each rule source said when last read.
-    pub fn research(
-        &self,
-    ) -> Result<
-        (
-            Vec<crate::research::Entry>,
-            Vec<crate::research::SourceCheck>,
-        ),
-        String,
-    > {
-        Ok((
-            self.database.research_log()?,
-            self.database.source_checks()?,
-        ))
-    }
-
-    /// Logs a research query before it runs; results, not edits, so the revision is unchanged.
-    pub fn begin_research(&self, entry: &crate::research::Entry) -> Result<(), String> {
-        self.ensure_writable()?;
-        self.database.begin_research(entry)
-    }
-
-    pub fn finish_research(&self, entry: &crate::research::Entry) -> Result<(), String> {
-        self.ensure_writable()?;
-        self.database.finish_research(entry)
-    }
-
-    pub fn source_check(&self, url: &str) -> Result<Option<crate::research::SourceCheck>, String> {
-        self.database.source_check(url)
-    }
-
-    pub fn save_source_check(&self, check: &crate::research::SourceCheck) -> Result<(), String> {
-        self.ensure_writable()?;
-        self.database.save_source_check(check)
     }
 
     /// How often the layered model's thresholds fired over the latest year of saved sessions.
@@ -545,6 +559,17 @@ impl Storage {
     }
 
     /// The annotation-aware snapshot and its insights, as Rust reads them.
+    /// The store behind `mutex`, even after a panic poisoned it. Writes are transactions that a
+    /// panic rolls back, so only the derived view could be stale; it is derived again.
+    pub(crate) fn unpoisoned(mutex: &std::sync::Mutex<Self>) -> std::sync::MutexGuard<'_, Self> {
+        mutex.lock().unwrap_or_else(|poisoned| {
+            mutex.clear_poison();
+            let storage = poisoned.into_inner();
+            storage.view.take();
+            storage
+        })
+    }
+
     pub fn read_view(&self) -> Result<std::sync::Arc<crate::insights::View>, String> {
         self.view(|cached| cached.view.clone())
     }
@@ -552,19 +577,22 @@ impl Storage {
     /// Deriving the view is the expensive part of every read, so it is reused until saved
     /// data or the quarter hour changes.
     fn view<T>(&self, read: impl FnOnce(&CachedView) -> T) -> Result<T, String> {
-        let key = self.view_key()?;
+        // One read of the travel events, so the key names the events the view is derived from.
+        let travel = crate::event_calendar::travel();
+        let key = self.view_key(travel.generation)?;
         let fresh = self
             .view
             .borrow()
             .as_ref()
             .is_some_and(|view| view.key == key);
         if !fresh {
-            let (view, json) = self.derive_snapshot()?;
+            let (view, json) = self.derive_snapshot(&travel.events)?;
             *self.view.borrow_mut() = Some(CachedView {
                 key,
                 view: std::sync::Arc::new(view),
                 json,
                 graph: None,
+                graph_key: std::cell::OnceCell::new(),
             });
         }
         let view = self.view.borrow();
@@ -573,47 +601,61 @@ impl Storage {
         ))
     }
 
-    /// The object graph of the current view. Building it also saves it to the graph's tables,
-    /// which the readers of single objects use.
+    /// The object graph of the current view, built once per view and never saved.
     pub fn graph(&self) -> Result<std::sync::Arc<crate::objects::Graph>, String> {
         if let Some(graph) = self.view(|cached| cached.graph.clone())? {
             return Ok(graph);
         }
         let view = self.read_view()?;
         let graph = std::sync::Arc::new(crate::objects::graph(&self.data, &view));
-        let hash = graph.hash()?;
-        // A failed save leaves the tables as they were; the next read compares and retries.
-        if self.database.graph_hash().ok().flatten() != Some(hash.clone()) {
-            let _ = self.database.write_graph(&graph, &hash);
-        }
         if let Some(cached) = self.view.borrow_mut().as_mut() {
             cached.graph = Some(graph.clone());
         }
         Ok(graph)
     }
 
-    /// One object with its links and facts, read from the graph's tables. Every read compares
-    /// the object with the graph built from the view; tables that differ (a save that failed)
-    /// are rewritten first, so a reader never sees them drift.
+    /// The current graph's hash, which says whether search's index still holds it: one
+    /// serialization per view, and none until search asks.
+    pub fn graph_key(&self) -> Result<String, String> {
+        let graph = self.graph()?;
+        let view = self.view.borrow();
+        let cached = view.as_ref().ok_or("The derived view is unavailable")?;
+        if let Some(key) = cached.graph_key.get() {
+            return Ok(key.clone());
+        }
+        let key = graph.hash()?;
+        Ok(cached.graph_key.get_or_init(|| key).clone())
+    }
+
+    /// One object with its links and facts, from the current graph.
     pub fn object(&self, id: &str) -> Result<Option<crate::objects::Detail>, String> {
         let graph = self.graph()?;
-        let built = graph.objects.iter().find(|candidate| candidate.id == id);
-        if self.database.graph_object(id)?.as_ref() != built {
-            self.database.write_graph(&graph, &graph.hash()?)?;
-        }
-        let Some(object) = self.database.graph_object(id)? else {
+        let Some(object) = graph.objects.iter().find(|candidate| candidate.id == id) else {
             return Ok(None);
         };
+        let mut facts = graph
+            .facts
+            .iter()
+            .filter(|fact| fact.subject == id)
+            .cloned()
+            .collect::<Vec<_>>();
+        facts.sort_by(|left, right| left.predicate.cmp(&right.predicate));
         Ok(Some(crate::objects::Detail {
-            links: self.database.graph_links(id)?,
-            facts: self.database.graph_facts(Some(id))?,
-            provider: crate::objects::provider_record(&self.data, &object),
-            object,
+            // Sorted and unique already.
+            links: graph
+                .links
+                .iter()
+                .filter(|link| link.from == id || link.to == id)
+                .cloned()
+                .collect(),
+            facts,
+            sources: crate::objects::source_records(&self.data, object),
+            object: object.clone(),
         }))
     }
 
     /// Identifies everything a derived view is computed from, with the clock to the quarter hour.
-    fn view_key(&self) -> Result<u64, String> {
+    fn view_key(&self, travel_generation: u64) -> Result<u64, String> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.data.revision.hash(&mut hasher);
@@ -629,6 +671,8 @@ impl Storage {
             .hash(&mut hasher);
         // Merchant names embedded since the last view change category suggestions.
         self.merchant_embeddings.generation().hash(&mut hasher);
+        // A flight or stay added to the calendar changes trips.
+        travel_generation.hash(&mut hasher);
         serde_json::to_vec(&(
             &self.data.annotations,
             &self.data.settings,
@@ -642,7 +686,10 @@ impl Storage {
 
     /// The committed snapshot with saved edits applied and its insights derived, as the
     /// renderer reads it.
-    fn derive_snapshot(&self) -> Result<(crate::insights::View, Value), String> {
+    fn derive_snapshot(
+        &self,
+        travel: &[crate::event_calendar::Event],
+    ) -> Result<(crate::insights::View, Value), String> {
         let searches = crate::places::cache::read(&self.places_path);
         // Similar merchants come from vectors already in search's cache; names not embedded yet
         // are embedded in the background, and the view after that job reads them.
@@ -652,6 +699,7 @@ impl Storage {
             self.recovery.clone(),
             &searches,
             Some(&embedder),
+            travel,
             chrono::Utc::now(),
             &crate::insights::calendar::LocalZone,
         );
@@ -665,16 +713,22 @@ impl Storage {
         self.places_path.with_file_name("embeddings.sqlite3")
     }
 
-    /// Replaces durable finance settings. An import only fills values that are still unset.
+    /// Replaces durable finance settings. An import only fills values that are still unset. A
+    /// save may clear the Brief calendar's id but never set another: only
+    /// `save_calendar_id` points sync at a calendar, so the webview can't aim Brief's writes at
+    /// a calendar of the user's.
     pub fn save_settings(
         &mut self,
-        settings: crate::settings::FinanceSettings,
+        mut settings: crate::settings::FinanceSettings,
         importing: bool,
     ) -> Result<Value, String> {
         if self.recovery.is_some() && importing {
             return self.snapshot();
         }
         self.ensure_writable()?;
+        settings.calendar_id = settings
+            .calendar_id
+            .and(self.data.settings.calendar_id.clone());
         let settings =
             crate::settings::within_review_limit(settings, &self.data.snapshot.transactions)
                 .normalized()?;
@@ -683,11 +737,24 @@ impl Storage {
         } else {
             settings
         };
+        self.replace_settings(next)?;
+        self.snapshot()
+    }
+
+    /// Points calendar sync at the Brief calendar EventKit found or made.
+    pub fn save_calendar_id(&mut self, id: String) -> Result<(), String> {
+        self.ensure_writable()?;
+        let mut next = self.data.settings.clone();
+        next.calendar_id = Some(id);
+        self.replace_settings(next.normalized()?)
+    }
+
+    fn replace_settings(&mut self, next: crate::settings::FinanceSettings) -> Result<(), String> {
         if next != self.data.settings {
             self.backup_before_edit()?;
             self.record(change::Change::Settings(Box::new(next)))?;
         }
-        self.snapshot()
+        Ok(())
     }
 
     /// Saves what Wallet held when read, or clears it, and projects saved provider data again.
@@ -738,20 +805,25 @@ impl Storage {
         let next = change::apply(&self.data, &change)?;
         self.database.commit(&next, &change)?;
         self.data = next;
+        #[cfg(test)]
+        self.assert_tables_match_log();
         Ok(())
     }
 
+    /// Every test that writes through `Storage` fails if the saved tables read back to a state
+    /// other than the one the log recorded.
+    #[cfg(test)]
+    fn assert_tables_match_log(&self) {
+        let saved = self.database.load().unwrap().unwrap();
+        assert_eq!(
+            Some(change::state_hash(&saved).unwrap()),
+            self.database.logged_state().unwrap(),
+            "the saved tables read back to another state than the log recorded"
+        );
+    }
+
     pub fn upgrade_projection(&mut self) -> Result<bool, String> {
-        if self.recovery.is_some()
-            || self.pending.is_some()
-            || self
-                .data
-                .snapshot
-                .calculation_version
-                .is_some_and(|version| version >= crate::financial_engine::CALCULATION_VERSION)
-            || (self.data.provider_data.plaid.is_none()
-                && self.data.provider_data.snaptrade.is_none())
-        {
+        if self.recovery.is_some() || self.pending.is_some() || !projection_outdated(&self.data) {
             return Ok(false);
         }
         // Replay starts from here: earlier changes would project differently under this code.
@@ -798,7 +870,7 @@ impl Storage {
     pub fn new(directory: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         protect_directory(&directory)?;
-        let lock_path = directory.join("finance-state.lock");
+        let lock_path = directory.join(generations::LOCK);
         let process_lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -810,8 +882,9 @@ impl Storage {
         process_lock.try_lock().map_err(|error| {
             format!("Cannot lock financial data; another Brief instance may be open: {error}")
         })?;
-        let path = directory.join("finance-state.sqlite3");
-        let backup_path = directory.join("finance-state.backup.sqlite3");
+        generations::sweep(&directory);
+        let path = directory.join(generations::LIVE);
+        let backup_path = directory.join(generations::ROLLING);
         let existing = path.exists();
         let legacy_present = LEGACY_FINANCE_FILES
             .iter()
@@ -846,10 +919,13 @@ impl Storage {
                 .map(|state| (error.clone(), state)),
             _ => None,
         };
+        let mut recovery_source = None;
         let (database, data, recovery) = match loaded {
             Ok((database, data)) => (database, data, None),
             Err(_) if not_copied.is_some() => {
                 let (error, state) = not_copied.expect("checked");
+                // Restoring installs the database itself, upgraded, with its log.
+                recovery_source = Some(path.clone());
                 (
                     Database::open(Path::new(":memory:"))?,
                     state,
@@ -870,9 +946,9 @@ impl Storage {
                 let backup = generations::candidates(&directory)
                     .into_iter()
                     .find_map(|candidate| {
-                        read_backup(&candidate.path, &directory)
-                            .ok()
-                            .map(|state| (candidate.label, state))
+                        let state = read_backup(&candidate.path, &directory).ok()?;
+                        recovery_source = Some(candidate.path);
+                        Some((candidate.label, state))
                     })
                     .or_else(|| {
                         read(&directory.join("finance-state.backup.json"))
@@ -916,6 +992,7 @@ impl Storage {
             data,
             pending: None,
             recovery,
+            recovery_source,
             edit_backup: None,
             view: std::cell::RefCell::new(None),
             places_path: directory.join("places.sqlite3"),
@@ -928,6 +1005,10 @@ impl Storage {
         };
         // A failure here is retried before the next write.
         let _ = storage.begin_log();
+        if storage.recovery.is_none() {
+            // A failure leaves the tables for the next launch.
+            let _ = storage.move_restored_originals();
+        }
         Ok(storage)
     }
 
@@ -995,6 +1076,7 @@ impl Storage {
             id: id.into(),
             started_at: started_at.into(),
             revision,
+            inputs: projection_inputs(&self.data),
             refresh,
             diagnostics,
             expires: Instant::now() + Duration::from_secs(120),
@@ -1012,6 +1094,7 @@ impl Storage {
             .filter(|pending| {
                 pending.id == id
                     && pending.revision == self.data.revision
+                    && pending.inputs == projection_inputs(&self.data)
                     && pending.expires > Instant::now()
             })
             .ok_or_else(|| {
@@ -1042,6 +1125,8 @@ impl Storage {
         let (id, started_at) = (pending.id.clone(), pending.started_at.clone());
         self.data = next;
         self.pending = None;
+        #[cfg(test)]
+        self.assert_tables_match_log();
         let snapshot = self.snapshot();
         details.snapshot_bytes = snapshot
             .as_ref()

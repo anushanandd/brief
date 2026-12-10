@@ -18,9 +18,13 @@ fn apply(
         .map(|row| serde_json::from_value::<Transaction>(row.clone()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "Invalid saved transaction")?;
-    let names = accounts
-        .iter()
-        .filter_map(|account| Some((account["id"].as_str()?, account["name"].as_str()?)));
+    let names = accounts.iter().filter_map(|account| {
+        Some((
+            account["id"].as_str()?,
+            account["name"].as_str()?,
+            account["type"].as_str().unwrap_or_default(),
+        ))
+    });
     super::apply(&mut transactions, names, annotations, &Catalog::example());
     for (row, transaction) in rows.iter_mut().zip(&transactions) {
         *row = serde_json::to_value(transaction).map_err(|error| error.to_string())?;
@@ -164,6 +168,199 @@ fn financial_policy_handles_overrides_signs_and_reimbursements() {
 }
 
 #[test]
+fn a_chosen_category_decides_spending_whatever_the_merchant_is_called() {
+    let mut values = [
+        ("rent", "Online Payment To Example Landlord", "Rent"),
+        ("phone", "Example Wireless Autopay", "Utilities"),
+        ("gym", "ACH Debit Example Gym", "Personal Care"),
+        ("sent", "Example Wire Transfer", "Transfer"),
+    ]
+    .map(|(id, merchant, _)| {
+        let mut value = serde_json::to_value(transaction(merchant, "Other", -100.0)).unwrap();
+        value["id"] = id.into();
+        value
+    })
+    .to_vec();
+    let annotations = [
+        ("rent", "Rent"),
+        ("phone", "Utilities"),
+        ("gym", "Personal Care"),
+        ("sent", "Transfer"),
+    ]
+    .into_iter()
+    .map(|(id, category)| (id.to_owned(), chose(category)))
+    .collect();
+    apply(&mut values, &[], &annotations).unwrap();
+    for value in &values[..3] {
+        assert_eq!(
+            value["classification"]["kind"], "expense",
+            "{}",
+            value["id"]
+        );
+        assert_eq!(value["classification"]["spending"], true, "{}", value["id"]);
+    }
+    assert_eq!(values[3]["classification"]["kind"], "transfer");
+    assert_eq!(values[3]["classification"]["spending"], false);
+
+    // A suggestion is chosen for you, so it too is read by its own name.
+    let mut transactions = ["a", "b", "c"].map(|id| {
+        let mut t = purchase(id, "Example Autopay", "Shopping", "2026-09-01");
+        t.category_detail = Some("GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE".into());
+        t
+    });
+    let result = suggest(
+        &mut transactions,
+        &[("a", "Utilities"), ("b", "Utilities")],
+        &[],
+        None,
+    );
+    assert_eq!(
+        result[2],
+        ("c".into(), "Utilities".into(), CategorySource::Suggested)
+    );
+    assert!(transactions[2].classification.as_ref().unwrap().spending);
+}
+
+#[test]
+fn spending_is_never_a_transfer() {
+    let mut values = [
+        ("ach", "ACH Debit Example", "Other"),
+        ("wire", "Wire Out Example", "Other"),
+        ("autopay", "Example Wireless Autopay", "Utilities"),
+        ("chosen", "Example Store", "Shopping"),
+    ]
+    .map(|(id, merchant, category)| {
+        let mut value = serde_json::to_value(transaction(merchant, category, -100.0)).unwrap();
+        value["id"] = id.into();
+        value
+    })
+    .to_vec();
+    let annotations = BTreeMap::from([("chosen".to_owned(), chose("Credit Card Payment"))]);
+    apply(&mut values, &[], &annotations).unwrap();
+    for value in &values {
+        let classification = &value["classification"];
+        assert!(
+            !(classification["spending"] == true && classification["kind"] == "transfer"),
+            "{}",
+            value["id"]
+        );
+    }
+    assert_eq!(values[0]["classification"]["kind"], "expense");
+    assert_eq!(values[3]["classification"]["kind"], "transfer");
+}
+
+#[test]
+fn an_other_payback_leaves_your_share_at_the_purchase_amount() {
+    let share = |annotations: &[(&str, Annotation)]| {
+        let mut transactions = vec![
+            purchase("tickets", "Example Theater", "Entertainment", "2026-09-10"),
+            transaction("Zelle from Example Friend", "Transfer In", 50.0),
+            transaction("Zelle from Example Cousin", "Transfer In", 30.0),
+        ];
+        transactions[0].amount = -150.0;
+        transactions[1].id = "friend".into();
+        transactions[2].id = "cousin".into();
+        let annotations = annotations
+            .iter()
+            .map(|(id, annotation)| ((*id).to_owned(), annotation.clone()))
+            .collect();
+        super::apply(&mut transactions, [], &annotations, &Catalog::example());
+        your_shares(&mut transactions);
+        transactions[0].your_share
+    };
+    let repays = |other: bool| Annotation {
+        refund_of: Some("tickets".into()),
+        other: other.then_some(true),
+        ..Default::default()
+    };
+    assert_eq!(share(&[]), None);
+    assert_eq!(
+        share(&[("friend", repays(false)), ("cousin", repays(false))]),
+        Some(-70.0)
+    );
+    // A payback marked someone else's never left your spending, so your share is the purchase.
+    assert_eq!(share(&[("cousin", repays(true))]), Some(-150.0));
+    // A purchase made for someone else is none of yours.
+    let theirs = Annotation {
+        other: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        share(&[("tickets", theirs), ("friend", repays(false))]),
+        None
+    );
+}
+
+#[test]
+fn an_unpaired_ach_debit_is_spending() {
+    let read = |merchant: &str, amount: f64| {
+        let mut values =
+            vec![serde_json::to_value(transaction(merchant, "Other", amount)).unwrap()];
+        values[0]["accountId"] = "plaid:checking".into();
+        apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+        let classification = &values[0]["classification"];
+        (
+            classification["kind"].as_str().unwrap().to_owned(),
+            classification["spending"].as_bool().unwrap(),
+        )
+    };
+    // These words say how the money moved, not what it paid for.
+    for merchant in [
+        "ACH DEBIT EXAMPLE ELECTRIC",
+        "Wire Out Example",
+        "Example Wireless Autopay",
+        "Example Water Bill Payment",
+    ] {
+        assert_eq!(
+            read(merchant, -100.0),
+            ("expense".into(), true),
+            "{merchant}"
+        );
+    }
+    // These say what it was.
+    for merchant in [
+        "Online Transfer To Example",
+        "Credit Card Payment Example",
+        "Loan Payment Example",
+    ] {
+        assert_eq!(
+            read(merchant, -100.0),
+            ("transfer".into(), false),
+            "{merchant}"
+        );
+    }
+    // Money in by ACH is a transfer, as it was.
+    assert_eq!(
+        read("ACH CREDIT EXAMPLE", 100.0),
+        ("transfer".into(), false)
+    );
+}
+
+#[test]
+fn an_ach_debit_that_meets_its_other_leg_is_a_transfer() {
+    let mut values = vec![
+        filed("sent", "plaid:checking", "2026-09-01", -300.0, "Other", ""),
+        filed("arrived", "plaid:savings", "2026-09-02", 300.0, "Other", ""),
+    ];
+    values[0]["merchant"] = "ACH DEBIT EXAMPLE SAVINGS".into();
+    values[1]["merchant"] = "ACH CREDIT EXAMPLE CHECKING".into();
+    apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+    for value in &values {
+        assert_eq!(
+            value["classification"]["kind"], "transfer",
+            "{}",
+            value["id"]
+        );
+        assert_eq!(
+            value["classification"]["spending"], false,
+            "{}",
+            value["id"]
+        );
+    }
+    assert_eq!(values[0]["transferPairId"], "arrived");
+}
+
+#[test]
 fn payment_app_outflows_are_spending_unless_recategorized() {
     // The engine already files Plaid's payment-app outflows under the people category;
     // a Zelle payment Plaid calls an account transfer is converted here.
@@ -200,6 +397,156 @@ fn payment_app_outflows_are_spending_unless_recategorized() {
     )]);
     apply(&mut manual, &[], &annotations).unwrap();
     assert_eq!(manual[0]["classification"]["kind"], "transfer");
+}
+
+/// `pair_transfers` as it was before legs were bucketed by amount: every leg against every leg.
+fn pair_transfers_pairwise(transactions: &mut [Transaction], types: &BTreeMap<&str, &str>) {
+    for t in transactions.iter_mut() {
+        t.transfer_pair_id = None;
+    }
+    let mut legs = transactions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, t)| leg(index, t, types))
+        .collect::<Vec<_>>();
+    legs.sort_by(|left, right| {
+        (left.date, &transactions[left.index].id).cmp(&(right.date, &transactions[right.index].id))
+    });
+    let mut paired = vec![false; legs.len()];
+    let mut pairs = Vec::new();
+    for mixed in [false, true] {
+        for out in 0..legs.len() {
+            if paired[out] || legs[out].cents > 0 {
+                continue;
+            }
+            let Some(into) = (0..legs.len())
+                .filter(|&into| {
+                    !paired[into]
+                        && legs[into].cents == -legs[out].cents
+                        && legs[out].pairs_with(&legs[into], mixed)
+                })
+                .min_by_key(|&into| (legs[into].date - legs[out].date).num_days().abs())
+            else {
+                continue;
+            };
+            paired[out] = true;
+            paired[into] = true;
+            pairs.push((out, into));
+        }
+    }
+    for (out, into) in pairs {
+        let (sent, arrived) = (legs[out].index, legs[into].index);
+        transactions[sent].transfer_pair_id = Some(transactions[arrived].id.clone());
+        transactions[arrived].transfer_pair_id = Some(transactions[sent].id.clone());
+        let (filed, transfer) = match (legs[out].transfer, legs[into].transfer) {
+            (true, false) => (arrived, sent),
+            (false, true) => (sent, arrived),
+            _ => continue,
+        };
+        let category = transactions[transfer].category.clone();
+        let leg = &mut transactions[filed];
+        if leg.provider_category.is_none() {
+            leg.provider_category = Some(leg.category.clone());
+        }
+        leg.category = category;
+        leg.subcategory = None;
+        if let Some(classification) = leg.classification.as_mut() {
+            classification.kind = Kind::Transfer;
+            classification.mark = Mark::Transfer;
+            classification.spending = false;
+        }
+    }
+}
+
+#[test]
+fn transfers_pair_as_the_pairwise_scan_paired_them() {
+    // splitmix64, as `synthetic.rs` seeds its life.
+    let mut state = 0x5EED_u64;
+    let mut below = |bound: u64| {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) % bound
+    };
+    let accounts = [
+        "plaid:checking",
+        "plaid:savings",
+        "plaid:card",
+        "snaptrade:brokerage",
+    ];
+    let kinds = [
+        Kind::Transfer,
+        Kind::Transfer,
+        Kind::Income,
+        Kind::Expense,
+        Kind::Other,
+        Kind::Reimbursement,
+    ];
+    let categories = [
+        "Transfer",
+        "Income",
+        "Loan Payments",
+        PEOPLE_CATEGORY,
+        "Shops",
+    ];
+    let sources = [
+        Some(CategorySource::Provider),
+        Some(CategorySource::Provider),
+        Some(CategorySource::Manual),
+        None,
+    ];
+    let (mut pairs, mut refiled) = (0, 0);
+    for _ in 0..20 {
+        let mut legs = (0..300)
+            .map(|index| {
+                let amount = [25.0, 50.0, 100.0, 250.0][below(4) as usize]
+                    * if below(2) == 0 { 1.0 } else { -1.0 };
+                let mut t = transaction("Synthetic", categories[below(5) as usize], amount);
+                t.id = format!("leg-{:03}", below(1000));
+                t.account_id = (below(20) != 0).then(|| accounts[below(4) as usize].into());
+                t.date = format!("2026-09-{:02}", 1 + below(28));
+                t.posted_on = (below(4) == 0).then(|| format!("2026-09-{:02}", 1 + below(28)));
+                t.pending = below(15) == 0;
+                t.other = below(20) == 0;
+                t.category_source = sources[below(4) as usize];
+                t.category_detail = (below(15) == 0).then(|| "TRANSFER_IN_FROM_APPS".into());
+                t.provider_category = (below(3) == 0).then(|| "Provider".into());
+                t.subcategory = Some("Sub".into());
+                t.transfer_pair_id = (index % 7 == 0).then(|| "stale".into());
+                t.classification = Some(Classification {
+                    mark: if below(8) == 0 {
+                        Mark::Cash
+                    } else {
+                        Mark::Payment
+                    },
+                    kind: kinds[below(6) as usize].clone(),
+                    spending: true,
+                    credit: false,
+                    zelle: below(20) == 0,
+                    others_spending: false,
+                });
+                t
+            })
+            .collect::<Vec<_>>();
+        let types = BTreeMap::from([("plaid:card", "credit")]);
+        let mut expected = legs.clone();
+        pair_transfers_pairwise(&mut expected, &types);
+        pair_transfers(&mut legs, &types);
+        assert_eq!(
+            serde_json::to_value(&legs).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+        pairs += expected
+            .iter()
+            .filter(|t| t.transfer_pair_id.is_some())
+            .count();
+        refiled += expected.iter().filter(|t| t.subcategory.is_none()).count();
+    }
+    assert!(
+        pairs > 200 && refiled > 20,
+        "{pairs} paired, {refiled} refiled"
+    );
 }
 
 #[test]
@@ -295,6 +642,138 @@ fn an_own_transfer_filed_as_income_or_spending_is_a_transfer() {
     apply(&mut ruled, &[], &annotations).unwrap();
     assert_eq!(ruled[1]["classification"]["kind"], "income");
     assert!(ruled[1].get("transferPairId").is_none());
+}
+
+/// A posted row on `account`, filed by the provider under `category` and Plaid's `code`.
+fn filed(id: &str, account: &str, date: &str, amount: f64, category: &str, code: &str) -> Value {
+    let mut t = transaction("Example", category, amount);
+    t.category_detail = (!code.is_empty()).then(|| code.into());
+    let mut value = serde_json::to_value(t).unwrap();
+    value["id"] = id.into();
+    value["accountId"] = account.into();
+    value["date"] = date.into();
+    value
+}
+
+fn accounts() -> Vec<Value> {
+    [
+        ("plaid:checking", "checking"),
+        ("plaid:savings", "savings"),
+        ("plaid:card", "credit"),
+    ]
+    .map(|(id, kind)| json!({"id": id, "name": id, "type": kind}))
+    .to_vec()
+}
+
+#[test]
+fn an_unrelated_purchase_and_deposit_of_one_amount_do_not_pair() {
+    let deposit = || {
+        filed(
+            "deposit",
+            "plaid:checking",
+            "2026-09-01",
+            200.0,
+            "Transfers",
+            "TRANSFER_IN_DEPOSIT",
+        )
+    };
+    let mut named = filed(
+        "store",
+        "plaid:savings",
+        "2026-09-03",
+        -200.0,
+        "Shopping",
+        "GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE",
+    );
+    named["merchantEntityId"] = "example-store".into();
+    let on_card = filed(
+        "card",
+        "plaid:card",
+        "2026-09-03",
+        -200.0,
+        "Shopping",
+        "GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE",
+    );
+    for purchase in [named, on_card] {
+        let mut values = vec![deposit(), purchase];
+        apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+        assert!(
+            values[0].get("transferPairId").is_none(),
+            "{}",
+            values[1]["id"]
+        );
+        assert_eq!(values[1]["classification"]["kind"], "expense");
+        assert_eq!(values[1]["classification"]["spending"], true);
+    }
+}
+
+#[test]
+fn a_card_refund_never_pairs_with_a_transfer_out() {
+    let refund = || {
+        let mut value = filed(
+            "refund",
+            "plaid:card",
+            "2026-09-02",
+            50.0,
+            "Shopping",
+            "GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE",
+        );
+        value["merchant"] = "Example Store Refund".into();
+        value
+    };
+    let mut values = vec![
+        refund(),
+        filed(
+            "sent",
+            "plaid:checking",
+            "2026-09-01",
+            -50.0,
+            "Transfers",
+            "TRANSFER_OUT_ACCOUNT_TRANSFER",
+        ),
+    ];
+    apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+    assert!(values[0].get("transferPairId").is_none());
+    assert_eq!(values[0]["classification"]["mark"], "refund");
+    // A card's inflow the provider filed elsewhere still receives a card payment.
+    let mut values = vec![
+        refund(),
+        filed(
+            "paid",
+            "plaid:checking",
+            "2026-09-01",
+            -50.0,
+            "Loan Payments",
+            "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT",
+        ),
+    ];
+    apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+    assert_eq!(values[0]["transferPairId"], "paid");
+}
+
+#[test]
+fn a_paycheck_never_pairs() {
+    let mut values = vec![
+        filed(
+            "paycheck",
+            "plaid:checking",
+            "2026-09-01",
+            1_000.0,
+            "Income",
+            "INCOME_WAGES",
+        ),
+        filed(
+            "sent",
+            "plaid:savings",
+            "2026-09-01",
+            -1_000.0,
+            "Transfers",
+            "TRANSFER_OUT_ACCOUNT_TRANSFER",
+        ),
+    ];
+    apply(&mut values, &accounts(), &BTreeMap::new()).unwrap();
+    assert!(values[0].get("transferPairId").is_none());
+    assert_eq!(values[0]["classification"]["kind"], "income");
 }
 
 #[test]
@@ -522,6 +1001,52 @@ fn plaid_codes_decide_meaning_and_labels_follow_the_category() {
     apply(&mut values, &[], &annotations).unwrap();
     assert!(values[0].get("subcategory").is_none());
     assert_eq!(values[0]["classification"]["kind"], "expense");
+}
+
+#[test]
+fn a_tax_refund_is_tax_coming_back_not_income_or_spending() {
+    let refund = |merchant: &str, category: &str, detail: Option<&str>| {
+        let mut t = transaction(merchant, category, 500.0);
+        t.category_detail = detail.map(str::to_owned);
+        let classified = classify(&t);
+        (
+            classified.mark,
+            classified.kind,
+            classified.spending,
+            classified.credit,
+        )
+    };
+    let tax_refund = (Mark::Refund, Kind::Tax, false, false);
+    // Plaid's code, and the category it now maps to.
+    assert_eq!(
+        crate::financial_engine::categories::categorize("INCOME", Some("INCOME_TAX_REFUND"), None)
+            .category,
+        "Taxes"
+    );
+    assert_eq!(
+        refund("Example Refund", "Taxes", Some("INCOME_TAX_REFUND")),
+        tax_refund
+    );
+    // Untagged deposits, federal and state, by their descriptors.
+    for merchant in [
+        "IRS TREAS 310 TAX REF",
+        "EXAMPLE STATE TAX RFD",
+        "Example Dept of Revenue Tax Refund",
+    ] {
+        assert_eq!(refund(merchant, "Income", None), tax_refund, "{merchant}");
+        assert_eq!(
+            refund(merchant, "Transfer In", None),
+            tax_refund,
+            "{merchant}"
+        );
+    }
+    // Other deposits keep their meaning.
+    assert_eq!(refund("Example Payroll", "Income", None).1, Kind::Income);
+    // A store's sales-tax refund is a purchase refund.
+    assert_eq!(
+        refund("EXAMPLE STORE SALES TAX REFUND", "Shops", None),
+        refund("EXAMPLE STORE REFUND", "Shops", None)
+    );
 }
 
 #[test]
@@ -972,4 +1497,64 @@ fn similar_merchants_vote_only_where_the_merchant_has_no_history_of_its_own() {
             Some(&Names)
         ),
     );
+}
+
+#[test]
+fn reading_committed_rows_gives_what_reading_the_providers_rows_gives() {
+    // A refresh commits the policy's output, and every read applies the policy again.
+    let row = |id: &str, account: &str, amount: f64, category: &str, code: &str| {
+        let mut value = serde_json::to_value(transaction("Example", category, amount)).unwrap();
+        value["id"] = id.into();
+        value["accountId"] = account.into();
+        value["categoryDetail"] = code.into();
+        value
+    };
+    let mut zelle = row(
+        "zelle",
+        "plaid:checking",
+        -60.0,
+        "Transfers",
+        "TRANSFER_OUT_ACCOUNT_TRANSFER",
+    );
+    zelle["description"] = "Zelle payment to Example".into();
+    let raw = vec![
+        zelle,
+        // Plaid filed this move out of brokerage cash as spending.
+        row(
+            "moved",
+            "plaid:brokerage-cash",
+            -400.0,
+            "Other",
+            "GENERAL_SERVICES_OTHER_GENERAL_SERVICES",
+        ),
+        row(
+            "received",
+            "plaid:checking",
+            400.0,
+            "Transfers",
+            "TRANSFER_IN_ACCOUNT_TRANSFER",
+        ),
+    ];
+    let mut committed = raw.clone();
+    apply(&mut committed, &[], &BTreeMap::new()).unwrap();
+    assert_eq!(committed[1]["category"], "Transfers");
+
+    let mut again = committed.clone();
+    apply(&mut again, &[], &BTreeMap::new()).unwrap();
+    assert_eq!(again, committed);
+
+    // Marking the arrival someone else's breaks the pair, so the filed leg is what Plaid said.
+    let edits = BTreeMap::from([(
+        "received".into(),
+        Annotation {
+            other: Some(true),
+            ..Default::default()
+        },
+    )]);
+    let (mut read, mut fresh) = (committed.clone(), raw.clone());
+    apply(&mut read, &[], &edits).unwrap();
+    apply(&mut fresh, &[], &edits).unwrap();
+    assert_eq!(read, fresh);
+    assert_eq!(read[1]["category"], "Other");
+    assert_eq!(read[0]["providerCategory"], "Transfers");
 }

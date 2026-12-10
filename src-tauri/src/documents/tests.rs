@@ -240,6 +240,38 @@ fn a_pay_statement_reads_both_columns_and_balances_to_net_pay() {
 }
 
 #[test]
+fn a_refund_on_a_statement_that_prints_deductions_positive() {
+    let reading = vision(vec![
+        line("EARNINGS STATEMENT", 0.5, 0.02, 0.3),
+        line("Check Date: 06/19/2026", 0.55, 0.1, 0.3),
+        line("Description Current Year-To-Date", 0.05, 0.2, 0.45),
+        line("Gross Pay 4,000.00 16,000.00", 0.05, 0.26, 0.45),
+        line("Federal Income Tax 500.00 2,000.00", 0.05, 0.31, 0.45),
+        line("Medical -25.00 300.00", 0.05, 0.33, 0.45),
+        line("Net Pay 3,525.00 13,700.00", 0.05, 0.52, 0.45),
+    ]);
+    let read = understand(&reading, "Payslip_2026-06-19.pdf");
+    let field = |key: &str| read.fields.iter().find(|field| field.key == key).unwrap();
+    assert_eq!(
+        (
+            field("federalWithholding").amount,
+            field("federalWithholding").ytd
+        ),
+        (Some(500.0), Some(2_000.0))
+    );
+    assert_eq!(
+        (field("pretaxBenefits").amount, field("pretaxBenefits").ytd),
+        (Some(-25.0), Some(300.0))
+    );
+    assert_eq!(read.checks.len(), 2);
+    assert!(
+        read.checks.iter().all(|check| check.passed),
+        "{:?}",
+        read.checks
+    );
+}
+
+#[test]
 fn a_bank_statement_becomes_rows_only_when_it_balances() {
     let text = |lines: &[&str]| Reading {
         pages: vec![Page {
@@ -453,4 +485,29 @@ fn reads_a_folder() {
             println!("    row {row}");
         }
     }
+}
+
+/// A deposit panel headed "Direct Deposit" beside the earnings table leaves the table readable.
+#[test]
+fn a_deposit_panel_beside_the_earnings_keeps_every_line() {
+    let mut reading = payslip();
+    for line in &mut reading.pages[0].lines {
+        if line.text == "Payment Method Amount" {
+            line.text = "Direct Deposit Amount".into();
+        }
+    }
+    let read = understand(&reading, "Payslip_2026-06-19.pdf");
+    let field = |key: &str| read.fields.iter().find(|field| field.key == key);
+    assert_eq!(field("gross").and_then(|f| f.amount), Some(4_000.0));
+    assert_eq!(
+        field("federalWithholding").and_then(|f| f.amount),
+        Some(500.0)
+    );
+    assert_eq!(field("stateWithholding").and_then(|f| f.ytd), Some(800.0));
+    assert_eq!(read.deposits.len(), 1);
+    assert!(
+        read.checks.iter().all(|check| check.passed),
+        "{:?}",
+        read.checks
+    );
 }

@@ -51,9 +51,8 @@ pub struct StatementCycle {
     pub liability: Option<CreditLiability>,
 }
 
-/// Posted autopay receipts on or before the reference day, one per date.
-pub fn autopays(transactions: &[&Transaction], reference: &str) -> Vec<Autopay> {
-    let reference_day = calendar::transaction_date(reference);
+/// Posted autopay receipts on or before `today`, one per date.
+pub fn autopays(transactions: &[&Transaction], today: NaiveDate) -> Vec<Autopay> {
     let mut payments = transactions
         .iter()
         .filter_map(|transaction| {
@@ -70,7 +69,7 @@ pub fn autopays(transactions: &[&Transaction], reference: &str) -> Vec<Autopay> 
                 },
             )
         })
-        .filter(|payment| reference_day.is_some_and(|day| payment.date <= day))
+        .filter(|payment| payment.date <= today)
         .collect::<Vec<_>>();
     payments.sort_by_key(|payment| payment.date);
     payments.dedup_by(|later, earlier| later.date == earlier.date);
@@ -118,8 +117,8 @@ struct AutopayEvidence {
 }
 
 /// Closing days observed from a stable autopay cadence, or `None` without consistent evidence.
-fn autopay_evidence(transactions: &[&Transaction], reference: &str) -> Option<AutopayEvidence> {
-    let dates = autopays(transactions, reference)
+fn autopay_evidence(transactions: &[&Transaction], today: NaiveDate) -> Option<AutopayEvidence> {
+    let dates = autopays(transactions, today)
         .into_iter()
         .map(|payment| payment.date)
         .collect::<Vec<_>>();
@@ -161,29 +160,26 @@ fn autopay_evidence(transactions: &[&Transaction], reference: &str) -> Option<Au
 }
 
 /// Closing dates inferred from a stable autopay cadence; empty without consistent evidence.
-pub fn autopay_boundaries(transactions: &[&Transaction], reference: &str) -> Vec<NaiveDate> {
-    let (Some(reference_day), Some(evidence)) = (
-        calendar::transaction_date(reference),
-        autopay_evidence(transactions, reference),
-    ) else {
+pub fn autopay_boundaries(transactions: &[&Transaction], today: NaiveDate) -> Vec<NaiveDate> {
+    let Some(evidence) = autopay_evidence(transactions, today) else {
         return Vec::new();
     };
     monthly_boundaries(
         transactions,
-        reference_day,
+        today,
         evidence.typical_day,
         &evidence.observed,
         evidence.first_close,
     )
 }
 
-/// The statement cycle for a card: issuer dates when reported, else autopay evidence.
+/// The statement cycle for a card as of the local day the snapshot was saved: issuer dates
+/// when reported, else autopay evidence.
 pub fn cycle(
     transactions: &[&Transaction],
-    reference: &str,
+    reference_day: NaiveDate,
     liability: Option<&CreditLiability>,
 ) -> Option<StatementCycle> {
-    let reference_day = calendar::transaction_date(reference)?;
     let issuer_close = liability
         .and_then(|liability| liability.last_statement_date.as_deref())
         .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
@@ -192,7 +188,7 @@ pub fn cycle(
         Some(close) => {
             // The issuer's latest closing date is exact and sets the usual day; older months
             // keep any closings observed from autopay evidence.
-            let mut observed = autopay_evidence(transactions, reference)
+            let mut observed = autopay_evidence(transactions, reference_day)
                 .map(|evidence| evidence.observed)
                 .unwrap_or_default();
             observed.insert((close.year(), close.month()), close);
@@ -203,7 +199,7 @@ pub fn cycle(
         }
         None => (
             StatementSource::Autopay,
-            autopay_boundaries(transactions, reference),
+            autopay_boundaries(transactions, reference_day),
         ),
     };
     if boundaries.is_empty() {
@@ -221,7 +217,7 @@ pub fn cycle(
             .find(|date| **date > reference_day)
             .copied(),
         boundaries,
-        autopays: autopays(transactions, reference),
+        autopays: autopays(transactions, reference_day),
         liability: liability.cloned(),
     })
 }

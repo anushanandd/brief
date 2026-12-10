@@ -2,8 +2,9 @@
 //! dividends, realized gains, and cash flow, each over a window and the accounts the person
 //! picks. A window is a chart period ending today, the same trailing days every chart and Home's
 //! recap mean by it, or a custom pair of days; each report sums its entries beside the window
-//! before, by group, by day, month, or year, and by account. The renderer only draws and lists
-//! what this returns.
+//! before, by group, by day, month, or year, and by account. A transaction counts on the day it
+//! was made, pending or posted, as Spending, the calendar, and Home's recap count it. The
+//! renderer only draws and lists what this returns.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::calendar::{self, Zone};
+use super::period_changes::Window;
 use super::View;
 use crate::finance_contract::Transaction;
 use crate::numeric::{from_minor, minor_units, round2};
@@ -53,6 +55,19 @@ pub enum Range {
     Quarter,
     Year,
     All,
+}
+
+impl Range {
+    fn window(self) -> Window {
+        match self {
+            Range::Day => Window::Day,
+            Range::Week => Window::Week,
+            Range::Month => Window::Month,
+            Range::Quarter => Window::Quarter,
+            Range::Year => Window::Year,
+            Range::All => Window::All,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -233,13 +248,9 @@ pub struct CashFlow {
     /// Income by the Income report's groups (payroll, payment apps, interest, a payer), and
     /// refunds that came to more than what they repaid in the window.
     pub sources: Vec<FlowItem>,
-    /// Spending by category, net of the refunds and reimbursements that repaid it, as Spending
+    /// Spending by category, fees and taxes included, net of what repaid it, as Home's recap
     /// counts it.
     pub purchases: Vec<FlowItem>,
-    /// Fees and taxes together, net of their refunds; none when they came to nothing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub charges: Option<FlowItem>,
     pub inflow: f64,
     pub outflow: f64,
     /// More went out than came in.
@@ -328,8 +339,6 @@ fn summary(chart: Chart, total: Option<f64>, previous: Option<f64>) -> ReportSum
 
 struct Reader<'a> {
     view: &'a View,
-    /// The snapshot's saved day as written, past which no entry is counted.
-    written: NaiveDate,
     window: ReportWindow,
 }
 
@@ -370,7 +379,7 @@ impl Reader<'_> {
                 })
                 .filter_map(|trade| {
                     let date = calendar::transaction_date(&trade.date)?;
-                    (date <= self.written).then(|| Entry {
+                    (date <= self.window.saved_end).then(|| Entry {
                         id: format!("trade:{}", trade.id),
                         date,
                         value: trade.estimated_realized_gain,
@@ -413,14 +422,11 @@ impl Reader<'_> {
             _ => snapshot
                 .transactions
                 .iter()
-                .filter(|transaction| {
-                    !transaction.pending
-                        && self.eligible(accounts, transaction.account_id.as_deref())
-                })
+                .filter(|transaction| self.eligible(accounts, transaction.account_id.as_deref()))
                 .filter_map(|transaction| {
-                    let date = calendar::transaction_date(transaction.posted_date())?;
+                    let date = calendar::transaction_date(&transaction.date)?;
                     let classification = transaction.classification.as_ref()?;
-                    if date > self.written {
+                    if date > self.window.saved_end {
                         return None;
                     }
                     let (value, group) = self.classify(chart, transaction, classification)?;
@@ -660,21 +666,19 @@ fn window(
     // Each period is the trailing days every chart and Home's recap mean by it
     // (`period_changes::WINDOWS`), so a figure opens on the report that sums it. A calendar
     // year, as Benefits reads, is a pair of custom days.
-    let start = request.from.unwrap_or_else(|| match range {
-        Range::All => snapshot
-            .transactions
-            .iter()
-            .map(|transaction| transaction.posted_date())
-            .chain(snapshot.trades.iter().map(|trade| trade.date.as_str()))
-            .filter_map(calendar::transaction_date)
-            .filter(|date| *date <= end)
-            .min()
-            .unwrap_or(end),
-        Range::Year => end - Duration::days(364),
-        Range::Day => end,
-        Range::Week => end - Duration::days(6),
-        Range::Quarter => end - Duration::days(89),
-        Range::Month => end - Duration::days(29),
+    let start = request.from.unwrap_or_else(|| {
+        range.window().first_day(end).unwrap_or_else(|| {
+            snapshot
+                .transactions
+                .iter()
+                // Card credits date each by the day the issuer counts it, which can be earlier.
+                .flat_map(|transaction| [transaction.date.as_str(), transaction.occurred_date()])
+                .chain(snapshot.trades.iter().map(|trade| trade.date.as_str()))
+                .filter_map(calendar::transaction_date)
+                .filter(|date| *date <= end)
+                .min()
+                .unwrap_or(end)
+        })
     });
     let days = (end - start).num_days() + 1;
     ReportWindow {
@@ -693,9 +697,10 @@ fn window(
 const FLOW_GROUPS: usize = 5;
 
 /// Where the money in `entries` came from and went. Income is grouped as the Income report
-/// groups it. Refunds and reimbursements reduce the category they repay, as Spending counts
-/// them; fee and tax refunds reduce fees and taxes; a group refunded below zero counts as money
-/// in. Values are in whole cents, so the surplus or shortfall equals the report's total.
+/// groups it. Purchases, fees and taxes are spending by category, and what repays them reduces
+/// the category, as Home's recap counts them (`recap::nets_spending`); a group refunded below
+/// zero counts as money in. Values are in whole cents, so the surplus or shortfall equals the
+/// report's total.
 fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
     let ids = entries
         .iter()
@@ -704,7 +709,6 @@ fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
     let mut income = Vec::<(String, FlowTransaction)>::new();
     // Money out is positive: a purchase adds to its category, and a refund takes away.
     let mut spending = Vec::<(String, FlowTransaction)>::new();
-    let mut charges = Vec::<(String, FlowTransaction)>::new();
     for transaction in &view.snapshot.transactions {
         let Some(classification) = transaction.classification.as_ref() else {
             continue;
@@ -712,7 +716,7 @@ fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
         if !ids.contains(format!("spending:{}", transaction.id).as_str()) {
             continue;
         }
-        let date = calendar::transaction_date(transaction.posted_date()).unwrap_or_default();
+        let date = calendar::transaction_date(&transaction.date).unwrap_or_default();
         let named = |fallback: &str| {
             Some(transaction.merchant.trim())
                 .filter(|merchant| !merchant.is_empty())
@@ -721,8 +725,29 @@ fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
                 .unwrap_or(fallback)
                 .to_owned()
         };
-        match classification.kind {
-            Kind::Income | Kind::Dividend | Kind::Interest => income.push((
+        if super::recap::nets_spending(transaction) {
+            for (index, (category, part)) in transaction.parts().into_iter().enumerate() {
+                spending.push((
+                    Some(category.trim())
+                        .filter(|category| !category.is_empty())
+                        .unwrap_or("Other")
+                        .to_owned(),
+                    FlowTransaction {
+                        id: if index == 0 {
+                            format!("purchase-transaction:{}", transaction.id)
+                        } else {
+                            format!("purchase-transaction:{}:{index}", transaction.id)
+                        },
+                        label: named("Purchase"),
+                        value: from_minor(-minor_units(part)),
+                        date,
+                    },
+                ));
+            }
+            continue;
+        }
+        if let Kind::Income | Kind::Dividend | Kind::Interest = classification.kind {
+            income.push((
                 income_group(transaction, &classification.mark, classification.zelle),
                 FlowTransaction {
                     id: format!("source-transaction:{}", transaction.id),
@@ -736,37 +761,7 @@ fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
                     value: from_minor(minor_units(transaction.amount)),
                     date,
                 },
-            )),
-            Kind::Expense | Kind::Reimbursement => {
-                for (index, (category, part)) in transaction.parts().into_iter().enumerate() {
-                    spending.push((
-                        Some(category.trim())
-                            .filter(|category| !category.is_empty())
-                            .unwrap_or("Other")
-                            .to_owned(),
-                        FlowTransaction {
-                            id: if index == 0 {
-                                format!("purchase-transaction:{}", transaction.id)
-                            } else {
-                                format!("purchase-transaction:{}:{index}", transaction.id)
-                            },
-                            label: named("Purchase"),
-                            value: from_minor(-minor_units(part)),
-                            date,
-                        },
-                    ));
-                }
-            }
-            Kind::Fee | Kind::Tax => charges.push((
-                "Fees and taxes".to_owned(),
-                FlowTransaction {
-                    id: format!("charge-transaction:{}", transaction.id),
-                    label: named("Charge"),
-                    value: from_minor(-minor_units(transaction.amount)),
-                    date,
-                },
-            )),
-            _ => {}
+            ));
         }
     }
     // What refunds left below nothing came in: each such group, its transactions turned to
@@ -794,18 +789,16 @@ fn cash_flow(view: &View, entries: &[Entry]) -> CashFlow {
             .collect::<Vec<_>>()
     };
     let purchases = out(flow_items(spending, "purchase"));
-    let charges = out(flow_items(charges, "charges")).pop();
     income.extend(refunded);
     let sources = folded(flow_items(income, "source"), "source", "Other income");
     let purchases = folded(purchases, "purchase", "Other categories");
     let cents =
         |items: &[FlowItem]| -> i64 { items.iter().map(|item| minor_units(item.value)).sum() };
     let inflow = cents(&sources);
-    let outflow = cents(&purchases) + charges.as_ref().map_or(0, |item| minor_units(item.value));
+    let outflow = cents(&purchases);
     CashFlow {
         sources,
         purchases,
-        charges,
         inflow: from_minor(inflow),
         outflow: from_minor(outflow),
         gap: from_minor((outflow - inflow).max(0)),
@@ -892,10 +885,8 @@ pub fn reports(
 ) -> Option<Reports> {
     let snapshot = &view.snapshot;
     let saved = calendar::calendar_date(&snapshot.updated_at, zone)?;
-    let written = calendar::transaction_date(&snapshot.updated_at)?;
     let reader = Reader {
         view,
-        written,
         window: window(view, request, today.max(saved), saved),
     };
     let accounts = request.accounts.as_deref();

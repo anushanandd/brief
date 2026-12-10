@@ -5,7 +5,6 @@ import type { AccountReturns } from "./AccountReturns";
 import type { AccountsTotal } from "./AccountsTotal";
 import type { AgendaItem } from "./AgendaItem";
 import type { Anomalies } from "./Anomalies";
-import type { AttentionItem } from "./AttentionItem";
 import type { BenefitOption } from "./BenefitOption";
 import type { Brief } from "./Brief";
 import type { CardBenefits } from "./CardBenefits";
@@ -15,9 +14,7 @@ import type { Credit } from "./Credit";
 import type { DetectorPrecision } from "./DetectorPrecision";
 import type { DividendOutlook } from "./DividendOutlook";
 import type { Documents } from "./Documents";
-import type { EvidenceGraph } from "./EvidenceGraph";
 import type { ExpectedEvent } from "./ExpectedEvent";
-import type { Exposure } from "./Exposure";
 import type { GroupHistory } from "./GroupHistory";
 import type { InvestmentAttention } from "./InvestmentAttention";
 import type { LongTermSoon } from "./LongTermSoon";
@@ -29,7 +26,6 @@ import type { PeriodRecap } from "./PeriodRecap";
 import type { Plan } from "./Plan";
 import type { PositionAllocation } from "./PositionAllocation";
 import type { PositionLots } from "./PositionLots";
-import type { RecurringCheck } from "./RecurringCheck";
 import type { RefundSuggestion } from "./RefundSuggestion";
 import type { Retirement } from "./Retirement";
 import type { Rollup } from "./Rollup";
@@ -42,7 +38,12 @@ import type { Taxes } from "./Taxes";
 import type { Totals } from "./Totals";
 import type { Trips } from "./Trips";
 
-export type Insights = { today: string, computedAt: string, expected: Array<ExpectedEvent>, statement?: StatementCycle, benefits?: CardBenefits, 
+export type Insights = { today: string, computedAt: string, expected: Array<ExpectedEvent>, 
+/**
+ * The saved data is too old to forecast from, so what's expected and the subscriptions are
+ * unknown rather than none.
+ */
+forecastStale: boolean, statement?: StatementCycle, benefits?: CardBenefits, 
 /**
  * Benefits for other credit cards the user assigned a product to.
  */
@@ -64,7 +65,7 @@ benefitOptions: Array<BenefitOption>, benefitRulesVersion?: string, benefitTerms
 /**
  * Unlinked refunds and the one purchase each most plausibly repays.
  */
-refundSuggestions: Array<RefundSuggestion>, plan: Plan, attention: Array<AttentionItem>, brief: Brief, cash: CashTimeline, subscriptions: Subscriptions, 
+refundSuggestions: Array<RefundSuggestion>, plan: Plan, brief: Brief, cash: CashTimeline, subscriptions: Subscriptions, 
 /**
  * Card utilization and the interest charged on the last statements.
  */
@@ -77,10 +78,6 @@ anomalies: Anomalies, trips: Trips,
  * Who transactions and trips were with.
  */
 people: People, 
-/**
- * Plaid's recurring streams against Brief's forecast, when Recurring Transactions is on.
- */
-recurringCheck: RecurringCheck, 
 /**
  * Spending's scopes and their periods.
  */
@@ -108,18 +105,15 @@ chartChanges: Array<ChartChanges>,
  */
 flows: Array<AccountFlows>, 
 /**
- * Each day's and month's spending and income across every account, for the calendar.
+ * Each day's and month's spending and income across every account, for the calendar: every
+ * day and month of the history, zero when quiet.
  */
 activityDays: Array<Totals>, activityMonths: Array<Totals>, returns: Array<AccountReturns>, 
 /**
  * The combined brokerages' statement for each chart window: the identity, two labeled
- * returns beside the benchmark, the waterfall, and risk.
+ * returns beside the benchmark, and the waterfall.
  */
-periods: Array<Statement>, 
-/**
- * How concentrated the combined brokerages' holdings are now.
- */
-exposure?: Exposure, allocation?: PositionAllocation, 
+periods: Array<Statement>, allocation?: PositionAllocation, 
 /**
  * Every security held, merged across accounts, for the holdings list.
  */
@@ -165,10 +159,6 @@ dividends: DividendOutlook, movers?: Movers,
  * Dated items, for the Calendar page and the Brief calendar.
  */
 agenda: Array<AgendaItem>, 
-/**
- * What program rules explain or suggest, with proofs, and life chapters.
- */
-evidence: EvidenceGraph, 
 /**
  * Each detector's share of your answers that accepted it, for Diagnostics.
  */

@@ -117,6 +117,7 @@ export function ContactLinker({
             const contact = found[current]
             if (contact) link(contact)
           } else if (event.key === 'Escape' && query) {
+            event.preventDefault()
             event.stopPropagation()
             setQuery('')
           }
@@ -295,6 +296,7 @@ export function PeoplePicker({
               const option = options[current]
               if (option) void pick(option)
             } else if (event.key === 'Escape' && query) {
+              event.preventDefault()
               event.stopPropagation()
               setQuery('')
             }

@@ -41,6 +41,22 @@ pub(crate) fn get_spending_period(
     ))
 }
 
+/// The chart periods' figures at an earlier day's close, for a page scrolled back in time; see
+/// `insights::as_of`. None for today or later, whose figures the snapshot carries.
+#[tauri::command(async)]
+pub(crate) fn get_period_as_of(
+    end: chrono::NaiveDate,
+    state: State<'_, AppState>,
+) -> Result<Option<crate::insights::as_of::PeriodAsOf>, String> {
+    let storage = state.storage()?;
+    let view = storage.read_view()?;
+    Ok(crate::insights::as_of::period_as_of(
+        &view,
+        storage.settings(),
+        end,
+    ))
+}
+
 /// The sums of the Activity rows in view, named by their IDs; see `insights::activity_totals`.
 #[tauri::command(async)]
 pub(crate) fn get_activity_totals(
@@ -107,7 +123,6 @@ pub(crate) async fn get_data_health(
     Ok(health::report_with(
         &view.snapshot,
         &sync_runs,
-        view.insights.as_ref(),
         &summary,
         log.as_ref(),
         &crate::panic_log::recent(),
@@ -187,15 +202,22 @@ pub(crate) fn save_finance_settings(
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     let saved = state.storage()?.save_settings(settings, importing)?;
-    // The menu bar item follows background refresh, which this save may have changed. The save
-    // runs off the main thread; the tray is built back on it.
+    settings_replaced(&app);
+    Ok(saved)
+}
+
+/// Brings what follows the saved settings outside the store up to date, after a save, restore,
+/// erase, or recovery replaced them. The caller must not hold the storage lock.
+pub(crate) fn settings_replaced(app: &AppHandle) {
+    // The menu bar item follows background refresh. It is built on the main thread, which
+    // never takes the storage lock, so the setting is read here first.
+    let enabled = background::enabled(app);
     let tray = app.clone();
-    let _ = app.run_on_main_thread(move || notify::sync_tray(&tray, background::enabled(&tray)));
+    let _ = app.run_on_main_thread(move || notify::sync_tray(&tray, enabled));
     // Sync, account names, and benefit visibility all change the Brief calendar.
     crate::event_calendar::sync_in_background(app.clone());
     // Turning the catalog on, or removing a card's rules, leaves a card for it to cover.
-    super::card_rules::apply_in_background(app);
-    Ok(saved)
+    super::card_rules::apply_in_background(app.clone());
 }
 
 /// Reads a card product's benefit rules from a file the user chose, and checks that they
@@ -250,6 +272,7 @@ pub(crate) async fn preview_statement_import(
 pub(crate) async fn import_statement(
     draft_id: String,
     account_id: String,
+    amounts: Option<statements::Amounts>,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     // Waits for a running refresh, whose commit would otherwise replace this import.
@@ -259,9 +282,22 @@ pub(crate) async fn import_statement(
         .clone()
         .filter(|draft| draft.id == draft_id)
         .ok_or("Choose the statement again")?;
-    let snapshot = state.storage()?.import_statement(draft, &account_id)?;
+    let snapshot = state
+        .storage()?
+        .import_statement(draft, &account_id, amounts)?;
     *state.statement_draft()? = None;
     Ok(snapshot)
+}
+
+/// Saves which way a saved statement's amounts run.
+#[tauri::command]
+pub(crate) async fn answer_statement_import(
+    id: String,
+    amounts: statements::Amounts,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let _refresh = state.refresh.lock().await;
+    state.storage()?.answer_statement(&id, amounts)
 }
 
 #[tauri::command(async)]

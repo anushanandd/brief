@@ -53,7 +53,7 @@
   gap: 4px;
   overflow: hidden;
   border: 0;
-  border-radius: calc(var(--radius-control) - 2px);
+  border-radius: var(--radius-inner);
   background: var(--sidebar-accent);
   color: var(--text-primary);
   font: inherit;
@@ -77,7 +77,7 @@
   height: 28px;
   place-items: center;
   border: 0;
-  border-radius: calc(var(--radius-control) - 2px);
+  border-radius: var(--radius-inner);
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
@@ -200,16 +200,6 @@
 /* Where: one place, with the street, channel, or site beneath it. */
 .financial-activity-location.place-none .financial-activity-cell-button {
   color: var(--text-tertiary);
-}
-.financial-activity-row[data-selected],
-.financial-activity-row:focus {
-  background: var(--sidebar-accent);
-}
-
-/* Linked to the day under a chart's pointer. */
-.financial-activity-row[data-highlighted] {
-  border-radius: var(--radius-control);
-  background: var(--hover-wash);
 }
 /* Rows chosen for a bulk edit keep their mark while focus moves on. */
 .financial-activity-row[data-checked] {

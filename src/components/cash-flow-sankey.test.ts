@@ -42,13 +42,13 @@ describe('cash-flow Sankey model', () => {
           value: 120,
           children: [{ id: 'meal', label: 'Restaurant', value: 120, date: '2026-09-10' }],
         },
+        {
+          id: 'purchase:Fees',
+          label: 'Fees',
+          value: 5,
+          children: [{ id: 'fee', label: 'Bank fee', value: 5, date: '2026-09-03' }],
+        },
       ],
-      charges: {
-        id: 'charges:Fees and taxes',
-        label: 'Fees and taxes',
-        value: 5,
-        children: [{ id: 'fee', label: 'Bank fee', value: 5, date: '2026-09-03' }],
-      },
       inflow: 2_040,
       outflow: 125,
       gap: 0,
@@ -56,11 +56,7 @@ describe('cash-flow Sankey model', () => {
     })
 
     expect(model.total).toBe(2_040)
-    expect(model.uses.map(({ label }) => label)).toEqual([
-      'Dining',
-      'Fees and taxes',
-      'Cash retained',
-    ])
+    expect(model.uses.map(({ label }) => label)).toEqual(['Dining', 'Fees', 'Cash retained'])
     expect(model.uses.find(({ id }) => id === 'retained')?.value).toBe(1_915)
     expect(model.sources.reduce((total, flow) => total + flow.value, 0)).toBe(model.total)
     expect(model.uses.reduce((total, flow) => total + flow.value, 0)).toBe(model.total)

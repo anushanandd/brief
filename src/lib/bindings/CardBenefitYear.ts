@@ -5,7 +5,11 @@ import type { AmountRange } from "./AmountRange";
  * A year of the card's shown benefits, and the part of what it captured that landed on
  * purchases made for someone else.
  */
-export type CardBenefitYear = { forOthers: number, year: number, captured: number, 
+export type CardBenefitYear = { forOthers: number, 
+/**
+ * What it captured less what landed on purchases for someone else.
+ */
+forYou: number, year: number, captured: number, 
 /**
  * Credits still to come from waiting purchases and expected charges.
  */

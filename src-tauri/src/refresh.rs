@@ -3,7 +3,8 @@
 //!
 //! A provider that fails keeps its last usable cache and adds a notice. The redacted
 //! diagnostic (counts and times, never names or amounts) is saved separately, so it can never
-//! block a valid commit. Billed Plaid products run only when the user chose them.
+//! block a valid commit. Optional Plaid products run only when the user chose them, and a
+//! refresh that refreshed no account commits nothing, so the next one is still due.
 use std::time::{Duration as StdDuration, Instant};
 
 use chrono::{DateTime, Duration, Utc};
@@ -151,7 +152,6 @@ fn fail_staged(state: &AppState, sync_id: &str, code: &str, error: impl Into<Str
 pub(crate) async fn refresh_finance_snapshot(
     app: AppHandle,
     state: State<'_, AppState>,
-    live_balances: Option<bool>,
 ) -> Result<Value, String> {
     let _refresh = state
         .refresh
@@ -164,13 +164,7 @@ pub(crate) async fn refresh_finance_snapshot(
     let fetching = Instant::now();
     let (prepared, usage) = providers::http::counted(tokio::time::timeout_at(
         deadline,
-        prepare_refresh(
-            &app,
-            &state,
-            &started_at,
-            &run_id,
-            live_balances.unwrap_or(false),
-        ),
+        prepare_refresh(&app, &state, &started_at, &run_id),
     ))
     .await;
     let fetch_ms = crate::database::millis(fetching.elapsed());
@@ -266,17 +260,13 @@ pub(crate) fn save_account_link(
         .save_account_link(plaid_account_id, snaptrade_account_id)
 }
 
-/// What a refresh asks of Plaid: the billed products the user turned on in settings, and live
-/// balances only when this refresh asked for them.
+/// What a refresh asks of Plaid: the optional products the user turned on in settings.
 pub(crate) fn plaid_options(
     settings: &crate::settings::FinanceSettings,
-    live_balances: bool,
 ) -> providers::PlaidSyncOptions {
     providers::PlaidSyncOptions {
-        live_balances,
         liabilities: settings.plaid_liabilities,
         investment_transactions: settings.plaid_investment_transactions,
-        recurring: settings.plaid_recurring,
     }
 }
 
@@ -285,7 +275,6 @@ async fn prepare_refresh(
     state: &AppState,
     started_at: &str,
     run_id: &str,
-    live_balances: bool,
 ) -> Result<Prepared, PrepareFailure> {
     state.storage()?.ensure_writable()?;
     state.providers.unlock_credentials()?;
@@ -299,7 +288,7 @@ async fn prepare_refresh(
             storage.data.provider_data.clone(),
             storage.data.revision,
             storage.data.snapshot.clone(),
-            plaid_options(settings, live_balances),
+            plaid_options(settings),
             settings.apple_wallet,
         )
     };
@@ -367,12 +356,7 @@ async fn prepare_refresh(
         let started = Instant::now();
         let result = state
             .providers
-            .sync_plaid(
-                &mut next_plaid_cache,
-                provider_data.plaid.as_ref(),
-                plaid_options,
-                &plaid_progress,
-            )
+            .sync_plaid(&mut next_plaid_cache, plaid_options, &plaid_progress)
             .await;
         if integrations.plaid {
             providers::http::count_duration("Plaid", started.elapsed());
@@ -423,12 +407,7 @@ async fn prepare_refresh(
         });
     }
     let mut warnings = Vec::new();
-    let ProviderResults {
-        plaid_updated,
-        plaid_complete,
-        snaptrade_updated,
-        refreshed_account_ids,
-    } = record_provider_results(
+    let results = record_provider_results(
         &mut provider_data,
         plaid.map_err(|error| error.to_string()),
         snaptrade,
@@ -439,17 +418,27 @@ async fn prepare_refresh(
         now,
         &mut warnings,
     );
-    if !plaid_updated {
-        next_plaid_cache = plaid_cache;
-    }
-    if (!plaid_updated && provider_data.plaid.is_none() && had_plaid)
-        || (!snaptrade_updated && provider_data.snaptrade.is_none() && had_snaptrade)
-    {
+    if let Some(message) = unchanged_because(
+        &results,
+        &provider_data,
+        had_plaid,
+        had_snaptrade,
+        &warnings,
+    ) {
+        // No commit, so the background job's next check tries again.
         return Err(PrepareFailure {
-            message: "Could not refresh safely without a provider cache; saved data is unchanged"
-                .into(),
+            message,
             diagnostics: SyncDiagnostics::new("provider", provider_diagnostics, warnings.len()),
         });
+    }
+    let ProviderResults {
+        plaid_updated,
+        plaid_complete,
+        snaptrade_updated,
+        refreshed_account_ids,
+    } = results;
+    if !plaid_updated {
+        next_plaid_cache = plaid_cache;
     }
     let fresh_benchmark = fetched(benchmark, &mut warnings)
         .filter(|history| history.as_array().is_some_and(|points| !points.is_empty()));
@@ -620,7 +609,7 @@ struct HistoryDue {
 /// What the provider syncs updated, and the accounts whose balances they refreshed.
 struct ProviderResults {
     plaid_updated: bool,
-    /// Plaid updated without notices.
+    /// Plaid updated every account's balance.
     plaid_complete: bool,
     snaptrade_updated: bool,
     refreshed_account_ids: Vec<String>,
@@ -656,11 +645,16 @@ fn record_provider_results(
     } else {
         Vec::new()
     };
+    // A notice about one product says nothing about balances; an account a failed connection
+    // kept from its cache does.
     let plaid_complete = plaid_updated
-        && provider_data
-            .plaid
-            .as_ref()
-            .is_none_or(|data| data.warnings.is_empty());
+        && provider_data.plaid.as_ref().is_none_or(|data| {
+            data.accounts
+                .iter()
+                .chain(&data.investment_accounts)
+                .filter_map(|account| account.get("account_id").and_then(Value::as_str))
+                .all(|id| data.refreshed_account_ids.contains(&format!("plaid:{id}")))
+        });
     if let Some(data) = &provider_data.plaid {
         warnings.extend(data.warnings.clone());
         if !data.warnings.is_empty() {
@@ -712,6 +706,40 @@ fn record_provider_results(
         snaptrade_updated,
         refreshed_account_ids,
     }
+}
+
+/// Why a refresh should leave saved data as it is, if it should: a provider that had accounts
+/// lost its cache, or connections kept saved accounts but refreshed none, as when the Mac is
+/// offline. Committing then would only mark old balances as new.
+fn unchanged_because(
+    results: &ProviderResults,
+    provider_data: &providers::ProviderDataCache,
+    had_plaid: bool,
+    had_snaptrade: bool,
+    warnings: &[String],
+) -> Option<String> {
+    if (!results.plaid_updated && provider_data.plaid.is_none() && had_plaid)
+        || (!results.snaptrade_updated && provider_data.snaptrade.is_none() && had_snaptrade)
+    {
+        return Some(
+            "Could not refresh safely without a provider cache; saved data is unchanged".into(),
+        );
+    }
+    let kept_accounts = provider_data
+        .plaid
+        .as_ref()
+        .is_some_and(|data| !data.accounts.is_empty() || !data.investment_accounts.is_empty())
+        || provider_data
+            .snaptrade
+            .as_ref()
+            .is_some_and(|data| !data.accounts.is_empty());
+    (kept_accounts && results.refreshed_account_ids.is_empty()).then(|| {
+        let mut message = "No connection could be refreshed, so saved data is unchanged".to_owned();
+        if !warnings.is_empty() {
+            message = format!("{message}: {}", warnings.join(" · "));
+        }
+        message
+    })
 }
 
 /// How far back splits are fetched: far enough for any saved trade history.
@@ -820,6 +848,106 @@ mod tests {
         // Only a complete history moves its timestamp.
         assert!(data.snaptrade_history_refreshed_at.is_some());
         assert!(data.snaptrade_activity_backfilled_at.is_none());
+    }
+
+    #[test]
+    fn a_notice_does_not_make_fresh_balances_provisional() {
+        let now = "2026-09-04T16:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let plaid = |refreshed: &[&str]| PlaidData {
+            accounts: vec![
+                serde_json::json!({ "account_id": "checking" }),
+                serde_json::json!({ "account_id": "card" }),
+            ],
+            refreshed_account_ids: refreshed.iter().map(|id| format!("plaid:{id}")).collect(),
+            warnings: vec!["Example Bank: statement dates estimated".into()],
+            ..PlaidData::default()
+        };
+        let complete = |data: PlaidData| {
+            record_provider_results(
+                &mut providers::ProviderDataCache::default(),
+                Ok(data),
+                Ok(providers::SnapTradeData::default()),
+                HistoryDue {
+                    snaptrade_history: false,
+                    snaptrade_activity: false,
+                },
+                now,
+                &mut Vec::new(),
+            )
+            .plaid_complete
+        };
+        assert!(complete(plaid(&["checking", "card"])));
+        // A connection that failed keeps its saved account, whose balance is not fresh.
+        assert!(!complete(plaid(&["checking"])));
+    }
+
+    #[test]
+    fn a_refresh_that_reached_no_provider_commits_nothing() {
+        let now = "2026-09-04T16:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let saved = || providers::ProviderDataCache {
+            plaid: Some(PlaidData {
+                accounts: vec![serde_json::json!({ "account_id": "checking" })],
+                ..PlaidData::default()
+            }),
+            snaptrade: Some(providers::SnapTradeData {
+                accounts: vec![serde_json::json!({ "id": "brokerage" })],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let due = || HistoryDue {
+            snaptrade_history: false,
+            snaptrade_activity: false,
+        };
+        // Offline: every Plaid connection failed and kept its saved rows, and SnapTrade failed.
+        let mut data = saved();
+        let mut warnings = Vec::new();
+        let offline = PlaidData {
+            accounts: vec![serde_json::json!({ "account_id": "checking" })],
+            warnings: vec!["Example Bank: The provider could not be reached".into()],
+            ..PlaidData::default()
+        };
+        let results = record_provider_results(
+            &mut data,
+            Ok(offline),
+            Err("The provider could not be reached".into()),
+            due(),
+            now,
+            &mut warnings,
+        );
+        let message = unchanged_because(&results, &data, true, true, &warnings).unwrap();
+        assert!(
+            message.starts_with("No connection could be refreshed"),
+            "{message}"
+        );
+
+        // One connection answering is enough to commit.
+        let mut data = saved();
+        let results = record_provider_results(
+            &mut data,
+            Ok(PlaidData {
+                accounts: vec![serde_json::json!({ "account_id": "checking" })],
+                refreshed_account_ids: vec!["plaid:checking".into()],
+                ..PlaidData::default()
+            }),
+            Err("The provider could not be reached".into()),
+            due(),
+            now,
+            &mut Vec::new(),
+        );
+        assert_eq!(unchanged_because(&results, &data, true, true, &[]), None);
+
+        // Forgetting the last connection refreshes nothing, and its accounts go.
+        let mut data = saved();
+        let results = record_provider_results(
+            &mut data,
+            Ok(PlaidData::default()),
+            Ok(providers::SnapTradeData::default()),
+            due(),
+            now,
+            &mut Vec::new(),
+        );
+        assert_eq!(unchanged_because(&results, &data, true, true, &[]), None);
     }
 
     #[test]

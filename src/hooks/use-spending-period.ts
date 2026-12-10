@@ -13,7 +13,6 @@ export const spendingPeriodQuery = (
     queryKey: ['spending-period', ...snapshotKey(data), request],
     queryFn: () => getSpendingPeriod(request),
     staleTime: Infinity,
-    retry: false,
   })
 
 /**

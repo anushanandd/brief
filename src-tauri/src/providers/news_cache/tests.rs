@@ -100,6 +100,39 @@ fn article_text_keeps_its_first_reading_and_ages_out_with_its_story() {
 }
 
 #[test]
+fn readings_by_prefix_take_only_that_prefix_through_the_key_index() {
+    let cache = NewsCache::new(None).unwrap();
+    for key in [
+        "story:A:x",
+        "story:A:é",
+        "story:A:\u{10FFFF}",
+        "story:A",
+        "story:AB:y",
+        "story;",
+    ] {
+        cache
+            .save_reading(key, &serde_json::json!({}), "rule", 1_789_992_000)
+            .unwrap();
+    }
+    let keys: Vec<String> = cache
+        .readings_like("story:A:")
+        .unwrap()
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(keys, ["story:A:x", "story:A:é", "story:A:\u{10FFFF}"]);
+    let plan: String = cache
+        .0
+        .query_row(
+            &format!("EXPLAIN QUERY PLAN {READINGS_LIKE}"),
+            ["story:A:"],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(plan.starts_with("SEARCH"), "{plan}");
+}
+
+#[test]
 fn reported_quarters_are_reused_for_a_week_and_failures_wait_a_day() {
     let cache = NewsCache::new(None).unwrap();
     let now = 1_789_992_000;
@@ -174,7 +207,6 @@ fn native_news_contract_carries_tags_relevance_and_filings() {
         cik: 1,
         name: "Synthetic Corp".into(),
         sic: Some(3674),
-        insider_filings: Vec::new(),
         filings: vec![
             filing("2026-09-20T20:05:00+00:00"),
             filing("2026-07-01T20:05:00+00:00"),
@@ -223,7 +255,6 @@ fn filings_survive_failed_refreshes_and_funds_have_none() {
         name: "Synthetic".into(),
         sic: None,
         filings: vec![filing("2026-09-20T20:05:00+00:00")],
-        insider_filings: Vec::new(),
     };
     cache.save_filings("TEST", Some(&company), 100).unwrap();
     cache.filings_failure("TEST", "Synthetic failure").unwrap();
@@ -333,15 +364,6 @@ fn whole_feed_stories_are_read_from_a_time_and_kept_three_days() {
         urls("2026-09-24T00:00:00+00:00"),
         ["https://example.com/oil"]
     );
-}
-
-#[test]
-fn insider_trades_are_read_once_and_kept() {
-    let cache = NewsCache::new(None).unwrap();
-    let url = "https://www.sec.gov/Archives/edgar/data/1/1/form4.xml";
-    assert_eq!(cache.insider_trades(url).unwrap(), None);
-    cache.save_insider_trades(url, &[]).unwrap();
-    assert_eq!(cache.insider_trades(url).unwrap(), Some(Vec::new()));
 }
 
 #[test]
@@ -515,6 +537,70 @@ fn old_daily_pause_gets_one_short_retry() {
     drop(cache);
     let mut cache = NewsCache::new(Some(&path)).unwrap();
     assert!(cache.reserve(now + MINUTE).is_err());
+    drop(cache);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn saved_closes_widen_their_coverage_and_an_adjustment_replaces_them() {
+    let cache = NewsCache::new(None).unwrap();
+    let day = |value: &str| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap();
+    let (first, second, third) = (day("2026-10-01"), day("2026-10-02"), day("2026-10-05"));
+    assert_eq!(cache.closes("TEST", first).unwrap(), (None, Vec::new()));
+    cache
+        .save_closes(
+            "TEST",
+            &[
+                (first, 100.0, Some(10.0), Some(100.0)),
+                (second, 101.0, None, Some(100.0)),
+            ],
+            (first, second),
+            false,
+        )
+        .unwrap();
+    // A later fetch from the last saved day widens what is covered.
+    cache
+        .save_closes(
+            "TEST",
+            &[
+                (second, 101.0, None, Some(100.0)),
+                (third, 102.0, Some(12.0), None),
+            ],
+            (second, third),
+            false,
+        )
+        .unwrap();
+    let (covered, rows) = cache.closes("TEST", first).unwrap();
+    assert_eq!(covered, Some((first, third)));
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].3, Some(100.0));
+    assert_eq!(cache.closes("TEST", second).unwrap().1.len(), 2);
+    // A split adjusts the whole history: what was saved goes.
+    cache
+        .save_closes("TEST", &[(third, 51.0, None, None)], (third, third), true)
+        .unwrap();
+    assert_eq!(
+        cache.closes("TEST", first).unwrap(),
+        (Some((third, third)), vec![(third, 51.0, None, None)])
+    );
+}
+
+#[test]
+fn closes_saved_without_prices_are_fetched_again() {
+    let path =
+        std::env::temp_dir().join(format!("brief-old-closes-{}.sqlite3", uuid::Uuid::new_v4()));
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE closes (symbol TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, volume REAL, PRIMARY KEY(symbol, day));
+         CREATE TABLE close_history (symbol TEXT PRIMARY KEY, first TEXT NOT NULL, last TEXT NOT NULL);
+         INSERT INTO closes VALUES ('TEST', '2026-10-01', 100.0, NULL);
+         INSERT INTO close_history VALUES ('TEST', '2026-10-01', '2026-10-01');",
+    )
+    .unwrap();
+    drop(db);
+    let cache = NewsCache::new(Some(&path)).unwrap();
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+    assert_eq!(cache.closes("TEST", day).unwrap(), (None, Vec::new()));
     drop(cache);
     std::fs::remove_file(path).unwrap();
 }

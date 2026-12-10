@@ -16,8 +16,8 @@ import {
 import { errorMessage } from '../../lib/errors'
 import { financeSettings } from '../../lib/finance-settings'
 import { formatUpdatedAt } from '../../lib/format'
-import { Trash2, X } from '../icons'
-import { SettingsCard, SettingsRow, SettingsSwitch } from '../settings-ui'
+import { Trash2 } from '../icons'
+import { InlineConfirm, SettingsCard, SettingsRow, SettingsSwitch } from '../settings-ui'
 import { Button, ChartRangeSelect } from '../ui'
 
 function describe(status: CalendarStatus | undefined, enabled: boolean) {
@@ -58,6 +58,7 @@ export function CalendarSyncCard() {
   })
   const [sourceId, setSourceId] = useState<string>()
   const chosen = sourceId ?? sources.data?.[0]?.id
+  const chosenSource = sources.data?.find(({ id }) => id === chosen)
   const [pending, setPending] = useState<'on' | 'keep' | 'remove' | null>(null)
   const [confirmingOff, setConfirmingOff] = useState(false)
 
@@ -114,11 +115,15 @@ export function CalendarSyncCard() {
           onCheckedChange={(checked) => (checked ? void turnOn() : setConfirmingOff(true))}
         />
       </SettingsRow>
-      {needsSource && (sources.data?.length ?? 0) > 1 && chosen ? (
+      {needsSource && chosenSource ? (
         <SettingsRow
           id="brief-calendar-account"
           title="Calendar account"
-          description="Where Brief makes its calendar if you have none named Brief."
+          description={
+            chosenSource.kind === 'local'
+              ? 'On this Mac only.'
+              : `Events, with amounts and accounts, are stored by ${chosenSource.title} and reach every device signed in to it.`
+          }
         >
           <ChartRangeSelect
             label="Calendar account"
@@ -127,41 +132,40 @@ export function CalendarSyncCard() {
               label: title,
               accessibleLabel: title,
             }))}
-            value={chosen}
+            value={chosenSource.id}
             onValueChange={setSourceId}
           />
         </SettingsRow>
       ) : null}
       {confirmingOff ? (
-        <div
-          className="connection-confirmation"
-          role="group"
-          aria-label="Turn off the Brief calendar"
+        <InlineConfirm
+          label="Turn off the Brief calendar"
+          pending={pending !== null}
+          onCancel={() => setConfirmingOff(false)}
+          returnFocus={() => document.querySelector<HTMLElement>('#brief-calendar input')}
+          actions={
+            <>
+              <Button
+                size="compact"
+                disabled={pending !== null}
+                onClick={() => void turnOff(false)}
+              >
+                {pending === 'keep' ? 'Turning off…' : 'Keep events'}
+              </Button>
+              <Button
+                icon={Trash2}
+                size="compact"
+                variant="destructive"
+                disabled={pending !== null || !allowed}
+                onClick={() => void turnOff(true)}
+              >
+                {pending === 'remove' ? 'Removing…' : 'Remove events'}
+              </Button>
+            </>
+          }
         >
           <p>Keep Brief’s events in the calendar, or remove them?</p>
-          <div>
-            <Button
-              icon={X}
-              size="compact"
-              disabled={pending !== null}
-              onClick={() => setConfirmingOff(false)}
-            >
-              Cancel
-            </Button>
-            <Button size="compact" disabled={pending !== null} onClick={() => void turnOff(false)}>
-              {pending === 'keep' ? 'Turning off…' : 'Keep events'}
-            </Button>
-            <Button
-              icon={Trash2}
-              size="compact"
-              variant="destructive"
-              disabled={pending !== null || !allowed}
-              onClick={() => void turnOff(true)}
-            >
-              {pending === 'remove' ? 'Removing…' : 'Remove events'}
-            </Button>
-          </div>
-        </div>
+        </InlineConfirm>
       ) : null}
     </SettingsCard>
   )

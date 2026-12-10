@@ -30,7 +30,6 @@ import {
 import { analyticsCharts, type AnalyticsChart } from './analytics'
 import { financeSettings } from './finance-settings'
 import { formatCurrency, formatDay } from './format'
-import { getExternalLogosEnabled } from './logos'
 import { placeLabel } from './places'
 import type { FinanceSnapshot, ReportEntry } from './schema'
 import { transactionDateKey } from './spending'
@@ -95,12 +94,13 @@ export function activityRows(
   search: LedgerSearch,
   /** The report's entries on any day, as Rust chose them, when a report scopes the page. */
   reportEntries: readonly ReportEntry[] = [],
+  externalLogosEnabled = false,
 ) {
   const settings = financeSettings(data)
   const analyticEntries = search.analysis
     ? new Map(reportEntries.map((entry) => [entry.id, entry]))
     : undefined
-  const allActivities = buildActivities(data, settings.accountNames, getExternalLogosEnabled())
+  const allActivities = buildActivities(data, settings.accountNames, externalLogosEnabled)
   const activities = allActivities
     .filter(({ id }) => !analyticEntries || analyticEntries.has(id))
     .filter(({ flag }) => !search.review || flag)
@@ -145,7 +145,10 @@ const union = (left: string[], right: string[]) => [...new Set([...left, ...righ
 const without = (values: string[], value: string) => values.filter((item) => item !== value)
 const tally = (items: ActivityItem[], key: (activity: ActivityItem) => string) => {
   const counts = new Map<string, number>()
-  for (const item of items) counts.set(key(item), (counts.get(key(item)) ?? 0) + 1)
+  for (const item of items) {
+    const value = key(item)
+    counts.set(value, (counts.get(value) ?? 0) + 1)
+  }
   return counts
 }
 const categoryOf = ({ category }: ActivityItem) => category || 'Other'
@@ -546,12 +549,13 @@ export function activityLedger({
   }
 
   // The date slider spans the saved activity, first day to last.
-  const days = activities
-    .map(({ date }) => transactionDateKey(date))
-    .filter(Boolean)
-    .toSorted()
-  const [firstDay] = days
-  const lastDay = days.at(-1)
+  let firstDay: string | undefined
+  let lastDay: string | undefined
+  for (const { date } of activities) {
+    const day = transactionDateKey(date)
+    if (day && (!firstDay || day < firstDay)) firstDay = day
+    if (day && (!lastDay || day > lastDay)) lastDay = day
+  }
   const dateBounds = firstDay && lastDay ? { min: firstDay, max: lastDay } : undefined
   const datePresets = activityDateRangeOptions.flatMap((option) =>
     option.value === 'custom'
@@ -584,7 +588,11 @@ export function activityLedger({
     preview,
     committed,
     filtered,
-    sorted: sortActivities(filtered, sort),
+    // Rows arrive newest first, which is the default order.
+    sorted:
+      sort.column === 'date' && sort.direction === 'desc'
+        ? filtered
+        : sortActivities(filtered, sort),
     options,
     facets,
     chips,

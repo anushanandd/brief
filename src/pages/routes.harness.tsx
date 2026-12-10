@@ -40,6 +40,12 @@ const scenarioPeriod = (
 ): ScenarioPeriod => ({
   start: range.windowStart,
   end: range.windowEnd,
+  // Rust's columns in the start year's row.
+  firstMonth: Number(range.windowStart.slice(5, 7)) - 1,
+  lastMonth:
+    range.windowEnd.slice(0, 4) > range.windowStart.slice(0, 4)
+      ? 11
+      : Number(range.windowEnd.slice(5, 7)) - 1,
   label,
   cap,
   credited: 0,
@@ -102,9 +108,12 @@ const scenarioCardYears = (
         .flatMap(({ activityIds }) => activityIds)
         .flatMap((id) => activity.filter((item) => item.id === id && others.has(id)))
         .filter(({ pending, kind }) => !pending && (kind === 'credit' || kind === 'reversal'))
+      const totals = scenarioBenefitYear(rows, year)
+      const theirs = scenarioCents(forOthers.map(({ amount }) => amount))
       return {
-        ...scenarioBenefitYear(rows, year),
-        forOthers: scenarioCents(forOthers.map(({ amount }) => amount)),
+        ...totals,
+        forOthers: theirs,
+        forYou: scenarioCents([totals.captured, -theirs]),
       }
     })
 // When the scenario's snapshot was saved; Rust dates Spending's periods from it.
@@ -411,15 +420,7 @@ function scenarioInsights(transactions: ScenarioTransaction[]): import('../lib/s
       activity: diningActivity,
       ...(lastCredit
         ? {
-            lastCredit: {
-              amount: lastCredit.amount,
-              date: new Date(`${lastCredit.date}T00:00:00Z`).toLocaleDateString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-                timeZone: 'UTC',
-              }),
-            },
+            lastCredit: { amount: lastCredit.amount, date: lastCredit.date },
           }
         : {}),
     },
@@ -579,6 +580,7 @@ function scenarioInsights(transactions: ScenarioTransaction[]): import('../lib/s
   return {
     today,
     computedAt: now.toISOString(),
+    forecastStale: false,
     expected,
     benefits: card
       ? {
@@ -610,7 +612,7 @@ function scenarioInsights(transactions: ScenarioTransaction[]): import('../lib/s
     benefitOptions: windows.map(({ id, name }) => ({ id, name })),
     benefitRulesVersion: exampleCardRules.version,
     benefitTermsReviewed: exampleCardRules.termsReviewed,
-    subscriptions: { monthly: 0, items: [] },
+    subscriptions: { monthly: 0, creditedMonthly: 0, netMonthly: 0, items: [] },
     refundSuggestions: [],
     plan: {
       monthStart: dayKey(new Date(Date.UTC(year, month, 1))),
@@ -619,16 +621,7 @@ function scenarioInsights(transactions: ScenarioTransaction[]): import('../lib/s
       spent: 0,
       projected: 0,
       categories: [],
-      coverage: {
-        cash: 0,
-        cashIncomplete: false,
-        expectedOutflows: 0,
-        expectedInflows: 0,
-        afterOutflows: 0,
-        horizonDays: 30,
-      },
     },
-    attention: [],
     brief: { needs: [] },
     cash: {
       horizonDays: 90,
@@ -739,7 +732,6 @@ function scenarioFinance() {
   const finance = {
     integrationStatus: { plaid: false, snaptrade: false, alpaca: false },
     marketSymbols: ['SYNTH'],
-    runtimeLog: [],
     annotationWarning: scenario.annotationWarning,
     data: {
       recovery: scenario.recovery,
@@ -751,7 +743,6 @@ function scenarioFinance() {
       netWorth: scenario.snaptradeReference ? 300 : -2_100,
       benchmarkHistory: [],
       netWorthHistory: [{ date: '2026-09-03', value: scenario.snaptradeReference ? 300 : -2_100 }],
-      spending: { monthTotal: 0, categories: [] },
       accounts: [
         // Rust always sends the combined row first.
         account({

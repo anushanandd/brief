@@ -13,6 +13,10 @@ people: Array<PersonSummary>,
  */
 sent: number, 
 /**
+ * Everything received from them through payment apps.
+ */
+received: number, 
+/**
  * Names Zelle descriptors carry that match nobody.
  */
 suggestions: Array<NameSuggestion>, };

@@ -157,42 +157,6 @@ pub(super) fn describe_security(projected: &mut Holding, security: &PlaidSecurit
     });
 }
 
-/// Plaid's recurring streams in the contract's shape; a stream missing its identity is left out.
-pub(super) fn recurring_streams(streams: &[Value]) -> Vec<RecurringStream> {
-    let mut projected = streams
-        .iter()
-        .filter_map(|stream| {
-            let text = |field: &str| stream.get(field).and_then(Value::as_str).map(str::to_owned);
-            Some(RecurringStream {
-                stream_id: text("stream_id")?,
-                account_id: format!("plaid:{}", text("account_id")?),
-                direction: text("direction")?,
-                description: text("description").unwrap_or_default(),
-                merchant_name: text("merchant_name"),
-                frequency: text("frequency").unwrap_or_else(|| "UNKNOWN".into()),
-                status: text("status").unwrap_or_else(|| "UNKNOWN".into()),
-                is_active: stream
-                    .get("is_active")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                last_date: iso_date(stream.get("last_date").and_then(Value::as_str)),
-                predicted_next_date: iso_date(
-                    stream.get("predicted_next_date").and_then(Value::as_str),
-                ),
-                average_amount: stream
-                    .pointer("/average_amount/amount")
-                    .and_then(Value::as_f64),
-                transaction_ids: stream
-                    .get("transaction_ids")
-                    .and_then(|ids| serde_json::from_value(ids.clone()).ok())
-                    .unwrap_or_default(),
-            })
-        })
-        .collect::<Vec<_>>();
-    projected.sort_by(|left, right| left.stream_id.cmp(&right.stream_id));
-    projected
-}
-
 /// Plaid stock-plan accounts that look like SnapTrade accounts, unless the user linked them.
 pub(super) fn possible_duplicate_accounts(
     parsed: &Parsed,
@@ -314,7 +278,6 @@ fn plaid_account(account: &PlaidAccount, parsed: &Parsed) -> Account {
         currency: account.balances.iso_currency_code.clone(),
         balance_as_of: account.balances.last_updated_datetime.clone(),
         balance_fetched_at: account.balance_fetched_at.clone(),
-        balance_mode: account.balance_mode.clone(),
         available_balance: usd_value(account.balances.available, currency).map(money),
         credit_limit: usd_value(account.balances.limit, currency)
             .filter(|limit| is_credit && limit.is_sign_positive() && !limit.is_zero())

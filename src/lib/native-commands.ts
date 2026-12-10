@@ -39,7 +39,8 @@ export function menuAccelerator(binding: ActionBinding | undefined) {
   const modifiers = parts.slice(0, -1)
   const arrow = key.startsWith('Arrow')
   if (!modifiers.includes('Meta') || (arrow && !modifiers.includes('Control'))) return null
-  if (staticMenuBindings.has(chord)) return null
+  // Edit ▸ Undo owns ⌘Z, so a field's own undo works; the page runs the app's outside fields.
+  if (staticMenuBindings.has(chord) || chord === 'Meta+z') return null
   const named =
     acceleratorKeys[key] ?? (arrow ? key : /^[a-z0-9]$/i.test(key) ? key.toUpperCase() : undefined)
   if (!named) return null
@@ -76,8 +77,20 @@ export function commandMenuSections(actions: readonly AppAction[]): CommandMenuS
   return ['Go', 'View', 'Actions'].flatMap((title) => sections.get(title) ?? [])
 }
 
+// Rust rebuilds the whole menu bar on the main thread, so an unchanged menu isn't sent again.
+let sentMenu: string | undefined
+
 export async function setCommandMenu(sections: CommandMenuSection[]) {
-  if (isTauri()) await invoke('set_command_menu', { sections })
+  if (!isTauri()) return
+  const menu = JSON.stringify(sections)
+  if (menu === sentMenu) return
+  sentMenu = menu
+  try {
+    await invoke('set_command_menu', { sections })
+  } catch (error) {
+    sentMenu = undefined
+    throw error
+  }
 }
 
 export async function copyText(text: string) {

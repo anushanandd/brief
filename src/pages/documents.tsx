@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { open as choose } from '@tauri-apps/plugin-dialog'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { AutofillField, acceptAutofill, autofillCompletion } from '../components/autofill'
@@ -23,17 +23,17 @@ import {
   X,
 } from '../components/icons'
 import { useObjectDetailsAction } from '../components/object-details'
-import { SelectorStrip } from '../components/selector-strip'
 import { SettingsLink } from '../components/settings-dialog'
-import { Button, Card, EmptyState, SectionHeading } from '../components/ui'
+import { InlineConfirm } from '../components/settings-ui'
+import { Button, Card, ChartRangeSelect, EmptyState, SectionHeading } from '../components/ui'
 import { useDialogActions } from '../components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip'
 import { WorkspaceHeader } from '../components/workspace-header'
 import { setFinanceSnapshot, useFinance } from '../hooks/use-finance'
-import { useFinanceEdits } from '../hooks/use-finance-edits'
+import { useSettingsSave } from '../hooks/use-finance-edits'
 import { useGraphAccountShortcuts } from '../hooks/use-graph-window-shortcuts'
 import { useSearchShortcuts } from '../hooks/use-search-shortcuts'
-import { accountDisplayName } from '../lib/account-names'
+import { accountName as namedAccount } from '../lib/account-names'
 import { useRegisterActions, type AppAction } from '../lib/action-system'
 import {
   addDocumentHistory,
@@ -47,10 +47,12 @@ import {
   type DocumentChange,
   type DocumentImport,
 } from '../lib/api'
+import { snapshotToday } from '../lib/dates'
 import { documentKindNames as kindNames, documentTitle as title } from '../lib/documents'
 import { errorMessage } from '../lib/errors'
 import { financeSettings } from '../lib/finance-settings'
 import {
+  amountsHidden,
   countOf,
   formatCalendarDate,
   formatCurrency,
@@ -113,7 +115,7 @@ function DocumentMark({ document }: { document: BriefDocument }) {
 
 /** The tax years the strip offers: this year, last year, and any a document names. */
 function taxYears(data: FinanceSnapshot | undefined) {
-  const today = data?.insights?.today ?? new Date().toISOString().slice(0, 10)
+  const today = snapshotToday(data ?? {})
   const thisYear = Number(today.slice(0, 4))
   const years = [
     ...new Set([
@@ -202,21 +204,38 @@ function useCommit() {
 }
 
 /** Reads files and folders, from a picker or dropped on the window, reporting progress. */
-function useImport() {
+export function useImport() {
   const commit = useCommit()
   const [progress, setProgress] = useState<{ done: number; total: number }>()
   const [result, setResult] = useState<DocumentImport>()
+  const [dragging, setDragging] = useState(false)
+  const drop = useEffectEvent((paths: string[]) => void run(paths))
   useEffect(() => {
     if (!isTauri()) return undefined
-    let stop: (() => void) | undefined
+    let disposed = false
+    const stops: Array<() => void> = []
+    // A listener can attach after the page has left; it's removed as it arrives.
+    const keep = (unlisten: () => void) => {
+      if (disposed) unlisten()
+      else stops.push(unlisten)
+    }
     void import('@tauri-apps/api/event').then(({ listen }) =>
       listen<{ done: number; total: number }>('documents-progress', ({ payload }) =>
         setProgress(payload.done < payload.total ? payload : undefined),
-      ).then((unlisten) => {
-        stop = unlisten
-      }),
+      ).then(keep),
     )
-    return () => stop?.()
+    void import('@tauri-apps/api/webview').then(({ getCurrentWebview }) =>
+      getCurrentWebview()
+        .onDragDropEvent(({ payload }) => {
+          setDragging(payload.type === 'enter' || payload.type === 'over')
+          if (payload.type === 'drop') drop(payload.paths)
+        })
+        .then(keep),
+    )
+    return () => {
+      disposed = true
+      for (const stop of stops) stop()
+    }
   }, [])
   const run = async (paths: string[]) => {
     if (!paths.length) return
@@ -237,7 +256,7 @@ function useImport() {
       setProgress(undefined)
     }
   }
-  return { run, progress, result, dismiss: () => setResult(undefined) }
+  return { run, progress, result, dragging, dismiss: () => setResult(undefined) }
 }
 
 /** Reads again, one at a time, the documents a newer reader reads better. */
@@ -265,30 +284,11 @@ export function DocumentsPage() {
   const search = useSearch({ from: '/documents' })
   const importer = useImport()
   const reread = useRereadAll()
-  const [dragging, setDragging] = useState(false)
   const [find, setFind] = useState('')
   const findRef = useSearchShortcuts(find, setFind)
   const [viewing, setViewing] = useState(false)
   const closeViewer = useCallback(() => setViewing(false), [])
   const open = search.document
-
-  useEffect(() => {
-    if (!isTauri()) return undefined
-    let stop: (() => void) | undefined
-    void import('@tauri-apps/api/webview').then(({ getCurrentWebview }) =>
-      getCurrentWebview()
-        .onDragDropEvent(({ payload }) => {
-          setDragging(payload.type === 'enter' || payload.type === 'over')
-          if (payload.type === 'drop') void importer.run(payload.paths)
-        })
-        .then((unlisten) => {
-          stop = unlisten
-        }),
-    )
-    return () => stop?.()
-    // The importer's run is stable enough for the listener's lifetime.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   const addFiles = async (directory: boolean) => {
     const picked = await choose({
@@ -326,16 +326,16 @@ export function DocumentsPage() {
           bindings: [{ sequence: ['Meta+O'], label: '⇧⌘O' }],
           run: () => void addFiles(true),
         },
-        {
-          id: 'documents.close',
-          title: 'Close document',
-          group: 'View',
-          scope: 'page',
-          bindings: [{ sequence: ['Escape'], label: 'Esc' }],
-          run: () => void navigate({ to: '/documents', search: { year: search.year } }),
-        },
         ...(open
           ? [
+              {
+                id: 'documents.close',
+                title: 'Close document',
+                group: 'View',
+                scope: 'page' as const,
+                bindings: [{ sequence: ['Escape'], label: 'Esc' }],
+                run: () => void navigate({ to: '/documents', search: { year: search.year } }),
+              },
               {
                 id: 'documents.view',
                 title: 'View the original',
@@ -370,7 +370,25 @@ export function DocumentsPage() {
       [search.year, open],
     ),
   )
-  // ⌘↑ and ⌘↓ step through the tax years, newest first, as the strip lists them.
+  // The year picker's choices, each its own action as on Taxes.
+  const yearList = taxYears(query.data).years
+  const yearKey = yearList.join(',')
+  useRegisterActions(
+    useMemo<AppAction[]>(
+      () =>
+        yearList.map((item) => ({
+          id: `documents.year.${item}`,
+          title: `Show ${item} documents`,
+          search: `documents tax year ${item}`,
+          group: 'View',
+          scope: 'page' as const,
+          run: () => void navigate({ to: '/documents', search: { year: item }, replace: true }),
+        })),
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed by the years listed
+      [navigate, yearKey],
+    ),
+  )
+  // ⌘↑ and ⌘↓ step through the tax years, newest first, as the picker lists them.
   useGraphAccountShortcuts(
     useCallback(
       (direction: -1 | 1) => {
@@ -396,12 +414,7 @@ export function DocumentsPage() {
   const year = search.year && years.includes(search.year) ? search.year : thisYear
   const selected = documents.find((document) => document.id === search.document)
   const names = financeSettings(data).accountNames
-  const accountName = (id: string) =>
-    accountDisplayName(
-      id,
-      data.accounts.find((account) => account.id === id)?.name ?? 'Account',
-      names,
-    )
+  const accountName = (id: string) => namedAccount(data, id, names)
   // A search looks through every year; otherwise the list is the year's.
   const terms = searchTerms(find)
   const inYear = documents.filter((document) => (document.taxYear ?? thisYear) === year)
@@ -420,7 +433,7 @@ export function DocumentsPage() {
   const unchecked = shown.reduce((total, document) => total + toCheck(document), 0)
 
   return (
-    <div className={`page documents-page${dragging ? ' is-dropping' : ''}`}>
+    <div className={`page documents-page${importer.dragging ? ' is-dropping' : ''}`}>
       <WorkspaceHeader
         title="Documents"
         status={
@@ -436,6 +449,21 @@ export function DocumentsPage() {
         }
         actions={
           <>
+            {years.length > 1 ? (
+              <ChartRangeSelect
+                label="Tax year"
+                command="documents.year."
+                options={years.map((item) => ({
+                  value: item,
+                  label: String(item),
+                  accessibleLabel: String(item),
+                }))}
+                value={year}
+                onValueChange={(item) =>
+                  void navigate({ to: '/documents', search: { year: item }, replace: true })
+                }
+              />
+            ) : null}
             <Button
               icon={Plus}
               size="compact"
@@ -457,28 +485,6 @@ export function DocumentsPage() {
             </Button>
           </>
         }
-      />
-      <SelectorStrip
-        label="Tax years"
-        items={years.map((item) => {
-          const income = insights?.years.find((entry) => entry.year === item)?.income
-          const count = documents.filter(
-            (document) => (document.taxYear ?? thisYear) === item,
-          ).length
-          return {
-            id: String(item),
-            label: String(item),
-            // The year's mark counts its documents.
-            mark: (
-              <span className="documents-year-mark" aria-label={countOf(count, 'document')}>
-                {count}
-              </span>
-            ),
-            link: { to: '/documents', search: { year: item } },
-            current: item === year,
-            value: income ? income.wages + income.selfEmployment : null,
-          }
-        })}
       />
       <div className="documents-toolbar">
         <label className="documents-search">
@@ -537,14 +543,14 @@ export function DocumentsPage() {
           <SectionHeading
             title={`Not added · ${importer.result.failed.length}`}
             action={
-              <Button size="compact" data-command="documents.close" onClick={importer.dismiss}>
+              <Button size="compact" onClick={importer.dismiss}>
                 Dismiss
               </Button>
             }
           />
           <ul className="documents-rows">
             {importer.result.failed.map((failure) => (
-              <li className="documents-row" key={failure.name}>
+              <li className="list-row documents-row" key={failure.name}>
                 <span className="documents-row-mark" aria-hidden="true">
                   <FileText size={15} />
                 </span>
@@ -586,7 +592,7 @@ export function DocumentsPage() {
         ) : null}
       </div>
       {selected && viewing ? <DocumentViewer document={selected} onClose={closeViewer} /> : null}
-      {dragging ? (
+      {importer.dragging ? (
         <div className="documents-drop" aria-hidden="true">
           <FolderPlus size={16} />
           <span>Drop to add to Documents</span>
@@ -733,14 +739,10 @@ function DocumentList({
   const commit = useCommit()
   const navigate = useNavigate()
   const names = financeSettings(data).accountNames
-  const accountName = (id: string) =>
-    accountDisplayName(
-      id,
-      data.accounts.find((account) => account.id === id)?.name ?? 'Account',
-      names,
-    )
+  const accountName = (id: string) => namedAccount(data, id, names)
   // ↑ and ↓ step through every group in the order shown, opening each document beside the list.
   const order = groups.flatMap(({ kinds }) => grouped(documents, kinds))
+  const orderKey = order.map((document) => `${document.id}:${document.taxYear}`).join(',')
   const step = useCallback(
     (direction: -1 | 1) => {
       const index = order.findIndex((document) => document.id === selected)
@@ -753,7 +755,8 @@ function DocumentList({
           replace: true,
         })
     },
-    [navigate, order, selected, year],
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- keyed by the documents listed
+    [navigate, orderKey, selected, year],
   )
   useRegisterActions(
     useMemo<AppAction[]>(
@@ -783,7 +786,7 @@ function DocumentList({
   // The open row stays in view as the arrows move through a long list.
   useEffect(() => {
     globalThis.document
-      ?.querySelector('.documents-row.is-selected')
+      ?.querySelector('.documents-row[data-selected]')
       ?.scrollIntoView({ block: 'nearest' })
   }, [selected])
   if (!documents.length && searching)
@@ -863,7 +866,8 @@ function DocumentList({
                 return (
                   <li key={document.id}>
                     <Link
-                      className={`documents-row${document.id === selected ? ' is-selected' : ''}`}
+                      className="list-row documents-row"
+                      data-selected={document.id === selected || undefined}
                       data-keyboard-row
                       data-keyboard-open
                       to="/documents"
@@ -891,7 +895,7 @@ function DocumentList({
                           </span>
                         ) : null}
                         {state.tone === 'quiet' ? null : (
-                          <span className={`documents-badge is-${state.tone}`} title={state.label}>
+                          <span className={`documents-badge is-${state.tone}`}>
                             {state.tone === 'done' ? <Check size={12} aria-hidden="true" /> : null}
                             {state.label}
                           </span>
@@ -926,15 +930,12 @@ function DocumentPanel({
 }) {
   const commit = useCommit()
   const navigate = useNavigate()
+  const search = useSearch({ from: '/documents' })
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const deleteTrigger = useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = useState<string>()
   const names = financeSettings(data).accountNames
-  const accountName = (id: string) =>
-    accountDisplayName(
-      id,
-      data.accounts.find((account) => account.id === id)?.name ?? 'Account',
-      names,
-    )
+  const accountName = (id: string) => namedAccount(data, id, names)
   const keep = insights?.keep.find((item) => item.documentId === document.id)
   const pay = insights?.pay.filter((link) => link.documentId === document.id) ?? []
   const prediction = insights?.years
@@ -945,14 +946,16 @@ function DocumentPanel({
     try {
       const snapshot = await task()
       if (snapshot) commit(snapshot)
+      return true
     } catch (error) {
       toast.error(`Could not ${what}`, { description: errorMessage(error) })
+      return false
     } finally {
       setBusy(undefined)
     }
   }
   const change = (next: DocumentChange) =>
-    void run('save the document', () => updateDocument(document.id, next))
+    run('save the document', () => updateDocument(document.id, next))
   const open = toCheck(document)
   const lead = headlineField(document)
   // What the document is and whose it is: tucked away once read, open while it has no account.
@@ -979,7 +982,7 @@ function DocumentPanel({
           scope: 'page',
           // Shift arrives in the key itself, so ⇧⌘C is Meta+C.
           bindings: [{ sequence: ['Meta+C'], label: '⇧⌘C' }],
-          run: () => change({ reviewed: !document.reviewed }),
+          run: () => void change({ reviewed: !document.reviewed }),
         },
         {
           id: 'documents.reread',
@@ -1028,7 +1031,7 @@ function DocumentPanel({
             icon={X}
             aria-keyshortcuts="Escape"
             data-command="documents.close"
-            onClick={() => void navigate({ to: '/documents', search: {} })}
+            onClick={() => void navigate({ to: '/documents', search: { year: search.year } })}
           >
             Close
           </Button>
@@ -1042,6 +1045,9 @@ function DocumentPanel({
         {document.accountId ? <span>{accountName(document.accountId)}</span> : null}
         {keep ? (
           <span>{keep.until ? `Keep until ${formatDay(keep.until)}` : keep.reason}</span>
+        ) : null}
+        {insights?.superseded.includes(document.id) ? (
+          <span>A corrected form or another copy counts in its place</span>
         ) : null}
       </p>
       {lead?.amount != null ? (
@@ -1059,7 +1065,10 @@ function DocumentPanel({
       ) : null}
       {document.summary ? (
         <section className="documents-summary-note" aria-label="Summary">
-          <p>{document.summary}</p>
+          {/* A summary's figures are prose no formatter masks. */}
+          <p>
+            {amountsHidden() ? 'The summary is hidden while values are hidden.' : document.summary}
+          </p>
           <small>
             <Sparkles size={12} aria-hidden="true" />
             Apple Intelligence, on this Mac · figures from the document
@@ -1095,7 +1104,7 @@ function DocumentPanel({
           aria-pressed={document.reviewed ?? false}
           aria-keyshortcuts="Meta+Shift+C"
           data-command="documents.reviewed"
-          onClick={() => change({ reviewed: !document.reviewed })}
+          onClick={() => void change({ reviewed: !document.reviewed })}
         >
           {document.reviewed ? 'Checked' : 'Mark checked'}
         </Button>
@@ -1111,36 +1120,37 @@ function DocumentPanel({
         >
           {busy === 'read the document again' ? 'Reading…' : 'Reread'}
         </Button>
-        <span className="documents-actions-end">
+        <div className="documents-actions-end">
           {confirmDelete ? (
-            <>
-              <Button
-                size="compact"
-                data-command="documents.delete"
-                onClick={() => setConfirmDelete(false)}
-                autoFocus
-              >
-                Cancel
-              </Button>
-              <Button
-                size="compact"
-                variant="destructive"
-                disabled={!!busy}
-                aria-busy={busy === 'delete the document' || undefined}
-                data-command="documents.delete"
-                onClick={() =>
-                  void run('delete the document', async () => {
-                    const snapshot = await deleteDocuments([document.id])
-                    await navigate({ to: '/documents', search: {} })
-                    return snapshot
-                  })
-                }
-              >
-                {busy === 'delete the document' ? 'Deleting…' : 'Delete'}
-              </Button>
-            </>
+            <InlineConfirm
+              label="Delete document"
+              pending={busy === 'delete the document'}
+              onCancel={() => setConfirmDelete(false)}
+              returnFocus={() => deleteTrigger.current}
+              actions={
+                <Button
+                  size="compact"
+                  variant="destructive"
+                  disabled={!!busy}
+                  aria-busy={busy === 'delete the document' || undefined}
+                  data-command="documents.delete"
+                  onClick={() =>
+                    void run('delete the document', async () => {
+                      const snapshot = await deleteDocuments([document.id])
+                      await navigate({ to: '/documents', search: { year: search.year } })
+                      return snapshot
+                    })
+                  }
+                >
+                  {busy === 'delete the document' ? 'Deleting…' : 'Delete'}
+                </Button>
+              }
+            >
+              <p>The original and what Brief read from it go, and nothing brings them back.</p>
+            </InlineConfirm>
           ) : (
             <Button
+              ref={deleteTrigger}
               size="icon-compact"
               variant="ghost"
               icon={Trash2}
@@ -1151,7 +1161,7 @@ function DocumentPanel({
               Delete document…
             </Button>
           )}
-        </span>
+        </div>
       </div>
       <DocumentDetails
         document={document}
@@ -1320,9 +1330,23 @@ function YearSummary({
   documents: BriefDocument[]
   insight?: YearInsight
 }) {
-  const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not update the tax profile')
+  const [confirmIncome, setConfirmIncome] = useState(false)
+  const [savingIncome, setSavingIncome] = useState(false)
+  const incomeTrigger = useRef<HTMLButtonElement>(null)
   const profile = financeSettings(data).taxProfile
   const income = insight?.income
+  const applyIncome = async (taxableIncome: number) => {
+    setSavingIncome(true)
+    const saved = await save((current) => ({
+      ...current,
+      taxProfile: current.taxProfile
+        ? { ...current.taxProfile, taxableIncome }
+        : current.taxProfile,
+    }))
+    setSavingIncome(false)
+    if (saved) setConfirmIncome(false)
+  }
   return (
     <div className="documents-summary">
       <Coverage documents={documents} year={year} today={today} />
@@ -1334,6 +1358,9 @@ function YearSummary({
               <dt>
                 Wages
                 <small>{income.wagesFrom === 'w2' ? 'W-2s' : 'Pay statements'}</small>
+                {income.uncountedEmployers.length ? (
+                  <small>{`Leaves out ${income.uncountedEmployers.join(', ')}: deposits only`}</small>
+                ) : null}
               </dt>
               <dd className="sensitive-value">{formatCurrency(income.wages)}</dd>
             </div>
@@ -1346,7 +1373,11 @@ function YearSummary({
                 <div>
                   <dt>
                     Self-employment tax
-                    <small>Nothing withheld</small>
+                    <small>
+                      {income.selfEmploymentTax == null
+                        ? 'This year’s wage base isn’t published'
+                        : 'Nothing withheld'}
+                    </small>
                   </dt>
                   <dd className="sensitive-value negative">
                     {formatCurrency(income.selfEmploymentTax)}
@@ -1369,22 +1400,34 @@ function YearSummary({
           year === Number(data.insights?.today.slice(0, 4)) ? (
             profile.taxableIncome === income.taxableIncome ? (
               <p className="documents-note">Your tax estimate uses this.</p>
+            ) : confirmIncome ? (
+              <InlineConfirm
+                label="Use in tax estimate"
+                pending={savingIncome}
+                onCancel={() => setConfirmIncome(false)}
+                returnFocus={() => incomeTrigger.current}
+                actions={
+                  <Button
+                    size="compact"
+                    variant="destructive"
+                    disabled={savingIncome}
+                    aria-busy={savingIncome || undefined}
+                    onClick={() => void applyIncome(income.taxableIncome ?? 0)}
+                  >
+                    Use this
+                  </Button>
+                }
+              >
+                <p>
+                  It replaces the taxable income you entered in Settings, which nothing brings back.
+                </p>
+              </InlineConfirm>
             ) : (
               <Button
+                ref={incomeTrigger}
                 size="compact"
                 data-command="documents.use-income"
-                onClick={() =>
-                  void updateSettings((current) => ({
-                    ...current,
-                    taxProfile: current.taxProfile
-                      ? { ...current.taxProfile, taxableIncome: income.taxableIncome ?? 0 }
-                      : current.taxProfile,
-                  })).catch((error) =>
-                    toast.error('Could not update the tax profile', {
-                      description: errorMessage(error),
-                    }),
-                  )
-                }
+                onClick={() => setConfirmIncome(true)}
               >
                 Use in tax estimate
               </Button>

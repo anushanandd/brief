@@ -10,7 +10,6 @@ export const reportsQuery = (data: FinanceSnapshot | undefined, request: ReportR
     queryKey: ['reports', ...snapshotKey(data), request],
     queryFn: () => getReports(request),
     staleTime: Infinity,
-    retry: false,
   })
 
 /**

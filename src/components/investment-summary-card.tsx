@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ZodError } from 'zod'
 
 import { holdingsKey, type HoldingsIdentity } from '../hooks/use-finance'
@@ -7,7 +7,7 @@ import { type ChartPeriod } from '../lib/graph-preferences'
 import { summaryStart } from '../lib/investment-summary'
 import type { FinanceSnapshot } from '../lib/schema'
 import { BriefLine } from './brief-line'
-import { AsOf, Changed, Headlines, MarketWrap } from './investment-summary-parts'
+import { Changed, Headlines, MarketWrap, Updated } from './investment-summary-parts'
 import { Card, EmptyState, SectionHeading } from './ui'
 
 type SummaryInputs = HoldingsIdentity & Pick<FinanceSnapshot, 'transactions'>
@@ -17,12 +17,10 @@ type SummaryInputs = HoldingsIdentity & Pick<FinanceSnapshot, 'transactions'>
  * holdings, trades, and dividends. Trades change only with a refresh or an import, which
  * advance `revision`; among edits a manual account or closed date changes which positions are
  * held; and a category edit can make a transaction a dividend or stop it being one, so the
- * dividends' IDs are part of the key. Prices are left out: the page's holdings carry live
- * prices that change with every tick, and Rust reads the committed snapshot, not these.
+ * dividends' IDs are part of the key.
  */
 export const summaryInputsKey = (data: SummaryInputs) => [
-  holdingsKey(data)[0],
-  data.holdings.map(({ accountId, ticker, shares }) => [accountId, ticker, shares]),
+  ...holdingsKey(data),
   data.transactions
     .filter((transaction) => transaction.classification?.mark === 'dividend')
     .map((transaction) => transaction.id),
@@ -40,22 +38,33 @@ const SUMMARY_STALE_MS = 30 * 60_000
 // that word was missed.
 const REFRESHING_RECHECK_MS = 60_000
 
+/** A summary's query, shared by its cards and the holding's route. */
+export const investmentSummaryQuery = (
+  start: string | undefined,
+  ticker: string | undefined,
+  data: SummaryInputs,
+) =>
+  queryOptions({
+    queryKey: summaryKey(start, ticker, data),
+    queryFn: () => getInvestmentSummary(start!, ticker),
+    staleTime: SUMMARY_STALE_MS,
+  })
+
 /**
- * A summary with its figures, for the period the page shows. Rust answers at once from the
- * summary it saved; one made from older inputs comes marked `refreshing` while Rust makes the
- * new one. `current` is the summary only when it isn't refreshing, for the cards that set its
- * figures beside today's; the summary card shows a refreshing one, marked.
+ * A summary with its figures, for the period the page shows ending today, even while the page
+ * is scrolled back: `data` is today's snapshot, never one measured to an earlier day. Rust
+ * answers at once from the summary it saved; one made from older inputs comes marked
+ * `refreshing` while Rust makes the new one. `current` is the summary only when it isn't
+ * refreshing, for the cards that set its figures beside today's; the summary card shows a
+ * refreshing one, marked.
  */
 export function useInvestmentSummary(data: FinanceSnapshot, range: ChartPeriod, ticker?: string) {
   const native = typeof window !== 'undefined' && isTauri()
   const start = summaryStart(data, range)
   const summary = useQuery({
-    queryKey: summaryKey(start, ticker, data),
-    queryFn: () => getInvestmentSummary(start!, ticker),
+    ...investmentSummaryQuery(start, ticker, data),
     // The browser preview has the portfolio's summary from the synthetic seed.
     enabled: (native || !ticker) && Boolean(start),
-    staleTime: SUMMARY_STALE_MS,
-    retry: false,
     refetchInterval: (query) => (query.state.data?.refreshing ? REFRESHING_RECHECK_MS : false),
     // After a refresh the key changes; the same scope's last summary stays up, marked as
     // updating, for the moment Rust takes to answer, instead of a loading state.
@@ -109,18 +118,7 @@ export function InvestmentSummaryCard({
     <Card className="portfolio-card investment-summary-card">
       <SectionHeading
         title="Summary"
-        action={
-          result ? (
-            <>
-              {refreshing ? (
-                <span className="investment-summary-updating" role="status">
-                  Updating
-                </span>
-              ) : null}
-              <AsOf summary={result} />
-            </>
-          ) : undefined
-        }
+        action={result ? <Updated summary={result} refreshing={refreshing} /> : undefined}
       />
       {!native && ticker ? (
         <EmptyState>Needs the desktop app.</EmptyState>

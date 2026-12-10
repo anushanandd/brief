@@ -9,8 +9,8 @@ use std::{
 use serde_json::Value;
 
 use super::{
-    change::Reason, empty_state, legacy::LEGACY_FINANCE_FILES, validate_state, BackupInfo,
-    FinanceState, Storage, EDIT_BACKUP_INTERVAL,
+    change::Reason, empty_state, validate_state, BackupInfo, FinanceState, Storage,
+    EDIT_BACKUP_INTERVAL,
 };
 use crate::database::Database;
 use crate::documents::{crypto::DocumentKey, files::DocumentFiles};
@@ -45,7 +45,13 @@ impl Drop for Scratch {
 
 impl Storage {
     pub(super) fn backup_path(&self) -> PathBuf {
-        self.path.with_file_name("finance-state.backup.sqlite3")
+        self.path.with_file_name(super::generations::ROLLING)
+    }
+
+    fn data_directory(&self) -> Result<&Path, String> {
+        self.path
+            .parent()
+            .ok_or_else(|| "Local data directory unavailable".into())
     }
 
     /// Backs the database up before a durable write: the rolling copy every time, and the
@@ -57,11 +63,7 @@ impl Storage {
             return Ok(());
         }
         self.database.backup(&self.backup_path())?;
-        let directory = self
-            .path
-            .parent()
-            .ok_or("Local data directory unavailable")?;
-        super::generations::keep_daily(&self.database, directory, (self.today)())
+        super::generations::keep_daily(&self.database, self.data_directory()?, (self.today)())
     }
 
     pub fn recover(&mut self, restore: bool) -> Result<Value, String> {
@@ -69,84 +71,75 @@ impl Storage {
         if restore && !recovery.can_restore {
             return Err("No valid retained snapshot is available".into());
         }
+        let source = self.recovery_source.clone().filter(|_| restore);
         let next = validate_state(if restore {
             self.data.clone()
         } else {
             empty_state()?
         })?;
-        // Retain the original bytes before replacing anything, including a newer-version file.
-        for path in [&self.path, &self.backup_path()] {
+        // Retain the original bytes before replacing anything, including a newer-version file;
+        // a restore retains the database itself as it installs the copy.
+        let originals = match source {
+            Some(_) => vec![self.backup_path()],
+            None => vec![self.path.clone(), self.backup_path()],
+        };
+        for path in &originals {
             if path.exists() {
-                let retained =
-                    path.with_extension(format!("retained-{}.sqlite3", uuid::Uuid::new_v4()));
-                fs::copy(path, retained)
-                    .map_err(|_| "Could not retain the original file; no recovery was applied")?;
+                super::generations::retain(self.data_directory()?, |retained| {
+                    fs::copy(path, retained).map(drop).map_err(|_| {
+                        "Could not retain the original file; no recovery was applied".into()
+                    })
+                })?;
             }
         }
-        let temporary = Scratch::new(
-            self.path
-                .with_extension(format!("{}.tmp", uuid::Uuid::new_v4())),
-        );
-        let mut database = Database::open(temporary.path())?;
-        database.checkpoint(
-            &next,
-            if restore {
-                Reason::Restore
-            } else {
-                Reason::Start
-            },
-        )?;
-        drop(database);
-        fs::rename(temporary.path(), &self.path).map_err(|error| error.to_string())?;
-        self.database = Database::open(&self.path)?;
-        self.data = next;
-        self.recovery = None;
-        self.pending = None;
+        if let Some(source) = source {
+            // The chosen copy whole: its log, statements, sessions, and summaries.
+            self.import_backup(&source, None, None)?;
+        } else {
+            // Only an earlier version's JSON, or a fresh start: a database holding the state.
+            let temporary = super::generations::scratch(self.data_directory()?);
+            let mut database = Database::open(temporary.path())?;
+            database.checkpoint(
+                &next,
+                if restore {
+                    Reason::Restore
+                } else {
+                    Reason::Start
+                },
+            )?;
+            drop(database);
+            fs::rename(temporary.path(), &self.path).map_err(|error| error.to_string())?;
+            self.database = Database::open(&self.path)?;
+            self.data = next;
+            self.recovery = None;
+            self.pending = None;
+        }
+        self.recovery_source = None;
         // Primary is now valid. A failed backup is safe to retry on the next durable write.
         let _ = self.back_up();
         self.snapshot()
     }
 
-    /// Erases every copy of the user's finance data Brief keeps, and every cache derived from
-    /// it. Keychain credentials stay: removing them is a separate action.
-    pub fn erase(&mut self) -> Result<Value, String> {
+    /// Erases every copy of the user's finance data Brief keeps in its folder: each file
+    /// `inventory::KNOWN` says erasing removes, and the finance database's rows. Documents'
+    /// originals go too; this Mac's document key stays in Keychain, so backups saved earlier
+    /// still open, as do other Keychain credentials. `warnings` say what erasing couldn't reach,
+    /// and stay in the erased snapshot until the next refresh.
+    pub fn erase(&mut self, warnings: Vec<String>) -> Result<Value, String> {
         self.ensure_writable()?;
-        let directory = self
-            .path
-            .parent()
-            .ok_or("Local data directory unavailable")?;
-        // Documents' originals go too; this Mac's document key stays in Keychain, so backups
-        // saved earlier still open.
-        let mut removable = vec![self.backup_path(), self.documents_path()?];
-        removable.extend(LEGACY_FINANCE_FILES.map(|name| directory.join(name)));
-        // Every other copy of the finance database goes too, whatever made it: retained copies,
-        // backups, and copies an earlier version or a migration left behind, with their WAL
-        // files. Only the open database and its own WAL files stay.
-        let live = self
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if let Ok(entries) = fs::read_dir(directory) {
-            removable.extend(entries.flatten().filter_map(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                let copy = name.starts_with("finance-state.")
-                    && !name.starts_with(&live)
-                    && [".sqlite3", ".sqlite3-wal", ".sqlite3-shm"]
-                        .iter()
-                        .any(|suffix| name.ends_with(suffix));
-                copy.then(|| entry.path())
-            }));
-        }
-        // A panic's message may quote what it was handling.
-        removable.push(directory.join(crate::panic_log::FILE));
-        for path in removable {
-            if path.exists() {
-                fs::remove_file(path).map_err(|_| "Could not remove retained financial data")?;
+        let directory = self.data_directory()?;
+        for entry in fs::read_dir(directory)
+            .map_err(|_| "Brief's data folder can't be read")?
+            .flatten()
+        {
+            let removed = crate::inventory::known(&entry.file_name().to_string_lossy())
+                .is_some_and(|(_, on_erase)| on_erase == crate::inventory::OnErase::Removed);
+            if removed && entry.path().is_file() {
+                fs::remove_file(entry.path())
+                    .map_err(|_| "Could not remove retained financial data")?;
             }
         }
-        // The dated and pre-migration copies, and those a release kept.
+        // The copies in backups/ and releases/.
         super::generations::erase(directory)?;
         let opened = self.opened_directory()?;
         if opened.exists() {
@@ -154,6 +147,7 @@ impl Storage {
         }
 
         let mut next = empty_state()?;
+        next.snapshot.sync_warnings = warnings;
         next.revision = self
             .data
             .revision
@@ -236,59 +230,78 @@ impl Storage {
         })
     }
 
-    /// Puts a backup's document originals in place: as they are when this Mac sealed them,
-    /// otherwise opened with the backup's key under `passphrase` and sealed again with this
-    /// Mac's. Returns how many couldn't be opened.
+    /// Puts the document originals the database at `copy` carries into `documents.sqlite3`, one
+    /// at a time: as they are when this Mac sealed them, opened with `theirs` (the backup's key)
+    /// and sealed again with this Mac's when it can, and otherwise as they are, unless a copy is
+    /// already here, for the Mac whose key opens them. Returns how many this Mac can't open.
     fn restore_document_files(
         &self,
+        copy: &Path,
+        key: Option<&DocumentKey>,
+        theirs: Option<&DocumentKey>,
+    ) -> Result<usize, String> {
+        let here = key.map(DocumentKey::fingerprint);
+        let mut store = None;
+        let mut locked = 0;
+        DocumentFiles::each_in(copy, |id, fingerprint, sealed| {
+            let store = match &mut store {
+                Some(store) => store,
+                empty => empty.insert(DocumentFiles::open(&self.documents_path()?)?),
+            };
+            let opened = theirs
+                .filter(|theirs| theirs.fingerprint() == fingerprint)
+                .and_then(|theirs| theirs.open(&id, &sealed).ok());
+            match (key, opened) {
+                _ if here.as_ref() == Some(&fingerprint) => store.put(&id, &fingerprint, &sealed),
+                (Some(key), Some(contents)) => {
+                    store.put(&id, &key.fingerprint(), &key.seal(&id, &contents)?)
+                }
+                _ => {
+                    locked += 1;
+                    store.put_missing(&id, &fingerprint, &sealed)
+                }
+            }
+        })?;
+        Ok(locked)
+    }
+
+    /// Restores the backup at `source` whole: its state and change log, statements, and saved
+    /// sessions and summaries. Its document originals go to `documents.sqlite3` first, never into
+    /// the finance database. Returns how many originals this Mac can't open.
+    pub fn import_backup(
+        &mut self,
         source: &Path,
         key: Option<&DocumentKey>,
         passphrase: Option<&str>,
     ) -> Result<usize, String> {
-        let files = DocumentFiles::read_backup(source)?;
-        if files.is_empty() {
-            return Ok(0);
-        }
-        let Some(key) = key else {
-            return Ok(files.len());
-        };
+        // Not a Brief backup, or a wrong passphrase, stops the restore before anything is copied.
+        Database::check_brief_file(source)?;
         let theirs = match (DocumentFiles::read_backup_key(source)?, passphrase) {
             (Some((_, Some(wrapped))), Some(passphrase)) => {
                 Some(DocumentKey::unwrap(&wrapped, passphrase)?)
             }
             _ => None,
         };
-        let store = DocumentFiles::open(&self.documents_path()?)?;
-        let mut locked = 0;
-        for (id, fingerprint, sealed) in files {
-            if fingerprint == key.fingerprint() {
-                store.put(&id, &fingerprint, &sealed)?;
-            } else if let Some(contents) = theirs
-                .as_ref()
-                .filter(|theirs| theirs.fingerprint() == fingerprint)
-                .and_then(|theirs| theirs.open(&id, &sealed).ok())
-            {
-                store.put(&id, &key.fingerprint(), &key.seal(&id, &contents)?)?;
-            } else {
-                locked += 1;
-            }
+        let (temporary, database, next) = self.validated_backup_copy(source)?;
+        // Originals go in before the state is swapped, so no restored document lacks its file.
+        let locked = self.restore_document_files(temporary.path(), key, theirs.as_ref())?;
+        let installed = self.install_backup(temporary, database, next);
+        // A failed install in recovery leaves the shown copy, not the user's documents, so
+        // nothing is pruned by it.
+        if installed.is_ok() || self.recovery.is_none() {
+            self.prune_document_files()?;
         }
-        Ok(locked)
+        installed.map(|()| locked)
     }
 
-    pub fn import_backup(
+    /// Replaces the finance database with the validated copy `database` holds at `next`.
+    fn install_backup(
         &mut self,
-        source: &Path,
-        key: Option<&DocumentKey>,
-        passphrase: Option<&str>,
+        temporary: Scratch,
+        mut database: Database,
+        mut next: FinanceState,
     ) -> Result<(), String> {
-        // A wrong passphrase stops the restore before anything changes.
-        if let (Some((_, Some(wrapped))), Some(passphrase)) =
-            (DocumentFiles::read_backup_key(source)?, passphrase)
-        {
-            DocumentKey::unwrap(&wrapped, passphrase)?;
-        }
-        let (temporary, mut database, mut next) = self.validated_backup_copy(source)?;
+        database.drop_document_tables()?;
         next.revision = self
             .data
             .revision
@@ -299,15 +312,15 @@ impl Storage {
         // The backup's log comes with it; replay starts from the state as restored.
         database.checkpoint(&next, Reason::Restore)?;
         Database::validate_backup(temporary.path())?;
-        let retained = self
-            .path
-            .with_extension(format!("retained-{}.sqlite3", uuid::Uuid::new_v4()));
-        if self.recovery.is_some() && self.path.exists() {
-            fs::copy(&self.path, &retained)
-                .map_err(|_| "Could not retain the unreadable finance database")?;
-        } else {
-            self.database.backup(&retained)?;
-        }
+        super::generations::retain(self.data_directory()?, |retained| {
+            if self.recovery.is_some() && self.path.exists() {
+                fs::copy(&self.path, retained)
+                    .map(drop)
+                    .map_err(|_| "Could not retain the unreadable finance database".into())
+            } else {
+                self.database.backup(retained)
+            }
+        })?;
         self.back_up()?;
         if self.recovery.is_some() {
             drop(database);
@@ -319,8 +332,6 @@ impl Storage {
         self.data = next;
         self.pending = None;
         self.recovery = None;
-        self.restore_document_files(source, key, passphrase)?;
-        self.prune_document_files()?;
         Ok(())
     }
 
@@ -333,13 +344,7 @@ impl Storage {
         if !metadata.is_file() || metadata.len() == 0 {
             return Err("Backup is empty or is not a file".into());
         }
-        if metadata.len() > 512 * 1024 * 1024 {
-            return Err("Backup exceeds 512 MB".into());
-        }
-        let temporary = Scratch::new(
-            self.path
-                .with_extension(format!("{}.import", uuid::Uuid::new_v4())),
-        );
+        let temporary = super::generations::scratch(self.data_directory()?);
         Database::copy_backup(source, temporary.path())?;
         Database::validate_backup(temporary.path())?;
         let database = Database::open(temporary.path())?;

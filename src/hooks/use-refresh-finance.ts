@@ -1,13 +1,12 @@
-import { useIsFetching, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { listen } from '@tauri-apps/api/event'
-import { createElement, useCallback, useEffect, useRef } from 'react'
+import { createElement, useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 
 import { RefreshProgress, type RefreshProgressTask } from '../components/refresh-progress'
 import { isTauri, refreshFinanceSnapshot, syncWallet } from '../lib/api'
 import { setFinanceSnapshot } from './use-finance'
 
-const refreshQueryKey = ['refresh-finance'] as const
 const AUTO_REFRESH_INTERVAL_MS = 60 * 60 * 1_000
 const WALLET_CHECK_INTERVAL_MS = 60_000
 
@@ -22,40 +21,45 @@ export function isFinanceSyncStale(updatedAt: string, now = Date.now()) {
   return !Number.isFinite(syncedAt) || now - syncedAt >= AUTO_REFRESH_INTERVAL_MS
 }
 
-export function useFinanceRefreshState() {
-  return useIsFetching({ queryKey: refreshQueryKey }) > 0
+let running: ReturnType<typeof refreshFinanceSnapshot> | undefined
+const listeners = new Set<() => void>()
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
 }
 
-const refreshKey = (live: boolean) => [...refreshQueryKey, live ? 'live' : 'saved'] as const
-const startRefresh = (client: QueryClient, live: boolean) =>
-  client.fetchQuery({
-    queryKey: refreshKey(live),
-    queryFn: () => refreshFinanceSnapshot({ liveBalances: live }),
-    staleTime: 0,
-  })
+function announce() {
+  for (const listener of listeners) listener()
+}
+
+export function isRefreshing() {
+  return running !== undefined
+}
+
+export function useFinanceRefreshState() {
+  return useSyncExternalStore(subscribe, isRefreshing, isRefreshing)
+}
 
 /**
- * Runs one refresh at a time. Asking while one runs joins it, except a live-balance refresh
- * asked for during an ordinary one: that waits for it to finish, then runs live, so what was
- * asked for happens. An ordinary request joins a live one already running, which is fresher.
- * Live balances are billed, so only an explicit `live` request ever fetches them.
+ * Runs one refresh at a time: asking while one runs joins it. A refresh writes, so it is never
+ * retried, and its result goes to the snapshot cache only.
  */
-export async function refreshOnce(client: QueryClient, live: boolean) {
-  const running = (mode: boolean) => client.isFetching({ queryKey: refreshKey(mode), exact: true })
-  if (running(true)) return startRefresh(client, true)
-  if (!live || !running(false)) return startRefresh(client, live)
-  await startRefresh(client, false).catch(() => undefined)
-  return refreshOnce(client, true)
+export function refreshOnce() {
+  if (running) return running
+  running = refreshFinanceSnapshot().finally(() => {
+    running = undefined
+    announce()
+  })
+  announce()
+  return running
 }
 
 export function useRefreshFinance() {
   const queryClient = useQueryClient()
 
   return useCallback(
-    async ({
-      silent = false,
-      liveBalances = false,
-    }: { silent?: boolean; liveBalances?: boolean } = {}) => {
+    async ({ silent = false }: { silent?: boolean } = {}) => {
       const startedAt = Date.now()
       const tasks = new Map<string, RefreshProgressTask>()
       const description = (detail?: string, finished = false) =>
@@ -89,7 +93,7 @@ export function useRefreshFinance() {
       }
 
       try {
-        const { snapshot, warnings } = await refreshOnce(queryClient, liveBalances)
+        const { snapshot, warnings } = await refreshOnce()
         setFinanceSnapshot(queryClient, snapshot)
         if (!silent && warnings.length) {
           toast.warning('Refresh completed with notices', {

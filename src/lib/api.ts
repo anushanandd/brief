@@ -2,16 +2,15 @@ import { getVersion } from '@tauri-apps/api/app'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { openUrl } from '@tauri-apps/plugin-opener'
 
-import seedView from '../data/seed-view.json'
 import type { ActivityTotals } from './bindings/ActivityTotals'
+import type { AppUpdate } from './bindings/AppUpdate'
 import type { AssistantAnswer } from './bindings/AssistantAnswer'
 import type { CardDraft } from './bindings/CardDraft'
 import type { CardRulesChange } from './bindings/CardRulesChange'
 import type { CatalogCard } from './bindings/CatalogCard'
 import type { DocumentImport as NativeDocumentImport } from './bindings/DocumentImport'
-import type { LocalModels } from './bindings/LocalModels'
-import type { PortfolioNews } from './bindings/PortfolioNews'
-import type { ProgramPrefill } from './bindings/ProgramPrefill'
+import type { PeriodAsOf } from './bindings/PeriodAsOf'
+import type { RestoredBackup as NativeRestoredBackup } from './bindings/RestoredBackup'
 import { previewFinanceSettings } from './finance-settings'
 import { ledgerCallSchema, type LedgerCall } from './ledger-view'
 import { fromRust } from './rust-json'
@@ -24,8 +23,8 @@ import {
   type EarningsEvent,
   type HealthReport,
   type InvestmentSummary,
-  type PortfolioToday,
   type SectorExposure,
+  type StatementAmounts,
   type StatementPreview,
   type StatementSummary,
   type StatementSync,
@@ -51,6 +50,7 @@ import {
   type ProviderLinkSession,
   type ProviderLinkStatus,
 } from './schema'
+import { forgetEdits } from './undo'
 
 // Native results are typed by Rust's own types (src/lib/bindings), so they are read as they
 // arrive; only what Rust leaves as raw JSON (the market stream, an answer's ledger evidence) is
@@ -77,7 +77,7 @@ export async function openExternalUrl(url: string): Promise<void> {
   window.open(safeUrl, '_blank', 'noopener,noreferrer')
 }
 
-export type CredentialProvider = 'plaid' | 'snaptrade' | 'alpaca' | 'alphavantage' | 'sec' | 'exa'
+export type CredentialProvider = 'plaid' | 'snaptrade' | 'alpaca' | 'alphavantage' | 'sec'
 
 export async function getSyncRuns(): Promise<SyncRun[]> {
   if (!isTauri()) return []
@@ -103,8 +103,11 @@ export async function getSummaryRuns(): Promise<SummaryRun[]> {
 }
 
 // The preview has no native runtime; its view was made by Rust from the synthetic seed. A card
-// other than the seed's own leaves the benefits and statement it was computed for.
-const browserSnapshot = (): FinanceSnapshot => {
+// other than the seed's own leaves the benefits and statement it was computed for. The seed
+// loads on first use, so the native app never ships it in its startup code.
+const previewSeed = async () => (await import('../data/seed-view.json')).default
+const browserSnapshot = async (): Promise<FinanceSnapshot> => {
+  const seedView = await previewSeed()
   const view = fromRust<FinanceSnapshot>(structuredClone(seedView.view))
   const settings = previewFinanceSettings()
   const sameCard = settings.spendingAccountId === seedView.spendingAccountId
@@ -144,6 +147,15 @@ export async function getSpendingPeriod(
     return fromRust<Record<string, SpendingPeriodDetail>>(periods)[key] ?? null
   }
   return invoke<SpendingPeriodDetail | null>('get_spending_period', { request })
+}
+
+/**
+ * The chart periods' figures at an earlier day's close, computed by Rust; null for today. The
+ * preview has no native runtime, so a page scrolled back there shows them as unavailable.
+ */
+export async function getPeriodAsOf(end: string): Promise<PeriodAsOf | null> {
+  if (!isTauri()) return null
+  return invoke<PeriodAsOf | null>('get_period_as_of', { end })
 }
 
 /** Which reports to read: over which window and accounts, and the one to read in full. */
@@ -189,8 +201,15 @@ export async function getActivityTotals(ids: readonly string[]): Promise<Activit
   return invoke<ActivityTotals>('get_activity_totals', { ids })
 }
 
+/** Replaces the saved data, so ⌘Z must not put the old timeline's edits back onto it. */
+async function replacingData<T>(replace: Promise<T>) {
+  const replaced = await replace
+  forgetEdits()
+  return replaced
+}
+
 export async function recoverFinanceState(restore: boolean): Promise<FinanceSnapshot> {
-  return invoke<FinanceSnapshot>('recover_finance_state', { restore })
+  return replacingData(invoke<FinanceSnapshot>('recover_finance_state', { restore }))
 }
 
 /** A passphrase seals the documents' key into the backup, so another Mac can open them. */
@@ -204,12 +223,17 @@ export async function inspectFinanceBackup(path: string): Promise<BackupInfo> {
   return invoke<BackupInfo>('inspect_finance_backup', { path })
 }
 
+export type RestoredBackup = Omit<NativeRestoredBackup, 'snapshot'> & { snapshot: FinanceSnapshot }
+
+/** The restored data, and how many of its documents' originals only another Mac opens. */
 export async function restoreFinanceBackup(
   path: string,
   passphrase?: string,
-): Promise<FinanceSnapshot> {
+): Promise<RestoredBackup> {
   if (!isTauri()) throw new Error('Desktop app only')
-  return invoke<FinanceSnapshot>('restore_finance_backup', { path, passphrase: passphrase || null })
+  return replacingData(
+    invoke<RestoredBackup>('restore_finance_backup', { path, passphrase: passphrase || null }),
+  )
 }
 
 /** What a document import added, already had, and couldn't keep, with the view after it. */
@@ -231,7 +255,8 @@ export type DocumentChange = {
   person?: string
   corrected?: boolean
   reviewed?: boolean
-  fields?: DocumentField[]
+  /** Replaces the field with its key, so two quick edits each keep theirs. */
+  field?: DocumentField
 }
 
 export async function updateDocument(id: string, change: DocumentChange): Promise<FinanceSnapshot> {
@@ -301,13 +326,12 @@ export async function catalogBrands(): Promise<string[]> {
 export async function draftCardRules(request: {
   accountId: string
   catalogId?: string
-  readTerms: boolean
 }): Promise<CardDraft> {
   if (!isTauri()) throw new Error('Desktop app only')
   return invoke<CardDraft>('draft_card_rules', request)
 }
 
-/** Saved card rules whose catalog entry or terms page changed since they were approved. */
+/** Saved card rules whose catalog entry changed since they were approved. */
 export async function recheckCardRules(): Promise<CardRulesChange[]> {
   if (!isTauri()) throw new Error('Desktop app only')
   return invoke<CardRulesChange[]>('recheck_card_rules')
@@ -322,27 +346,33 @@ export async function chooseCatalogCard(
   return invoke<FinanceSnapshot>('choose_catalog_card', { accountId, catalogId })
 }
 
-/** A bank rule's draft fields read from a research page, each with the sentence that states it. */
-export async function prefillProgramDraft(request: {
-  gapId: string
-  url: string
-}): Promise<ProgramPrefill> {
-  if (!isTauri()) throw new Error('Desktop app only')
-  return invoke<ProgramPrefill>('prefill_program_draft', request)
-}
-
 /** Reads and checks a statement file. Rust keeps the bytes until `importStatement`. */
 export async function previewStatementImport(path: string): Promise<StatementPreview> {
   if (!isTauri()) throw new Error('Desktop app only')
   return invoke<StatementPreview>('preview_statement_import', { path })
 }
 
+/** `amounts` answers which way the file's amounts run, when its preview asked. */
 export async function importStatement(
   draftId: string,
   accountId: string,
+  amounts?: StatementAmounts,
 ): Promise<FinanceSnapshot> {
   if (!isTauri()) throw new Error('Desktop app only')
-  return invoke<FinanceSnapshot>('import_statement', { draftId, accountId })
+  return invoke<FinanceSnapshot>('import_statement', {
+    draftId,
+    accountId,
+    amounts: amounts ?? null,
+  })
+}
+
+/** Saves which way a saved statement's amounts run, so it can join history. */
+export async function answerStatementImport(
+  id: string,
+  amounts: StatementAmounts,
+): Promise<FinanceSnapshot> {
+  if (!isTauri()) throw new Error('Desktop app only')
+  return invoke<FinanceSnapshot>('answer_statement_import', { id, amounts })
 }
 
 export async function getStatementImports(): Promise<StatementSummary[]> {
@@ -382,28 +412,27 @@ export async function confirmWalletRow(id: string, confirmed: boolean): Promise<
 
 export async function eraseFinanceState(): Promise<FinanceSnapshot> {
   if (!isTauri()) throw new Error('Desktop app only')
-  return invoke<FinanceSnapshot>('erase_finance_state')
-}
-
-export async function exportSettingsFile(path: string, contents: string): Promise<void> {
-  if (!isTauri()) throw new Error('Desktop app only')
-  await invoke('export_settings_file', { path, contents })
-}
-
-export async function readSettingsFile(path: string): Promise<string> {
-  if (!isTauri()) throw new Error('Desktop app only')
-  return invoke<string>('read_settings_file', { path })
+  return replacingData(invoke<FinanceSnapshot>('erase_finance_state'))
 }
 
 export async function getAppVersion(): Promise<string> {
   return isTauri() ? getVersion() : 'Browser preview'
 }
 
+export async function checkAppUpdate(): Promise<AppUpdate | null> {
+  return invoke<AppUpdate | null>('check_app_update')
+}
+
+/** Resolves only on failure: a successful install relaunches Brief. */
+export async function installAppUpdate(): Promise<void> {
+  await invoke('install_app_update')
+}
+
 export async function getDataHealth(): Promise<HealthReport> {
   if (!isTauri()) {
     return {
       computedAt: new Date().toISOString(),
-      revision: browserSnapshot().revision ?? 0,
+      revision: (await browserSnapshot()).revision ?? 0,
       overallStatus: 'info',
       counts: { critical: 0, error: 0, warning: 0, info: 1 },
       issues: [
@@ -423,24 +452,18 @@ export async function getDataHealth(): Promise<HealthReport> {
   return invoke<HealthReport>('get_data_health')
 }
 
-/**
- * Ordinary refreshes use Plaid's cached balances. `liveBalances` requests real-time bank
- * balances, which Plaid bills per request.
- */
-export async function refreshFinanceSnapshot({
-  liveBalances = false,
-}: { liveBalances?: boolean } = {}): Promise<{
+export async function refreshFinanceSnapshot(): Promise<{
   snapshot: FinanceSnapshot
   warnings: string[]
 }> {
   if (!isTauri()) {
     return {
-      snapshot: { ...browserSnapshot(), updatedAt: new Date().toISOString() },
+      snapshot: { ...(await browserSnapshot()), updatedAt: new Date().toISOString() },
       warnings: [],
     }
   }
 
-  const snapshot = await invoke<FinanceSnapshot>('refresh_finance_snapshot', { liveBalances })
+  const snapshot = await invoke<FinanceSnapshot>('refresh_finance_snapshot')
   return { snapshot, warnings: snapshot.syncWarnings }
 }
 
@@ -510,7 +533,6 @@ export async function getIntegrationStatus(): Promise<IntegrationStatus> {
       alpaca: false,
       alphaVantage: false,
       sec: false,
-      exa: false,
     }
   return invoke<IntegrationStatus>('get_integration_status')
 }
@@ -522,8 +544,12 @@ export async function getProviderConnections(): Promise<ProviderConnection[]> {
 export async function getSnapTradeConnections(): Promise<ProviderConnection[]> {
   return isTauri() ? invoke<ProviderConnection[]>('get_snaptrade_connections') : []
 }
-export async function forgetProviderConnection(itemId: string): Promise<void> {
-  await invoke('forget_provider_connection', { itemId })
+/** Forgets a Plaid connection on this Mac; `removeAtPlaid` also ends it at Plaid first. */
+export async function forgetProviderConnection(
+  itemId: string,
+  removeAtPlaid = false,
+): Promise<void> {
+  await invoke('forget_provider_connection', { itemId, removeAtPlaid })
 }
 
 export async function authenticateSensitiveAction(): Promise<void> {
@@ -551,6 +577,15 @@ export async function saveIntegrationCredentials(
   })
 }
 
+/** The chart changes a stream message carries, if any. */
+function changesOf(payload: object) {
+  return 'chartChanges' in payload &&
+    payload.chartChanges &&
+    typeof payload.chartChanges === 'object'
+    ? fromRust<ChartChanges>(payload.chartChanges)
+    : undefined
+}
+
 export async function startMarketStream(
   symbols: string[],
   updateIntervalSeconds: number,
@@ -558,6 +593,7 @@ export async function startMarketStream(
   onUpdate: (market: MarketSnapshots) => void,
   onError: (message: string) => void,
   onHistory: (series: MarketHistory, changes?: ChartChanges) => void = () => undefined,
+  onBackfill: (points: MarketHistory, changes?: ChartChanges) => void = () => undefined,
 ): Promise<void> {
   const updates = new Channel<unknown>((payload) => {
     if (!payload || typeof payload !== 'object') return
@@ -569,13 +605,11 @@ export async function startMarketStream(
       // A malformed history only costs the detail; the live frame stays. Rust always sends
       // one, empty when it has no week, so its arrival settles the changes.
       const parsed = marketHistorySchema.safeParse(payload.chartSeries)
-      const changes =
-        'chartChanges' in payload &&
-        payload.chartChanges &&
-        typeof payload.chartChanges === 'object'
-          ? fromRust<ChartChanges>(payload.chartChanges)
-          : undefined
-      onHistory(parsed.success ? parsed.data : {}, changes)
+      onHistory(parsed.success ? parsed.data : {}, changesOf(payload))
+    } else if ('kind' in payload && payload.kind === 'backfill' && 'chartPoints' in payload) {
+      // A stream start's minutes, all at once; a malformed one only costs their detail.
+      const parsed = marketHistorySchema.safeParse(payload.chartPoints)
+      if (parsed.success) onBackfill(parsed.data, changesOf(payload))
     } else if (
       'kind' in payload &&
       payload.kind === 'error' &&
@@ -628,12 +662,6 @@ export async function getMarketNews(symbols: string[], refresh = false): Promise
   return invoke<MarketNewsResult>('get_market_news', { symbols, refresh })
 }
 
-/** The portfolio's move today at live prices, with each position's dollar effect. */
-export async function getPortfolioToday(): Promise<PortfolioToday> {
-  if (!isTauri()) throw new Error('Desktop app only')
-  return invoke<PortfolioToday>('get_portfolio_today')
-}
-
 /**
  * The portfolio's, or one holding's, period since `start`: moves against benchmarks, your
  * activity, ranked company events, the latest reported quarter, and any saved context.
@@ -643,7 +671,7 @@ export async function getInvestmentSummary(
   ticker?: string,
 ): Promise<InvestmentSummary> {
   // The preview shows the portfolio's summary Rust made from the synthetic seed.
-  if (!isTauri() && !ticker) return fromRust<InvestmentSummary>(seedView.summary)
+  if (!isTauri() && !ticker) return fromRust<InvestmentSummary>((await previewSeed()).summary)
   if (!isTauri()) throw new Error('Desktop app only')
   return invoke<InvestmentSummary>('get_investment_summary', { start, ticker: ticker ?? null })
 }
@@ -658,26 +686,10 @@ export async function warmInvestmentSummaries(start: string) {
   await invoke('warm_investment_summaries', { start })
 }
 
-/**
- * Saves the past week's news for every held stock in one request and checks EDGAR for the
- * stalest holdings, so summaries and the holdings list are ready before they're opened. Runs at
- * most every ten minutes; `refreshed` is false when it was skipped.
- */
-export async function refreshPortfolioNews(): Promise<PortfolioNews> {
-  if (!isTauri()) throw new Error('Desktop app only')
-  return invoke<PortfolioNews>('refresh_portfolio_news')
-}
-
 /** Held stocks by sector; looks up unclassified stocks in EDGAR once. */
 export async function getPortfolioSectors(): Promise<SectorExposure> {
   if (!isTauri()) throw new Error('Desktop app only')
   return invoke<SectorExposure>('get_portfolio_sectors')
-}
-
-/** The models Ollama has on this Mac, for Settings' local model. */
-export async function getLocalModels(): Promise<LocalModels> {
-  if (!isTauri()) return { running: false, models: [] }
-  return invoke<LocalModels>('get_local_models')
 }
 
 export async function getEarningsCalendar(symbols: string[]): Promise<EarningsEvent[]> {
@@ -699,9 +711,9 @@ export type FoundationAnswer = Omit<AssistantAnswer, 'evidence'> & { evidence: L
 export async function ledgerQuery(
   name: string,
   args: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
+): Promise<LedgerCall> {
   if (!isTauri()) throw new Error('Saved queries need the Brief desktop app')
-  return invoke<Record<string, unknown>>('ledger_query', { name, arguments: args })
+  return ledgerCallSchema.parse(await invoke('ledger_query', { name, arguments: args }))
 }
 
 let explanationQueue: Promise<unknown> = Promise.resolve()

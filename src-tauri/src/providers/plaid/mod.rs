@@ -1,8 +1,9 @@
 //! Plaid: bank, card, and investment connections (Items), their accounts and transactions.
 //!
-//! Balances come from Plaid's cached `/accounts/get`; the billed `/accounts/balance/get` runs
-//! only on an explicit live-balance refresh. `sync::billed_endpoints` decides every billed
-//! call, and default options and the background refresh make none, which a test holds.
+//! Balances come from Plaid's `/accounts/get`, as of its last bank sync. `sync::billed_endpoints`
+//! decides every call to an optional product, which a paid plan bills monthly per connection and
+//! the Trial plan doesn't; default settings make none, which a test holds. The Trial plan allows
+//! ten Items ever, so a Link that finished is exchanged and saved even if its session closed.
 //!
 //! Transactions are requested with the institution's original descriptor, in Plaid's v2
 //! taxonomy; a cache saved in another format (`PLAID_TRANSACTION_FORMAT`) is rebuilt once from
@@ -49,6 +50,27 @@ impl Providers {
         Ok(connections)
     }
 
+    /// Ends `item_id` at Plaid (`/item/remove`), which stops what a paid plan bills for it; the
+    /// Trial plan never frees its slot. A mutation, so it is sent once and never retried.
+    pub async fn remove_plaid_item(&self, item_id: &str) -> Result<(), String> {
+        let credentials = self.plaid_credentials()?;
+        let access_token = self
+            .read_secret::<Vec<PlaidItem>>(PLAID_ITEMS_KEY)?
+            .unwrap_or_default()
+            .into_iter()
+            .find(|item| item.item_id == item_id)
+            .map(|item| item.access_token)
+            .ok_or("That connection isn't saved")?;
+        self.plaid_once(
+            &credentials,
+            "/item/remove",
+            json!({ "access_token": access_token }),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
     pub fn forget_connection(&self, item_id: &str) -> Result<(), String> {
         self.mutate_vault(None, true, |vault| {
             update_plaid_items(vault, |items| items.retain(|item| item.item_id != item_id))
@@ -91,7 +113,7 @@ impl Providers {
             PendingSession {
                 link: pending,
                 generation,
-                expires: Instant::now() + StdDuration::from_secs(300),
+                expires: Instant::now() + StdDuration::from_secs(LINK_LIFETIME_SECONDS),
                 polling: false,
                 cancel: tokio::sync::watch::channel(false).0,
             },
@@ -240,12 +262,9 @@ impl Providers {
             session.polling = true;
             session.clone()
         };
-        let result = cancellable_link_poll(
-            session.cancel.subscribe(),
-            session.expires,
-            self.poll_link_inner(provider, session_id, session.link, browser_completed),
-        )
-        .await;
+        let result = self
+            .poll_link_inner(provider, session_id, &session, browser_completed)
+            .await;
         let mut links = self
             .links
             .lock()
@@ -284,11 +303,13 @@ impl Providers {
     }
 
     /// Trades a one-time public token for the item's access token, saving it at once, then
-    /// names the item's institution when Plaid can say.
+    /// names the item's institution when Plaid can say. Plaid has made the Item by now, so the
+    /// saves check only that the credentials are the ones the link began with, never whether
+    /// its session is still open.
     async fn exchange_public_token(
         &self,
         credentials: &PlaidCredentials,
-        session_id: &str,
+        generation: u64,
         public_token: &str,
         investments: bool,
     ) -> Result<(), String> {
@@ -312,7 +333,9 @@ impl Providers {
         };
         // Public tokens are one-time credentials. Persist each access token before
         // any optional metadata request or the next exchange can fail.
-        self.mutate_link_vault(session_id, |vault| upsert_plaid_item(vault, new_item))?;
+        self.mutate_vault(Some(generation), false, |vault| {
+            upsert_plaid_item(vault, new_item)
+        })?;
 
         let item = self
             .plaid_read(
@@ -345,7 +368,7 @@ impl Providers {
             None
         };
         if institution_id.is_some() || institution_name.is_some() {
-            self.mutate_link_vault(session_id, |vault| {
+            self.mutate_vault(Some(generation), false, |vault| {
                 update_plaid_items(vault, |items| {
                     if let Some(stored) = items.iter_mut().find(|item| item.item_id == item_id) {
                         stored.institution_id = institution_id;
@@ -361,10 +384,11 @@ impl Providers {
         &self,
         provider: &str,
         session_id: &str,
-        pending: PendingLink,
+        session: &PendingSession,
         browser_completed: bool,
     ) -> Result<LinkStatus, String> {
-        match (provider, pending) {
+        let generation = session.generation;
+        match (provider, session.link.clone()) {
             (
                 linked_provider @ ("plaid" | "plaid-investments" | "plaid-statements"),
                 PendingLink::Plaid {
@@ -378,15 +402,18 @@ impl Providers {
                 && statements_item.is_some() == (linked_provider == "plaid-statements") =>
             {
                 let credentials = self.plaid_credentials()?;
-                let response = self
-                    .plaid_read(
-                        &credentials,
-                        "/link/token/get",
-                        json!({ "link_token": link_token }),
-                    )
-                    .await
-                    .map(|(value, _)| value)
-                    .map_err(|error| error.to_string())?;
+                let response =
+                    cancellable_link_poll(session.cancel.subscribe(), session.expires, async {
+                        self.plaid_read(
+                            &credentials,
+                            "/link/token/get",
+                            json!({ "link_token": link_token }),
+                        )
+                        .await
+                        .map(|(value, _)| value)
+                        .map_err(|error| error.to_string())
+                    })
+                    .await?;
                 let public_tokens = plaid_public_tokens(&response);
                 if public_tokens.is_empty() && !plaid_link_completed(&response) {
                     if let Some(message) = plaid_link_exit(&response) {
@@ -419,7 +446,7 @@ impl Providers {
                     }
                     self.exchange_public_token(
                         &credentials,
-                        session_id,
+                        generation,
                         &public_token,
                         investments,
                     )
@@ -450,7 +477,12 @@ impl Providers {
                 },
             ) => {
                 let credentials = self.snaptrade_credentials()?;
-                let response = self.snaptrade_get(&credentials, "/authorizations").await?;
+                let response = cancellable_link_poll(
+                    session.cancel.subscribe(),
+                    session.expires,
+                    self.snaptrade_get(&credentials, "/authorizations"),
+                )
+                .await?;
                 snaptrade_link_status(&response, &existing_connection_ids, browser_completed)
             }
             _ => Err("Provider does not match this link session".into()),
@@ -542,7 +574,7 @@ impl Providers {
             crate::providers::http::count_request("Plaid", attempt > 1);
             let response = self
                 .http
-                .post(format!("https://production.plaid.com{path}"))
+                .post(format!("{}{path}", self.plaid_base))
                 .header("PLAID-CLIENT-ID", &credentials.client_id)
                 .header("PLAID-SECRET", &credentials.secret)
                 .json(&body)
@@ -566,13 +598,17 @@ impl Providers {
     }
 }
 
+/// How long a hosted Link stays open, and so how long its session is polled: a login finished
+/// after polling stopped would create an Item whose token is never exchanged.
+pub(super) const LINK_LIFETIME_SECONDS: u64 = 1800;
+
 /// A hosted Link token request: a new login for transactions or investments, or a repair of
 /// the item with `repair_token`.
 fn plaid_link_request(investments: bool, repair_token: Option<String>) -> Value {
     let mut request = json!({
         "client_name": "Brief",
         "country_codes": ["US"],
-        "hosted_link": { "url_lifetime_seconds": 1800 },
+        "hosted_link": { "url_lifetime_seconds": LINK_LIFETIME_SECONDS },
         "language": "en",
     });
     match repair_token {
@@ -594,8 +630,8 @@ fn plaid_link_request(investments: bool, repair_token: Option<String>) -> Value 
         }
     }
     if !investments {
-        // Consent only: Liabilities is not fetched or billed until the user enables card
-        // statement details in Settings.
+        // Consent only: Liabilities is not fetched until the user enables card statement
+        // details in Settings.
         request["additional_consented_products"] = json!(["liabilities"]);
     }
     request
@@ -629,7 +665,7 @@ pub(super) fn plaid_statements_link_request(access_token: String, today: NaiveDa
     json!({
         "client_name": "Brief",
         "country_codes": ["US"],
-        "hosted_link": { "url_lifetime_seconds": 1800 },
+        "hosted_link": { "url_lifetime_seconds": LINK_LIFETIME_SECONDS },
         "language": "en",
         "access_token": access_token,
         "products": ["statements"],

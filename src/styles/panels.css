@@ -76,7 +76,6 @@
 .diagnostics-summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: var(--card-padding) 0 0;
 }
 .diagnostics-stat {
   display: grid;
@@ -123,11 +122,9 @@
 }
 .logs-card {
   min-width: 0;
-  padding: var(--card-padding) var(--card-padding) var(--card-padding-end);
 }
 .news-card {
   min-width: 0;
-  padding: var(--card-padding) var(--card-padding) var(--card-padding-end);
 }
 .news-list {
   margin-top: 12px;
@@ -137,7 +134,7 @@
   contain-intrinsic-block-size: auto 82px;
   display: grid;
   min-height: 82px;
-  padding: 12px 0;
+  padding-block: 12px;
   grid-template-columns: minmax(0, 1fr) 16px;
   align-items: center;
   gap: 16px;
@@ -172,9 +169,6 @@
 }
 .news-row > svg {
   color: var(--text-tertiary);
-}
-.news-row:hover .news-row-copy > strong {
-  color: var(--accent);
 }
 
 .cash-flow-sankey-scroll {
@@ -297,10 +291,6 @@
 .activity-log-row:last-child {
   border-bottom: 0;
 }
-/* The row J and K have reached in a Diagnostics list. */
-.logs-page [data-keyboard-row]:focus {
-  background: var(--sidebar-accent);
-}
 .connection-row > div,
 .activity-log-row > div {
   min-width: 0;
@@ -388,11 +378,12 @@
   margin-top: 4px;
   overflow-wrap: anywhere;
 }
-.settings-panel input:not([type='checkbox']):not([type='radio']) {
+/* The search field draws its own box, so it keeps its transparent fill. */
+.settings-panel input:not([type='checkbox'], [type='radio'], .settings-search *) {
   background: var(--control-background);
   border-color: var(--control-border);
 }
-.settings-panel input:not([type='checkbox']):not([type='radio']):focus {
+.settings-panel input:not([type='checkbox'], [type='radio'], .settings-search *):focus {
   border-color: var(--border-strong);
 }
 .command-dialog {
@@ -405,16 +396,13 @@
   border: 0;
   background: transparent;
   color: var(--text-primary);
-  /* Rises in like Settings and settles back the same way. */
+}
+/* Rises in like Settings and, like every dialog, leaves at once: only the open state
+   transitions. */
+.command-dialog[open] {
   transition:
     opacity var(--duration-modal) var(--ease-out),
-    transform var(--duration-modal-lift) var(--ease-lift),
-    display var(--duration-modal-lift) allow-discrete,
-    overlay var(--duration-modal-lift) allow-discrete;
-}
-.command-dialog:not([open]) {
-  opacity: 0;
-  transform: var(--modal-enter-from);
+    transform var(--duration-modal-lift) var(--ease-lift);
 }
 .command-palette-dialog {
   margin-top: min(32vh, 260px); /* scale-exempt: viewport offset */
@@ -423,13 +411,9 @@
   background: var(--dialog-backdrop);
   -webkit-backdrop-filter: var(--dialog-backdrop-filter);
   backdrop-filter: var(--dialog-backdrop-filter);
-  transition:
-    opacity var(--duration-modal) var(--ease-out),
-    display var(--duration-modal-lift) allow-discrete,
-    overlay var(--duration-modal-lift) allow-discrete;
 }
-.command-dialog:not([open])::backdrop {
-  opacity: 0;
+.command-dialog[open]::backdrop {
+  transition: opacity var(--duration-modal) var(--ease-out);
 }
 @starting-style {
   .command-dialog[open] {

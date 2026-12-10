@@ -177,7 +177,6 @@ it('retains markers in a fixed historical window instead of filtering against to
         { time: endTime, value: 101 },
       ]}
       value={101}
-      valueTime={endTime}
       endTime={endTime}
       window={120}
       badge={false}
@@ -194,34 +193,9 @@ it('retains markers in a fixed historical window instead of filtering against to
       ]}
     />,
   )
-  expect(html).toContain('aria-label="Saved transaction"')
+  // A marker names itself to a pointer too, since the crosshair says only its value and day.
+  expect(html).toContain('aria-label="Saved transaction" title="Saved transaction"')
   expect(html).not.toContain('aria-label="Outside window"')
-})
-
-it('uses the same badge-buffered marker window for single and comparison charts', () => {
-  const endTime = 1600000000
-  const data = [
-    { time: endTime - 120, value: 100 },
-    { time: endTime, value: 110 },
-  ]
-  for (const series of [undefined, [{ id: 'Value', data, value: 110, color: '#fff' }]]) {
-    const html = renderToStaticMarkup(
-      <Liveline
-        data={data}
-        value={110}
-        series={series}
-        endTime={endTime}
-        window={120}
-        badge
-        markers={[
-          { id: 'inside', time: endTime - 110, value: 100, color: '#fff', label: 'Inside plot' },
-          { id: 'outside', time: endTime - 118, value: 100, color: '#fff', label: 'Outside plot' },
-        ]}
-      />,
-    )
-    expect(html).toContain('aria-label="Inside plot"')
-    expect(html).not.toContain('aria-label="Outside plot"')
-  }
 })
 
 it('names the year on axis labels once a range repeats months', () => {

@@ -1,6 +1,7 @@
 //! What happened over each chart period (the trailing week, month, three months, year, and all
 //! saved history): spending, income, and net, each against the period of the same length before
-//! it, and the categories that drove spending. Amounts are summed in whole cents.
+//! it, and the categories that drove spending. Amounts are summed in whole cents. A purchase
+//! counts on the day it was made, pending or posted, as Spending and the calendar count it.
 use std::collections::BTreeMap;
 
 use chrono::{Duration, NaiveDate};
@@ -29,10 +30,10 @@ pub struct PeriodRecap {
     pub end: NaiveDate,
     /// Saved activity starts after `start`, so the period is only partly covered.
     pub partial: bool,
-    /// Purchases less reimbursements.
+    /// Purchases, fees and taxes, less what repaid them.
     pub spending: f64,
     pub income: f64,
-    /// Income less spending, fees, and taxes.
+    /// Income and repayments beyond what they repaid, less spending.
     pub net: f64,
     /// Each measure's change from the period before, in percent of the earlier figure's size.
     /// Unavailable when history starts inside the period before, or its figure was zero.
@@ -51,62 +52,82 @@ pub struct PeriodRecap {
 
 const LISTED: usize = 3;
 
+/// Net spending and income, in whole cents: the one aggregator Home, the plan, the reports'
+/// cash flow and the assistant read.
 #[derive(Default)]
-struct Totals {
-    categories: BTreeMap<String, i64>,
-    income: i64,
+pub(super) struct Totals {
+    /// Spending by category, net of what repaid it; negative where repayments came to more.
+    pub(super) categories: BTreeMap<String, i64>,
+    /// How many transaction parts each category counts.
+    pub(super) counts: BTreeMap<String, usize>,
+    pub(super) income: i64,
     /// Income other than dividends and interest: what work paid.
-    earned: i64,
-    fees_and_taxes: i64,
+    pub(super) earned: i64,
 }
 
 impl Totals {
     fn add_parts(&mut self, transaction: &Transaction) {
         for (category, amount) in transaction.parts() {
             *self.categories.entry(category.to_owned()).or_default() -= minor_units(amount);
+            *self.counts.entry(category.to_owned()).or_default() += 1;
         }
     }
 
-    fn spending(&self) -> i64 {
-        self.categories.values().sum::<i64>().max(0)
+    /// What was spent: each category's net, where it is positive.
+    pub(super) fn spending(&self) -> i64 {
+        self.categories.values().map(|cents| (*cents).max(0)).sum()
+    }
+
+    /// Repayments that came to more than their category spent, which is money in.
+    pub(super) fn refunded(&self) -> i64 {
+        self.categories.values().map(|cents| (-*cents).max(0)).sum()
     }
 
     fn net(&self) -> i64 {
-        self.income - self.spending() - self.fees_and_taxes
+        self.income + self.refunded() - self.spending()
     }
 }
 
+/// Whether a transaction counts in net spending: spending (a purchase, a fee, or a tax, as the
+/// policy marks it), or money back that repays one, which nets against its category.
+pub(super) fn nets_spending(transaction: &Transaction) -> bool {
+    transaction.classification.as_ref().is_some_and(|c| {
+        c.spending
+            || (transaction.amount > 0.0
+                && matches!(c.kind, Kind::Reimbursement | Kind::Fee | Kind::Tax))
+    })
+}
+
 /// Percent change with two decimals, from whole cents. Measured against the earlier figure's
-/// size, so a net that rises from a loss reads as an increase. A change more than ten times the
-/// earlier figure says only that it was small (+5,040%), so it has no percent.
+/// size, so a net that rises from a loss reads as an increase. Nothing earlier has no percent;
+/// the renderer reads a change of ten times or more as a multiple.
 fn change_pct(current: i64, previous: i64) -> Option<f64> {
-    let change = (current - previous).abs();
-    (previous != 0 && change <= previous.abs() * 10)
+    (previous != 0)
         .then(|| ((current - previous) as f64 * 10_000.0 / previous.abs() as f64).round() / 100.0)
 }
 
-fn totals<'a>(posted: impl Iterator<Item = &'a Transaction>) -> Totals {
+pub(super) fn totals<'a>(transactions: impl Iterator<Item = &'a Transaction>) -> Totals {
     let mut totals = Totals::default();
-    for transaction in posted {
+    for transaction in transactions {
         let amount = minor_units(transaction.amount);
+        if nets_spending(transaction) {
+            totals.add_parts(transaction);
+            continue;
+        }
         match transaction.kind() {
-            // Reimbursements reduce the spending they repay, never below zero in total.
-            Some(Kind::Expense) if amount < 0 => totals.add_parts(transaction),
-            Some(Kind::Reimbursement) if amount > 0 => totals.add_parts(transaction),
             Some(Kind::Income) if amount > 0 => {
                 totals.income += amount;
                 totals.earned += amount;
             }
             Some(Kind::Dividend | Kind::Interest) if amount > 0 => totals.income += amount,
-            Some(Kind::Fee | Kind::Tax) => totals.fees_and_taxes -= amount,
             _ => {}
         }
     }
     totals
 }
 
-/// Spending and earned income, in cents, posted from `from` through `through`, counted as
-/// every period here counts them.
+/// Spending and earned income, in cents, from `from` through `through`, counted as every period
+/// here counts them, on whichever day the caller dated each row by.
 pub(super) fn spent_and_earned(
     posted: &[(NaiveDate, &Transaction)],
     from: NaiveDate,
@@ -122,15 +143,15 @@ pub(super) fn spent_and_earned(
 }
 
 fn period(
-    posted: &[(NaiveDate, &Transaction)],
+    dated: &[(NaiveDate, &Transaction)],
     window: Window,
     start: NaiveDate,
     end: NaiveDate,
     previous_start: Option<NaiveDate>,
 ) -> Option<PeriodRecap> {
-    let history_start = posted.first()?.0;
+    let history_start = dated.first()?.0;
     let within = |from: NaiveDate, through: NaiveDate| {
-        posted
+        dated
             .iter()
             .filter(move |(date, _)| *date >= from && *date <= through)
             .map(|(_, transaction)| *transaction)
@@ -186,10 +207,10 @@ fn period(
     })
 }
 
-/// A recap for each chart period that has any posted activity.
+/// A recap for each chart period that has any activity.
 pub fn recap(transactions: &[Transaction], today: NaiveDate) -> Vec<PeriodRecap> {
-    let posted = calendar::posted_through(transactions, today);
-    let Some(first) = posted.first().map(|(date, _)| *date) else {
+    let made = calendar::made_through(transactions, today);
+    let Some(first) = made.first().map(|(date, _)| *date) else {
         return Vec::new();
     };
     WINDOWS
@@ -198,14 +219,14 @@ pub fn recap(transactions: &[Transaction], today: NaiveDate) -> Vec<PeriodRecap>
             Some(days) => {
                 let start = today - Duration::days(days - 1);
                 period(
-                    &posted,
+                    &made,
                     *window,
                     start,
                     today,
                     Some(start - Duration::days(*days)),
                 )
             }
-            None => period(&posted, *window, first, today, None),
+            None => period(&made, *window, first, today, None),
         })
         .collect()
 }
@@ -226,7 +247,7 @@ mod tests {
         });
         value["classification"] = serde_json::to_value(Classification {
             mark: Mark::Initial,
-            spending: kind == Kind::Expense,
+            spending: amount < 0.0 && matches!(kind, Kind::Expense | Kind::Fee | Kind::Tax),
             kind,
             credit: false,
             zelle: false,
@@ -243,12 +264,12 @@ mod tests {
     #[test]
     // Cents are written as dollars_cents.
     #[allow(clippy::inconsistent_digit_grouping)]
-    fn a_percent_needs_a_base_at_least_a_tenth_of_the_change() {
+    fn a_percent_needs_only_a_base() {
         assert_eq!(change_pct(150_00, 100_00), Some(50.0));
         // From a loss to a gain reads as an increase against the loss's size.
         assert_eq!(change_pct(50_00, -100_00), Some(150.0));
-        assert_eq!(change_pct(1_100_00, 100_00), Some(1_000.0));
-        assert_eq!(change_pct(1_100_01, 100_00), None);
+        // However large the change, it has a percent; the renderer reads it as a multiple.
+        assert_eq!(change_pct(1_100_01, 100_00), Some(1_000.01));
         assert_eq!(change_pct(5_00, 0), None);
     }
 
@@ -279,14 +300,15 @@ mod tests {
             (day("2026-09-10"), day("2026-09-16"))
         );
         assert!(!week.partial);
-        assert_eq!(week.spending, 1_540.0);
+        // The fee is spending, and the $20 back nets against Dining.
+        assert_eq!(week.spending, 1_552.0);
         assert_eq!(week.income, 4_000.0);
         assert_eq!(week.net, 2_448.0);
-        // The week before spent $40 with no income: spending rose 38-fold and net 62-fold, more
-        // than tenfold, and income has no base, so none has a percent.
-        assert_eq!(week.spending_change_pct, None);
+        // The week before spent $40 with no income: spending rose 39-fold and net 62-fold, which
+        // still have a percent, and income has no base, so it has none.
+        assert_eq!(week.spending_change_pct, Some(3_780.0));
         assert_eq!(week.income_change_pct, None);
-        assert_eq!(week.net_change_pct, None);
+        assert_eq!(week.net_change_pct, Some(6_220.0));
         assert_eq!(
             week.categories,
             vec![
@@ -300,6 +322,11 @@ mod tests {
                     spent: 40.0,
                     previous: 40.0
                 },
+                CategoryChange {
+                    category: "Fees".into(),
+                    spent: 12.0,
+                    previous: 0.0
+                },
             ]
         );
 
@@ -307,13 +334,50 @@ mod tests {
         let year = get(Window::Year);
         assert!(year.partial);
         assert_eq!(year.spending_change_pct, None);
-        assert_eq!(year.spending, 1_590.0);
+        assert_eq!(year.spending, 1_602.0);
 
         // All history starts at the first activity and has nothing to compare against.
         let all = get(Window::All);
         assert_eq!(all.start, day("2026-05-02"));
         assert!(!all.partial);
         assert_eq!(all.net_change_pct, None);
+    }
+
+    #[test]
+    fn a_purchase_counts_on_the_day_it_was_made() {
+        let mut before = txn("before", "2026-09-09", "Dining", -40.0, Kind::Expense);
+        before.posted_on = Some("2026-09-10".into());
+        let mut inside = txn("inside", "2026-09-10", "Dining", -60.0, Kind::Expense);
+        inside.pending = true;
+        let pay = txn("pay", "2026-09-09", "Income", 500.0, Kind::Income);
+        let mut late_pay = pay.clone();
+        late_pay.id = "late-pay".into();
+        late_pay.date = "2026-09-16".into();
+        late_pay.pending = true;
+        let result = recap(&[before, inside, pay, late_pay], day("2026-09-16"));
+        let week = result
+            .iter()
+            .find(|period| period.window == Window::Week)
+            .unwrap();
+        assert_eq!(week.start, day("2026-09-10"));
+        assert_eq!((week.spending, week.income), (60.0, 500.0));
+    }
+
+    #[test]
+    fn money_back_beyond_what_a_category_spent_is_money_in() {
+        let transactions = [
+            txn("dinner", "2026-09-14", "Dining", -30.0, Kind::Expense),
+            txn("back", "2026-09-15", "Dining", 50.0, Kind::Reimbursement),
+            txn("rent", "2026-09-15", "Rent", -100.0, Kind::Expense),
+            txn("fee-back", "2026-09-16", "Fees", 5.0, Kind::Fee),
+        ];
+        let result = recap(&transactions, day("2026-09-16"));
+        let week = result
+            .iter()
+            .find(|period| period.window == Window::Week)
+            .unwrap();
+        // Dining's extra $20 and the fee refunded are money in; neither lowers Rent.
+        assert_eq!((week.spending, week.income, week.net), (100.0, 0.0, -75.0));
     }
 
     #[test]

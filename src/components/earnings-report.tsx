@@ -7,12 +7,12 @@ import { useInvestmentSummary } from './investment-summary-card'
 import { Card, EmptyState, SectionHeading } from './ui'
 
 /** Who chose the guidance sentences, said plainly. */
-const chosenBy = (by: string | null, from = 'the release’s sentences') =>
+const chosenBy = (by: string | null) =>
   by === 'apple'
-    ? `Chosen by Apple Intelligence from ${from}`
+    ? 'Chosen by Apple Intelligence from the release’s sentences'
     : by?.startsWith('local:')
-      ? `Chosen by ${by.slice(6)} on this Mac from ${from}`
-      : `Chosen by Brief’s rule from ${from}`
+      ? `Chosen by ${by.slice(6)} on this Mac from the release’s sentences`
+      : 'Chosen by Brief’s rule from the release’s sentences'
 
 /**
  * A holding's latest earnings report: what it earned against the consensus and how the stock's
@@ -49,9 +49,11 @@ export function EarningsReport({
       />
       {!digest ? (
         <EmptyState>
-          {summary.isLoading || refreshing
-            ? 'Reading reports…'
-            : 'No earnings report in the last four months.'}
+          {summary.isLoading
+            ? 'Loading…'
+            : refreshing
+              ? 'Updating…'
+              : 'No earnings report in the last four months.'}
         </EmptyState>
       ) : (
         <div className="holding-earnings">
@@ -88,18 +90,6 @@ export function EarningsReport({
               </span>
             )}
           </div>
-          {digest.callGuidance.length ? (
-            <div className="holding-earnings-quote">
-              <small>On the call</small>
-              <ul title={chosenBy(digest.callGuidanceBy, 'management’s remarks on the call')}>
-                {digest.callGuidance.map((sentence) => (
-                  <li key={sentence}>
-                    <q>{sentence}</q>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
           <NextQuarter summary={current} />
           <div className="holding-earnings-links">
             {digest.releaseUrl ? (
@@ -127,7 +117,11 @@ export function EarningsReport({
 function NextQuarter({ summary }: { summary?: InvestmentSummary }) {
   const expectation = summary?.expectations.find((item) => item.ticker === summary.ticker)
   const quarter = expectation?.estimates.find((estimate) => estimate.horizon === 'fiscal quarter')
-  if (!expectation || (!quarter && expectation.expectedMovePct == null)) return null
+  const move =
+    expectation?.nextReport && expectation.expectedMovePct != null
+      ? { pct: expectation.expectedMovePct, on: expectation.nextReport }
+      : undefined
+  if (!quarter && !move) return null
   return (
     <div className="holding-earnings-quote">
       <small>Expected</small>
@@ -144,10 +138,10 @@ function NextQuarter({ summary }: { summary?: InvestmentSummary }) {
           .
         </span>
       ) : null}
-      {expectation.nextReport && expectation.expectedMovePct != null ? (
+      {move ? (
         <span>
-          The options market prices in {formatShare(expectation.expectedMovePct)} either way around
-          the {formatShortDay(expectation.nextReport)} report.
+          The options market prices in {formatShare(move.pct)} either way around the{' '}
+          {formatShortDay(move.on)} report.
         </span>
       ) : null}
     </div>

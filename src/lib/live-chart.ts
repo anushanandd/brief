@@ -7,7 +7,7 @@ import type { ChartChanges } from './schema'
 const MAX_LIVE_POINTS = 7 * 24 * 60
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 
-const minute = (time: number) => Math.floor(time / 60) * 60
+export const minute = (time: number) => Math.floor(time / 60) * 60
 
 export function appendLiveChartPoint(
   points: LivelinePoint[],
@@ -58,17 +58,61 @@ export function chartPointAtOrAfter(points: LivelinePoint[], time: number) {
   return points.find((point) => point.time >= time) ?? points.at(-1)
 }
 
+/** The line's last point at or before `time`, the value a chart ending then shows. */
+export function chartPointAtOrBefore(points: LivelinePoint[], time: number) {
+  return points.findLast((point) => point.time <= time) ?? points[0]
+}
+
+/** The noon UTC a saved day is drawn at, where a chart scrolled back to that day ends. */
+export const chartDayTime = (date: string) => Date.parse(`${date}T12:00:00Z`) / 1_000
+
+/** The first day a chart draws, from its start date on. */
+export function firstChartDay(points: LivelinePoint[], startDate?: string) {
+  const first = chartPointsFromStartDate(points, startDate)[0]
+  return first ? dayKey(first.time * 1_000) : undefined
+}
+
 /**
  * A value chart's change over a window, as Rust read it from the same line: saved, or at the
- * live points when the market stream is on. Nothing changed when Rust has no reading.
+ * live points when the market stream is on. Undefined when Rust has no reading, which isn't a
+ * change of zero.
  */
 export function chartRangeChange(changes: ChartChanges, series: string, windowSeconds: number) {
-  return (
-    changes.find((chart) => chart.series === series)?.windows[chartPeriod(windowSeconds)] ?? {
-      change: 0,
-      percent: 0,
-    }
-  )
+  return changes.find((chart) => chart.series === series)?.windows[chartPeriod(windowSeconds)]
+}
+
+// Halves away from zero, as Rust rounds.
+const round2 = (value: number) => (Math.sign(value) * Math.round(Math.abs(value) * 100)) / 100
+
+/**
+ * A chart's change over the window ending `now`, measured from the points drawn by then as
+ * Rust's `chart_change::range_change` measures each day's, so a chart moving between the days
+ * Rust measured reads the same figure it settles on. Only a moving chart's readout uses it.
+ */
+export function chartChangeAt(points: LivelinePoint[], windowSeconds: number, now: number) {
+  // shortcut: the interface repeats Rust's range_change for frames between measured days; move
+  // it behind a Rust call if a scroll ever needs a figure Rust didn't already settle on.
+  const drawn = points.filter((point) => point.time <= now)
+  const first = drawn[0]
+  const last = drawn.at(-1)
+  if (!first || !last) return undefined
+  const boundary = windowSeconds > 0 ? now - windowSeconds : first.time
+  const index = drawn.findIndex((point) => point.time >= boundary)
+  const after = drawn[index] ?? last
+  const before = index > 0 ? drawn[index - 1]! : after
+  const elapsed = after.time - before.time
+  const baseline =
+    boundary <= first.time
+      ? first.value
+      : boundary >= last.time
+        ? last.value
+        : before.value +
+          (after.value - before.value) * (elapsed > 0 ? (boundary - before.time) / elapsed : 0)
+  const change = last.value - baseline
+  return {
+    change: round2(change),
+    percent: baseline ? round2((change / Math.abs(baseline)) * 100) : null,
+  }
 }
 
 export function chartPointsFromStartDate(points: LivelinePoint[], startDate?: string) {

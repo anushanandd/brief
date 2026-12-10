@@ -373,6 +373,40 @@ fn days_before_a_share_change_that_cannot_be_undone_are_left_out() {
 }
 
 #[test]
+fn an_early_close_day_lands_on_its_one_oclock_close() {
+    // The day after Thanksgiving closes at 1 p.m. New York time, 18:00 UTC.
+    let mut snapshot = snapshot();
+    snapshot.net_worth_history.push(Point {
+        date: "2026-11-27".into(),
+        value: 600.0,
+    });
+    let bars = Bars {
+        week: BTreeMap::from([(
+            "TEST".into(),
+            history(vec![
+                bar("2026-11-27T15:00:00Z", 100.0),
+                bar("2026-11-27T18:00:00Z", 105.0),
+                bar("2026-11-27T21:00:00Z", 106.0),
+                bar("2026-11-30T15:00:00Z", 110.0),
+            ]),
+        )]),
+        month: None,
+    };
+    let series = intraday_series(
+        &snapshot,
+        &FinanceSettings::default(),
+        &reference(),
+        &bars,
+        &recorded_closes(&snapshot, &snapshot.net_worth_history, &[]),
+        NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+        at("2026-11-30T15:30:00Z"),
+    )
+    .unwrap();
+    let net_worth = values(&series, "net-worth");
+    assert!((value_at(&net_worth, "2026-11-27T18:00:00Z").unwrap() - 600.0).abs() < 1e-6);
+}
+
+#[test]
 fn draws_nothing_when_a_quoted_holding_has_no_bars() {
     let bars = Bars {
         week: BTreeMap::new(),

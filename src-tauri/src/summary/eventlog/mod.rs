@@ -235,7 +235,9 @@ pub(super) struct Sources<'a> {
     pub corporate_actions: &'a [CorporateAction],
     pub evidence: &'a [Evidence],
     pub market_news: &'a [MarketNewsArticle],
-    pub closes: &'a DailyCloses,
+    /// Closes adjusted for splits only, not dividends, so a fund that pays out what it earns
+    /// never makes a new high; 52-week extremes and drawdowns are measured on them.
+    pub prices: &'a DailyCloses,
     pub volumes: &'a BTreeMap<String, BTreeMap<NaiveDate, f64>>,
     pub shares: &'a BTreeMap<String, Shares>,
     pub held: &'a BTreeSet<String>,

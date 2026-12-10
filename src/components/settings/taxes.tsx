@@ -1,10 +1,8 @@
-import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { useFinance } from '../../hooks/use-finance'
-import { useFinanceEdits } from '../../hooks/use-finance-edits'
+import { useFinanceEdits, useSettingsSave } from '../../hooks/use-finance-edits'
 import { accountDisplayName } from '../../lib/account-names'
-import { errorMessage } from '../../lib/errors'
 import { financeSettings } from '../../lib/finance-settings'
 import { formatProseCurrency, formatShortDay } from '../../lib/format'
 import type { FinanceSettings } from '../../lib/schema'
@@ -12,6 +10,7 @@ import { parseAmount, taxTreatmentLabels } from '../../lib/taxes'
 import { AccountMark } from '../account-mark'
 import { FilterSelect } from '../filter-select'
 import {
+  CommittedInput,
   SettingsBlock,
   SettingsCard,
   SettingsResetButton,
@@ -34,48 +33,12 @@ const filingStatuses: { value: FilingStatus; label: string }[] = [
   { value: 'headOfHousehold', label: 'Head of household' },
 ]
 
-/** A number field that saves once, on blur or Return; an invalid entry is discarded. */
-function CommittedNumberInput({
-  value,
-  onCommit,
-  ...props
-}: Omit<React.ComponentProps<'input'>, 'value' | 'onChange'> & {
-  value: string
-  onCommit: (text: string) => void
-}) {
-  const [draft, setDraft] = useState<string>()
-  const commit = () => {
-    if (draft !== undefined && draft.trim() !== value) onCommit(draft.trim())
-    setDraft(undefined)
-  }
-  return (
-    <input
-      {...props}
-      type="text"
-      inputMode="decimal"
-      value={draft ?? value}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') commit()
-        if (event.key === 'Escape' && draft !== undefined) {
-          event.stopPropagation()
-          setDraft(undefined)
-        }
-      }}
-    />
-  )
-}
-
 export function TaxesSection() {
   const query = useFinance()
   const { updateSettings } = useFinanceEdits()
+  const save = useSettingsSave('Could not save tax settings')
   const settings = financeSettings(query.data)
   const profile = settings.taxProfile
-  const save = (change: (current: FinanceSettings) => FinanceSettings) =>
-    void updateSettings(change).catch((error) =>
-      toast.error('Could not save tax settings', { description: errorMessage(error) }),
-    )
   const updateProfile = (change: Partial<NonNullable<FinanceSettings['taxProfile']>>) =>
     save((current) =>
       current.taxProfile
@@ -90,6 +53,22 @@ export function TaxesSection() {
     change: (current: NonNullable<FinanceSettings['retirement']>) => FinanceSettings['retirement'],
   ) => save((current) => ({ ...current, retirement: change(current.retirement ?? {}) }))
   const rothAccounts = query.data?.insights?.retirement.rothBasis ?? []
+  // A carryover is typed into this tax year, from last year's Schedule D.
+  const taxYear = query.data?.insights?.taxes.years[0]?.year ?? new Date().getFullYear()
+  const carryover = profile?.carryover?.intoYear === taxYear ? profile.carryover : undefined
+  const updateCarryover = (part: 'shortTerm' | 'longTerm', amount: number | undefined) => {
+    const next = { shortTerm: carryover?.shortTerm, longTerm: carryover?.longTerm, [part]: amount }
+    return updateProfile({
+      carryover:
+        next.shortTerm === undefined && next.longTerm === undefined
+          ? undefined
+          : {
+              intoYear: taxYear,
+              shortTerm: next.shortTerm ?? 0,
+              longTerm: next.longTerm ?? 0,
+            },
+    })
+  }
 
   return (
     <SettingsSection
@@ -146,7 +125,9 @@ export function TaxesSection() {
           title="Other taxable income"
           description="After deductions. Start from last year’s Form 1040, line 15."
         >
-          <CommittedNumberInput
+          <CommittedInput
+            type="text"
+            inputMode="decimal"
             className="settings-number-input"
             disabled={!profile}
             value={profile ? formatProseCurrency(profile.taxableIncome) : ''}
@@ -154,8 +135,9 @@ export function TaxesSection() {
             aria-label="Other taxable income"
             onCommit={(text) => {
               const amount = parseAmount(text)
-              if (amount === undefined) toast.error('Enter an amount in dollars')
-              else updateProfile({ taxableIncome: amount })
+              if (amount !== undefined) return updateProfile({ taxableIncome: amount })
+              toast.error('Enter an amount in dollars')
+              return undefined
             }}
           />
         </SettingsRow>
@@ -164,7 +146,9 @@ export function TaxesSection() {
           title="State income tax"
           description="Flat rate. Optional."
         >
-          <CommittedNumberInput
+          <CommittedInput
+            type="text"
+            inputMode="decimal"
             className="settings-number-input"
             disabled={!profile}
             value={profile?.stateRate != null ? `${profile.stateRate}%` : ''}
@@ -172,11 +156,41 @@ export function TaxesSection() {
             aria-label="State income tax rate"
             onCommit={(text) => {
               const rate = parseAmount(text)
-              if (text && (rate === undefined || rate > 20)) toast.error('Enter a rate up to 20%')
-              else updateProfile({ stateRate: rate })
+              if (!text || (rate !== undefined && rate <= 20))
+                return updateProfile({ stateRate: rate })
+              toast.error('Enter a rate up to 20%')
+              return undefined
             }}
           />
         </SettingsRow>
+        {(['shortTerm', 'longTerm'] as const).map((part) => {
+          const term = part === 'shortTerm' ? 'Short-term' : 'Long-term'
+          const amount = carryover?.[part]
+          return (
+            <SettingsRow
+              key={part}
+              id={part === 'shortTerm' ? 'tax-carryover' : 'tax-carryover-long'}
+              title={`${term} loss carried into ${taxYear}`}
+              description={`From your ${taxYear - 1} Schedule D, line ${part === 'shortTerm' ? 6 : 14}. Optional.`}
+            >
+              <CommittedInput
+                type="text"
+                inputMode="decimal"
+                className="settings-number-input"
+                disabled={!profile}
+                value={amount != null ? formatProseCurrency(amount) : ''}
+                placeholder="Not set"
+                aria-label={`${term} loss carried into ${taxYear}`}
+                onCommit={(text) => {
+                  const value = parseAmount(text)
+                  if (!text || value !== undefined) return updateCarryover(part, value)
+                  toast.error('Enter an amount in dollars')
+                  return undefined
+                }}
+              />
+            </SettingsRow>
+          )
+        })}
       </SettingsCard>
       <SettingsCard>
         <SettingsBlock
@@ -251,17 +265,22 @@ export function TaxesSection() {
           title="Birth year"
           description="Raises contribution limits from 50."
         >
-          <CommittedNumberInput
+          <CommittedInput
+            type="text"
+            inputMode="decimal"
             className="settings-number-input"
             value={retirement.birthYear?.toString() ?? ''}
             placeholder="Not set"
             aria-label="Birth year"
             onCommit={(text) => {
               const year = Number(text)
-              if (text && !(Number.isInteger(year) && year >= 1900 && year <= 2200))
-                toast.error('Enter a year, such as 2004')
-              else
-                updateRetirement((current) => ({ ...current, birthYear: text ? year : undefined }))
+              if (!text || (Number.isInteger(year) && year >= 1900 && year <= 2200))
+                return updateRetirement((current) => ({
+                  ...current,
+                  birthYear: text ? year : undefined,
+                }))
+              toast.error('Enter a year, such as 2004')
+              return undefined
             }}
           />
         </SettingsRow>
@@ -270,7 +289,9 @@ export function TaxesSection() {
           title="Costs you’ll add"
           description="Monthly, on top of today’s spending: rent once you move out, health coverage."
         >
-          <CommittedNumberInput
+          <CommittedInput
+            type="text"
+            inputMode="decimal"
             className="settings-number-input"
             value={
               retirement.plannedMonthly != null
@@ -281,8 +302,10 @@ export function TaxesSection() {
             aria-label="Monthly costs you’ll add"
             onCommit={(text) => {
               const amount = parseAmount(text)
-              if (text && amount === undefined) toast.error('Enter an amount in dollars')
-              else updateRetirement((current) => ({ ...current, plannedMonthly: amount }))
+              if (!text || amount !== undefined)
+                return updateRetirement((current) => ({ ...current, plannedMonthly: amount }))
+              toast.error('Enter an amount in dollars')
+              return undefined
             }}
           />
         </SettingsRow>
@@ -306,16 +329,17 @@ export function TaxesSection() {
                       <strong>{name}</strong>
                       <small>{since ? `Before ${formatShortDay(since)}` : 'No activity yet'}</small>
                     </span>
-                    <CommittedNumberInput
+                    <CommittedInput
+                      type="text"
+                      inputMode="decimal"
                       className="settings-number-input"
                       value={earlier != null ? formatProseCurrency(earlier) : ''}
                       placeholder="Not set"
                       aria-label={`Contributions to ${name} before its history`}
                       onCommit={(text) => {
                         const amount = parseAmount(text)
-                        if (text && amount === undefined) toast.error('Enter an amount in dollars')
-                        else
-                          updateRetirement(({ earlierContributions = {}, ...current }) => {
+                        if (!text || amount !== undefined)
+                          return updateRetirement(({ earlierContributions = {}, ...current }) => {
                             const { [accountId]: _removed, ...rest } = earlierContributions
                             return {
                               ...current,
@@ -323,6 +347,8 @@ export function TaxesSection() {
                                 amount === undefined ? rest : { ...rest, [accountId]: amount },
                             }
                           })
+                        toast.error('Enter an amount in dollars')
+                        return undefined
                       }}
                     />
                   </li>

@@ -7,7 +7,7 @@ use chrono::{Duration, NaiveDate};
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::{decimal_f64, money, scaled};
+use super::{decimal_f64, money, scaled, MAX_HISTORY_DAYS};
 use crate::finance_contract::{
     Account, MarketProjection, Performance, PerformancePoint, Point, Snapshot, StatementPosition,
     Trade, Transaction,
@@ -25,9 +25,6 @@ pub struct ClosedAccount {
     pub r#type: String,
     pub closed_on: String,
 }
-
-/// Daily history is bounded; a manual account entered further back starts here.
-const MAX_HISTORY_DAYS: i64 = 366 * 15;
 
 /// Applies closed and manual accounts to a snapshot as it is read, returning the accounts
 /// that were closed. Net worth and the combined row are summed again from what remains.
@@ -52,11 +49,7 @@ pub fn adjust_snapshot(snapshot: &mut Snapshot, settings: &FinanceSettings) -> V
         !closed_ids.contains(candidate.plaid_account_id.as_str())
             && !closed_ids.contains(candidate.snaptrade_account_id.as_str())
     });
-    let today = snapshot
-        .calendar_date
-        .clone()
-        .or_else(|| snapshot.updated_at.get(..10).map(str::to_owned))
-        .and_then(|value| NaiveDate::parse_from_str(&value, "%Y-%m-%d").ok());
+    let today = super::refresh_changes::saved_day(snapshot);
     // Statement rows for a manual account the user removed have nowhere to go.
     let known = |id: &str| {
         !id.starts_with("manual:")
@@ -467,7 +460,6 @@ mod tests {
             ],
             "holdings": [],
             "transactions": [],
-            "spending": {"monthTotal": 0.0, "categories": []},
             "netWorthHistory": [
                 {"date": "2026-09-28", "value": 1_400.0},
                 {"date": "2026-09-29", "value": 1_450.0},

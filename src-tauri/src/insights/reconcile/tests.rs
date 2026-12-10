@@ -143,16 +143,10 @@ fn two_labeled_returns_beside_the_benchmark_and_nothing_annualized_under_a_year(
         statement.active_pct,
         Some(round2(statement.time_weighted_pct - benchmark))
     );
-    // The drawdown is measured on the linked index, so the withdrawal isn't a fall.
-    let drawdown = statement.risk.drawdown_pct.unwrap();
-    assert!(drawdown < 0.0 && drawdown > -1.0, "{drawdown}");
-    // Too few sessions to say anything about volatility or beta.
-    assert_eq!(statement.risk.volatility_pct, None);
-    assert_eq!(statement.risk.beta, None);
 }
 
 #[test]
-fn a_year_or_more_is_annualized_and_risk_needs_enough_sessions() {
+fn a_year_or_more_is_annualized() {
     let mut points = Vec::new();
     let mut value = 1_000.0;
     let mut benchmark = 1_000.0;
@@ -174,10 +168,6 @@ fn a_year_or_more_is_annualized_and_risk_needs_enough_sessions() {
         .collect();
     let statement = statement(&performance(&points), &[], &[], day("2025-01-01")).unwrap();
     assert!(statement.annualized.is_some());
-    let beta = statement.risk.beta.unwrap();
-    assert!((beta.beta - 1.5).abs() < 0.01, "{beta:?}");
-    assert!(beta.r_squared > 0.99);
-    assert!(statement.risk.volatility_pct.unwrap() > 10.0);
 }
 
 #[test]
@@ -319,6 +309,33 @@ fn carino_contributions_sum_to_the_period_return_and_dollars_to_the_gain() {
 }
 
 #[test]
+fn attribution_reads_only_the_trades_of_the_accounts_it_covers() {
+    let (performance, holdings, closes) = priced();
+    let mine = vec![trade("BUY", "2026-09-03", "BBB", 5.0, -255.0, None)];
+    let mut everyone = mine.clone();
+    let mut elsewhere = trade("BUY", "2026-09-02", "AAA", 30.0, -3_150.0, None);
+    elsewhere.account_id = "manual:ira".into();
+    everyone.push(elsewhere);
+    let report = |trades: &[Trade]| {
+        attribute(
+            &performance,
+            &holdings,
+            trades,
+            &closes,
+            day("2026-09-01"),
+            None,
+        )
+        .unwrap()
+    };
+    let report_all = report(&everyone);
+    assert!(report_all.unpriced.is_empty());
+    assert_eq!(
+        serde_json::to_value(report_all).unwrap(),
+        serde_json::to_value(report(&mine)).unwrap()
+    );
+}
+
+#[test]
 fn a_holding_whose_trades_dont_explain_its_shares_is_unpriced_not_guessed() {
     let (performance, holdings, mut closes) = priced();
     // A sale with no share count can't rebuild the history.
@@ -339,20 +356,18 @@ fn a_holding_whose_trades_dont_explain_its_shares_is_unpriced_not_guessed() {
 }
 
 #[test]
-fn exposure_counts_effective_holdings_and_the_top_five() {
-    let ten: Vec<Holding> = (0..9)
-        .map(|index| holding(&format!("T{index}"), 1.0, 600.0 / 9.0))
-        .chain([holding("BIG", 1.0, 400.0)])
-        .collect();
-    let exposure = exposure(&month(), &ten).unwrap();
-    assert_eq!(exposure.holdings, 10);
-    // One holding at 40% beside nine equal ones makes five.
-    assert_eq!(exposure.effective_holdings, 5.0);
-    assert_eq!(exposure.top_five_pct, 66.7);
-}
-
-#[test]
-fn risk_over_no_days_is_unknown_rather_than_a_panic() {
-    let risk = risk(&[]);
-    assert_eq!((risk.volatility_pct, risk.beta.is_none()), (None, true));
+fn a_sale_of_shares_not_held_then_leaves_the_history_unknown() {
+    // Nothing held now; five sold on the 2nd that no trade bought until the 3rd.
+    let trades = vec![
+        trade("SELL", "2026-09-02", "AAA", 5.0, 500.0, None),
+        trade("BUY", "2026-09-03", "AAA", 5.0, -500.0, None),
+    ];
+    assert!(Shares::rebuild("AAA", 0.0, &trades, day("2026-09-01")).is_none());
+    // Bought first, then sold, it explains holding none at either end.
+    let trades = vec![
+        trade("BUY", "2026-09-02", "AAA", 5.0, -500.0, None),
+        trade("SELL", "2026-09-03", "AAA", 5.0, 500.0, None),
+    ];
+    let shares = Shares::rebuild("AAA", 0.0, &trades, day("2026-09-01")).unwrap();
+    assert_eq!(shares.at(day("2026-09-02")), 5.0);
 }

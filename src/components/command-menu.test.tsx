@@ -8,11 +8,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { ActionProvider, useRegisterActions, type AppAction } from '../lib/action-system'
 import { datePresets } from '../lib/palette-filters'
-import { heldSecurities, paletteQuestion } from '../lib/palette-rows'
+import { heldSecurities } from '../lib/palette-rows'
 import { CommandMenu } from './command-menu'
 import { ObjectDetailsProvider } from './object-details'
 
-const scenario = vi.hoisted(() => ({ refreshing: false, withActivity: false }))
+const scenario = vi.hoisted(() => ({ refreshing: false, withActivity: false, searching: false }))
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
 // Rust's search, for this file's own activity; every other kind searches the seed's graph.
 vi.mock('../lib/objects', async (importOriginal) => {
@@ -22,6 +22,8 @@ vi.mock('../lib/objects', async (importOriginal) => {
     searchObjects: async (query: Parameters<typeof actual.searchObjects>[0]) => {
       const { text, kinds } = query
       if (!kinds.includes('transaction')) return actual.searchObjects(query)
+      // A search still running never answers.
+      if (scenario.searching) return new Promise<never>(() => undefined)
       const term = text.toLowerCase()
       if (!scenario.withActivity) return []
       return [
@@ -110,7 +112,7 @@ function RegisteredMenu() {
     [],
   )
   useRegisterActions(actions)
-  return <CommandMenu open onOpenChange={vi.fn()} onShowShortcuts={vi.fn()} />
+  return <CommandMenu onOpenChange={vi.fn()} onShowShortcuts={vi.fn()} />
 }
 
 beforeEach(() => {
@@ -138,17 +140,18 @@ beforeEach(() => {
 afterEach(() => {
   scenario.refreshing = false
   scenario.withActivity = false
+  scenario.searching = false
 })
 
 const renderMenu = () =>
   renderToStaticMarkup(
     <QueryClientProvider client={new QueryClient()}>
-      <CommandMenu open onOpenChange={vi.fn()} onShowShortcuts={vi.fn()} />
+      <CommandMenu onOpenChange={vi.fn()} onShowShortcuts={vi.fn()} />
     </QueryClientProvider>,
   )
 
 async function mountMenu(
-  element = <CommandMenu open onOpenChange={vi.fn()} onShowShortcuts={vi.fn()} />,
+  element = <CommandMenu onOpenChange={vi.fn()} onShowShortcuts={vi.fn()} />,
 ) {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -253,11 +256,6 @@ it('offers date filters that end today', () => {
   ])
 })
 
-it('keeps the question after a leading ?', () => {
-  expect(paletteQuestion('dividends')).toBeNull()
-  expect(paletteQuestion('  ? Why did dividends rise?  ')).toBe('Why did dividends rise?')
-})
-
 it('ranks an exact ticker, then Activity search, then matching entries', async () => {
   scenario.withActivity = true
   const menu = await mountMenu()
@@ -274,6 +272,17 @@ it('ranks an exact ticker, then Activity search, then matching entries', async (
   await menu.type('chipotle')
   await vi.waitFor(() => expect(menu.labels()[1]).toBe('Chipotle'))
   expect(menu.selectedLabel()).toBe('Search Activity for “chipotle”')
+  await menu.cleanup()
+})
+
+it('shows no entries from the last query while the next search runs', async () => {
+  scenario.withActivity = true
+  const menu = await mountMenu()
+  await menu.type('nvda')
+  await vi.waitFor(() => expect(menu.labels()).toContain('Bought NVDA'))
+  scenario.searching = true
+  await menu.type('nvd')
+  expect(menu.labels()).not.toContain('Bought NVDA')
   await menu.cleanup()
 })
 
@@ -369,7 +378,7 @@ it('changes type with the arrow keys and with a leading prefix', async () => {
 it('finds any kind of object, narrows to one, and shows its raw view with ⌘I', async () => {
   const menu = await mountMenu(
     <ObjectDetailsProvider>
-      <CommandMenu open onOpenChange={vi.fn()} onShowShortcuts={vi.fn()} />
+      <CommandMenu onOpenChange={vi.fn()} onShowShortcuts={vi.fn()} />
     </ObjectDetailsProvider>,
   )
   await menu.type('@trip austin')
@@ -468,7 +477,7 @@ it('switches to Ask with ? and only offers Ask ↵ when Brief can answer', async
 it('steps back one level per Esc before closing', async () => {
   const onOpenChange = vi.fn()
   const menu = await mountMenu(
-    <CommandMenu open onOpenChange={onOpenChange} onShowShortcuts={vi.fn()} />,
+    <CommandMenu onOpenChange={onOpenChange} onShowShortcuts={vi.fn()} />,
   )
   await menu.type('/')
   await menu.press('Escape')

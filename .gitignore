@@ -9,9 +9,10 @@ src-tauri/target/
 src-tauri/gen/
 src-tauri/.taurignore
 *.tsbuildinfo
-# Private notes, card rules, and records that hold real data; and a machine's own agent settings.
+# Private notes, card rules, and records that hold real data.
 notes/
-.claude/settings.local.json
+# Local agent settings and instructions.
+.claude/
 
 # Private artefacts: statements, exports, databases, and scratch output never belong in the repo.
 # A synthetic fixture that needs one of these extensions gets a precise `!path` negation here.

@@ -9,13 +9,30 @@ export type Income = {
  */
 wages: number, 
 /**
+ * W-2 box 5 the same way.
+ */
+medicareWages: number, 
+/**
  * `w2` once every employer's W-2 is in; `payStatements` otherwise.
  */
 wagesFrom: string, 
 /**
+ * Employers seen only in payroll deposits, with no pay statement or W-2, whose wages
+ * `wages` leaves out.
+ */
+uncountedEmployers: Array<string>, 
+/**
  * Contractor pay: 1099-NEC box 1, else what arrived from contractors' payers.
  */
-selfEmployment: number, selfEmploymentTax: number, 
+selfEmployment: number, 
+/**
+ * For last year, the contractor deposits this year may still bring (`tax::still_to_come`).
+ */
+selfEmploymentLater: number, 
+/**
+ * Absent in a year whose Social Security wage base isn't in the tables.
+ */
+selfEmploymentTax?: number, 
 /**
  * Wages and self-employment less half that tax and the standard deduction; absent
  * without a filing status or the year's tables.

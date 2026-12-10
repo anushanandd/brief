@@ -504,7 +504,7 @@ pub(super) fn statistical(
                 flag("unusualVolume", None, json!({ "ratio": round2(ratio) }));
             }
         }
-        let Some(series) = sources.closes.get(symbol) else {
+        let Some(series) = sources.prices.get(symbol) else {
             continue;
         };
         let upto = series.partition_point(|(date, _)| *date <= day);

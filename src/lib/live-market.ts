@@ -2,7 +2,7 @@ import type { LivelinePoint } from 'liveline'
 
 import { startMarketStream, stopMarketStream } from './api'
 import { errorMessage } from './errors'
-import { upsertLiveChartPoint } from './live-chart'
+import { minute, upsertLiveChartPoint } from './live-chart'
 import type {
   ChartChanges,
   FinanceSnapshot,
@@ -143,6 +143,22 @@ export function withMarketHistory(
   return mergeMarketSeries(current, history, true)
 }
 
+/**
+ * A stream start's minutes joined to the lines at once, each replacing the point held in its
+ * minute, as one live point would.
+ */
+function withMarketBackfillSeries(current: Record<string, LivelinePoint[]>, points: MarketHistory) {
+  const next = { ...current }
+  for (const [id, incoming] of Object.entries(points)) {
+    const byMinute = new Map((current[id] ?? []).map((point) => [minute(point.time), point]))
+    for (const { time, value } of incoming)
+      if (Number.isFinite(time) && Number.isFinite(value))
+        byMinute.set(minute(time), { time: minute(time), value })
+    next[id] = downsampleMarketSeries([...byMinute.values()])
+  }
+  return next
+}
+
 /** The live stream as the renderer holds it, for one set of symbols. */
 export type LiveMarketState = {
   market?: MarketSnapshots
@@ -159,6 +175,8 @@ export type LiveMarketState = {
    */
   pendingChanges?: ChartChanges
   settled?: boolean
+  /** Whether the stream's last frame was live; unset until its first frame. */
+  live?: boolean
   error?: string
 }
 
@@ -166,9 +184,9 @@ export type LiveMarketState = {
  * The state for the committed snapshot and its symbols, seeded from the saved startup frame
  * (`saved`, already checked against the snapshot) while it holds no lines.
  *
- * Another set of symbols starts over. A new snapshot of the same symbols drops the stream's
- * frame, changes, and error, since they were valued from the old snapshot, but keeps the lines'
- * shape: the restarted stream's first frame and history redraw every timestamp they cover, and
+ * Another set of symbols starts over. A new snapshot of the same symbols (a refresh, or an edit
+ * Rust recomputed) drops the stream's frame, changes, and error, since they were valued from the
+ * old one, but keeps whether the stream is live and the lines' shape: the restarted stream's first frame and history redraw every timestamp they cover, and
  * Rust's points replace the held ones there, so a line drawn at the old quantities lasts only
  * until those arrive. Only a tick or two the old stream added after its last bar can outlive
  * that, and the next tick in their five minutes replaces them.
@@ -181,7 +199,8 @@ export function forSnapshot(
 ): LiveMarketState {
   let next = current
   if (current.symbolKey !== symbolKey) next = { symbolKey, snapshot, series: {} }
-  else if (current.snapshot !== snapshot) next = { symbolKey, snapshot, series: current.series }
+  else if (current.snapshot !== snapshot)
+    next = { symbolKey, snapshot, series: current.series, live: current.live }
   const savedSeries = saved?.chartSeries
   if (!Object.keys(next.series).length && savedSeries && Object.keys(savedSeries).length)
     next = { ...next, series: liveMarketSeries({}, saved) }
@@ -205,6 +224,7 @@ export function withMarketFrame(
     snapshot: same ? current.snapshot : undefined,
     series: liveMarketSeries(same ? current.series : {}, market),
     settled,
+    live: Boolean(market.pollIntervalMs && !market.cached),
     ...(settled
       ? { changes: market.chartChanges ?? shown }
       : {
@@ -231,6 +251,23 @@ export function withMarketWeek(
   }
 }
 
+/**
+ * A stream start's backfill joins the lines. Its changes are the run's last minute's, shown as
+ * a frame's would be: at once when the week has settled the lines, held until then otherwise.
+ */
+export function withMarketBackfill(
+  current: LiveMarketState,
+  points: MarketHistory,
+  changes: ChartChanges | undefined,
+  symbolKey: string,
+): LiveMarketState {
+  if (current.symbolKey !== symbolKey) return current
+  const series = withMarketBackfillSeries(current.series, points)
+  return current.settled
+    ? { ...current, series, changes: changes ?? current.changes }
+    : { ...current, series, pendingChanges: changes ?? current.pendingChanges }
+}
+
 // One app-level owner. Each restart gets scoped cancellation.
 export function subscribeLiveMarket(
   symbols: string[],
@@ -239,6 +276,7 @@ export function subscribeLiveMarket(
   onUpdate: (market: MarketSnapshots, first: boolean) => void,
   onError: (message: string) => void,
   onHistory: (series: MarketHistory, changes?: ChartChanges) => void = () => undefined,
+  onBackfill: (points: MarketHistory, changes?: ChartChanges) => void = () => undefined,
 ) {
   let disposed = false
   let active = ''
@@ -277,6 +315,10 @@ export function subscribeLiveMarket(
       (series, changes) => {
         if (disposed || active !== id) return
         onHistory(series, changes)
+      },
+      (points, changes) => {
+        if (disposed || active !== id) return
+        onBackfill(points, changes)
       },
     )
       .then(() => {

@@ -69,13 +69,13 @@ fn documents_are_sealed_kept_with_edits_and_removed_with_their_originals() {
             &id,
             DocumentChange {
                 reviewed: Some(true),
-                fields: Some(vec![Field {
+                field: Some(Field {
                     key: "box1".into(),
                     label: "Wages".into(),
                     amount: Some(1_200.0),
                     edited: true,
                     ..Field::default()
-                }]),
+                }),
                 ..DocumentChange::default()
             },
         )
@@ -96,6 +96,60 @@ fn documents_are_sealed_kept_with_edits_and_removed_with_their_originals() {
 }
 
 #[test]
+fn two_documents_imported_on_different_days_reopen_without_replay() {
+    let root = directory();
+    let mut storage = Storage::new(root.clone()).unwrap();
+    let key = DocumentKey::generate();
+    let (mut earlier, mut later) = (document(b"synthetic one"), document(b"synthetic two"));
+    // The one imported later sorts first by id.
+    if earlier.id < later.id {
+        std::mem::swap(&mut earlier, &mut later);
+    }
+    earlier.imported_at = "2026-10-14T12:00:00Z".into();
+    later.imported_at = "2026-10-15T12:00:00Z".into();
+    for (document, contents) in [(earlier, b"synthetic one"), (later, b"synthetic two")] {
+        let sealed = key.seal(&document.id, contents).unwrap();
+        storage
+            .add_documents(vec![(document, sealed)], &key)
+            .unwrap();
+    }
+    let path = storage.database_path().to_owned();
+    drop(storage);
+    let (_, tables) = change::authoritative(&Database::open(&path).unwrap()).unwrap();
+    assert_eq!(tables, change::Tables::Current);
+    let check = change::check(
+        &Database::open_read_only(&path).unwrap(),
+        chrono::Utc::now(),
+    );
+    assert_eq!(
+        check.outcome,
+        change::Outcome::Matches,
+        "{:?}",
+        check.detail
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn documents_a_checkpoint_holds_out_of_import_order_reopen_without_replay() {
+    let root = directory();
+    let mut storage = Storage::new(root.clone()).unwrap();
+    let (mut earlier, later) = (document(b"synthetic one"), document(b"synthetic two"));
+    earlier.imported_at = "2026-10-14T12:00:00Z".into();
+    // A log begun by an older build holds documents in its order, here newest first.
+    storage.data.documents = vec![later, earlier];
+    storage
+        .database
+        .checkpoint(&storage.data, change::Reason::Start)
+        .unwrap();
+    let path = storage.database_path().to_owned();
+    drop(storage);
+    let (_, tables) = change::authoritative(&Database::open(&path).unwrap()).unwrap();
+    assert_eq!(tables, change::Tables::Current);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reading_a_statement_in_history_again_replaces_only_its_descriptions() {
     let directory = directory();
     let mut storage = super::statements::storage_with_plaid_cash(&directory);
@@ -109,7 +163,7 @@ fn reading_a_statement_in_history_again_replaces_only_its_descriptions() {
     let (_, draft) = storage
         .preview_statement("statement.pdf".into(), polluted.clone().into_bytes())
         .unwrap();
-    storage.import_statement(draft, "plaid:cash").unwrap();
+    storage.import_statement(draft, "plaid:cash", None).unwrap();
     let old_file = storage.data.statements[0].id.clone();
     let mut saved = Document {
         kind: Kind::Statement,
@@ -210,5 +264,269 @@ fn a_backup_carries_documents_and_opens_them_on_another_mac_with_its_passphrase(
     third.import_backup(&local, Some(&there), None).unwrap();
     assert_eq!(third.data.documents.len(), 1);
     assert!(third.document_contents(&id, &there).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_field_change_leaves_other_fields_edits() {
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    let key = DocumentKey::generate();
+    let contents = b"synthetic form".to_vec();
+    let mut saved = document(&contents);
+    saved.fields.push(Field {
+        key: "box2".into(),
+        label: "Federal tax withheld".into(),
+        amount: Some(100.0),
+        ..Field::default()
+    });
+    let id = saved.id.clone();
+    let original = saved.fields.clone();
+    storage
+        .add_documents(vec![(saved, key.seal(&id, &contents).unwrap())], &key)
+        .unwrap();
+    // Two quick edits, each made from the fields as they were before either.
+    for (index, amount) in [(0, 1_200.0), (1, 120.0)] {
+        storage
+            .update_document(
+                &id,
+                DocumentChange {
+                    field: Some(Field {
+                        amount: Some(amount),
+                        edited: true,
+                        ..original[index].clone()
+                    }),
+                    ..DocumentChange::default()
+                },
+            )
+            .unwrap();
+    }
+    let kept = &storage.data.documents[0];
+    assert_eq!(kept.amount("box1"), Some(1_200.0));
+    assert_eq!(kept.amount("box2"), Some(120.0));
+    assert_eq!(kept.fields.len(), 2);
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn a_reread_keeps_a_kind_and_year_set_by_hand() {
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    let key = DocumentKey::generate();
+    let contents = b"synthetic form".to_vec();
+    let read = document(&contents);
+    let id = read.id.clone();
+    let unread = Document {
+        tax_year: None,
+        issuer: None,
+        ..read.clone()
+    };
+    storage
+        .add_documents(vec![(unread, key.seal(&id, &contents).unwrap())], &key)
+        .unwrap();
+    storage
+        .update_document(
+            &id,
+            DocumentChange {
+                kind: Some(Kind::TaxReturn),
+                form: Some("1040".into()),
+                ..DocumentChange::default()
+            },
+        )
+        .unwrap();
+    storage.replace_reading(read.clone()).unwrap();
+    let kept = &storage.data.documents[0];
+    assert_eq!(kept.kind, Kind::TaxReturn);
+    assert_eq!(kept.form.as_deref(), Some("1040"));
+    // What was never set comes from the new reading.
+    assert_eq!(kept.tax_year, Some(2025));
+    assert_eq!(kept.issuer.as_deref(), Some("Example"));
+
+    storage
+        .update_document(
+            &id,
+            DocumentChange {
+                tax_year: Some(2024),
+                ..DocumentChange::default()
+            },
+        )
+        .unwrap();
+    storage.replace_reading(read).unwrap();
+    assert_eq!(storage.data.documents[0].tax_year, Some(2024));
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn an_opened_copy_takes_its_types_extension() {
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    let key = DocumentKey::generate();
+    let contents = b"%PDF-synthetic".to_vec();
+    let saved = Document {
+        file_name: "Statement.html".into(),
+        media_type: "application/pdf".into(),
+        ..document(&contents)
+    };
+    let id = saved.id.clone();
+    storage
+        .add_documents(vec![(saved, key.seal(&id, &contents).unwrap())], &key)
+        .unwrap();
+    let opened = storage.open_document_copy(&id, &key).unwrap();
+    assert_eq!(
+        opened.file_name().unwrap().to_string_lossy(),
+        "Statement.pdf"
+    );
+    assert_eq!(fs::read(opened).unwrap(), contents);
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+fn tables(path: &std::path::Path) -> Vec<String> {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let mut statement = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .unwrap();
+    let names = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    names
+}
+
+#[test]
+fn a_database_restored_by_an_older_build_is_cleaned_at_launch_and_keeps_locked_originals() {
+    use crate::documents::files::DocumentFiles;
+
+    let directory = directory();
+    let mut storage = Storage::new(directory.clone()).unwrap();
+    let (here, elsewhere) = (DocumentKey::generate(), DocumentKey::generate());
+    let (kept, locked) = (document(b"synthetic one"), document(b"synthetic two"));
+    storage
+        .add_documents(
+            vec![(kept.clone(), here.seal(&kept.id, b"synthetic one").unwrap())],
+            &here,
+        )
+        .unwrap();
+    let finance = storage.database_path().to_owned();
+    drop(storage);
+    // An older build's restore left the backup's originals and key in the finance database.
+    let left = DocumentFiles::open(&finance).unwrap();
+    left.put(&kept.id, &elsewhere.fingerprint(), b"stale")
+        .unwrap();
+    let sealed = elsewhere.seal(&locked.id, b"synthetic two").unwrap();
+    left.put(&locked.id, &elsewhere.fingerprint(), &sealed)
+        .unwrap();
+    drop(left);
+    DocumentFiles::write_backup_key(&finance, &elsewhere.fingerprint(), None).unwrap();
+
+    let storage = Storage::new(directory.clone()).unwrap();
+    let names = tables(&finance);
+    assert!(!names.contains(&"document_files".to_owned()), "{names:?}");
+    assert!(!names.contains(&"document_key".to_owned()), "{names:?}");
+    // The original this Mac opens stays as it was; the locked one is kept as it is.
+    assert_eq!(
+        storage.document_contents(&kept.id, &here).unwrap(),
+        b"synthetic one"
+    );
+    let originals = DocumentFiles::open(&storage.documents_path().unwrap()).unwrap();
+    assert_eq!(
+        originals.get(&locked.id).unwrap(),
+        Some((sealed, elsewhere.fingerprint()))
+    );
+    drop(storage);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn a_restore_leaves_no_document_tables_in_the_finance_database() {
+    let root = directory();
+    let mut storage = Storage::new(root.join("store")).unwrap();
+    let key = DocumentKey::generate();
+    let contents = b"synthetic pay statement".to_vec();
+    let saved = document(&contents);
+    let id = saved.id.clone();
+    storage
+        .add_documents(vec![(saved, key.seal(&id, &contents).unwrap())], &key)
+        .unwrap();
+    let backup = root.join("backup.sqlite3");
+    storage
+        .export_backup(&backup, Some(&key), Some("correct horse"))
+        .unwrap();
+    assert!(tables(&backup).contains(&"document_files".to_owned()));
+
+    storage.import_backup(&backup, Some(&key), None).unwrap();
+    let live = tables(storage.database_path());
+    assert!(!live.contains(&"document_files".to_owned()), "{live:?}");
+    assert!(!live.contains(&"document_key".to_owned()), "{live:?}");
+    assert_eq!(storage.document_contents(&id, &key).unwrap(), contents);
+
+    // A document deleted after the restore is gone from the next backup too.
+    storage.delete_documents(std::slice::from_ref(&id)).unwrap();
+    let next = root.join("next.sqlite3");
+    storage.export_backup(&next, Some(&key), None).unwrap();
+    let carried = rusqlite::Connection::open(&next)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'document_files'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    assert_eq!(carried, 0);
+    drop(storage);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn originals_are_restored_one_at_a_time() {
+    let root = directory();
+    let mut storage = Storage::new(root.join("store")).unwrap();
+    let (here, elsewhere) = (DocumentKey::generate(), DocumentKey::generate());
+    let originals = [&b"synthetic one"[..], b"synthetic two", b"synthetic three"];
+    let documents = originals.map(document);
+    storage
+        .add_documents(
+            documents
+                .iter()
+                .zip(originals)
+                .take(2)
+                .map(|(document, contents)| {
+                    (document.clone(), here.seal(&document.id, contents).unwrap())
+                })
+                .collect(),
+            &here,
+        )
+        .unwrap();
+    // The third was sealed by another Mac whose key the backup doesn't carry.
+    let locked = &documents[2];
+    storage
+        .add_documents(
+            vec![(
+                locked.clone(),
+                elsewhere.seal(&locked.id, originals[2]).unwrap(),
+            )],
+            &elsewhere,
+        )
+        .unwrap();
+    let backup = root.join("backup.sqlite3");
+    storage.export_backup(&backup, Some(&here), None).unwrap();
+
+    let mut other = Storage::new(root.join("other")).unwrap();
+    assert_eq!(other.import_backup(&backup, Some(&here), None).unwrap(), 1);
+    for (document, contents) in documents.iter().zip(originals).take(2) {
+        assert_eq!(
+            other.document_contents(&document.id, &here).unwrap(),
+            contents
+        );
+    }
+    // The locked original is kept as it is, for the Mac whose key opens it.
+    assert_eq!(
+        other.document_contents(&locked.id, &elsewhere).unwrap(),
+        originals[2]
+    );
+    drop((storage, other));
     fs::remove_dir_all(root).unwrap();
 }

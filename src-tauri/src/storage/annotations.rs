@@ -267,9 +267,6 @@ impl Storage {
         self.ensure_writable()?;
         let mut next = self.data.annotations.clone();
         for (id, annotation) in previous {
-            if id.is_empty() || id.len() > 200 {
-                return Err("Invalid transaction annotation".into());
-            }
             let annotation = Annotation {
                 clear_benefit: false,
                 ..annotation

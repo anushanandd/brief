@@ -35,7 +35,8 @@ private func input(_ text: UnsafePointer<CChar>?) -> [String: Any]? {
   return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
 
-private let calendar = Calendar.current
+// Read per call: a saved `Calendar.current` keeps the time zone it was made in.
+private var calendar: Calendar { .current }
 
 private func day(_ text: Any?) -> Date? {
   guard let text = text as? String else { return nil }
@@ -51,7 +52,7 @@ private func dayText(_ date: Date) -> String {
 
 private let instantFormatter: ISO8601DateFormatter = {
   let formatter = ISO8601DateFormatter()
-  formatter.timeZone = TimeZone.current
+  formatter.timeZone = .autoupdatingCurrent
   return formatter
 }()
 
@@ -100,32 +101,36 @@ public func briefCalendarRequest(
   }
 }
 
-/// Accounts a calendar can be made in, the one holding the default calendar first, as
-/// `[{id, title, kind}]`.
+/// Accounts a calendar can be made in, as `[{id, title, kind}]`: On My Mac first, since the
+/// events carry balances and only it keeps them off a server, then the default calendar's.
 @_cdecl("brief_calendar_sources")
 public func briefCalendarSources() -> UnsafeMutablePointer<CChar>? {
   queue.sync {
     let store = store()
     let preferred = store.defaultCalendarForNewEvents?.source.sourceIdentifier
     let usable = store.sources.filter { [.local, .calDAV, .exchange].contains($0.sourceType) }
-    let sources =
-      usable.filter { $0.sourceIdentifier == preferred }
-      + usable.filter { $0.sourceIdentifier != preferred }
+    let rank = { (source: EKSource) in
+      source.sourceType == .local ? 0 : source.sourceIdentifier == preferred ? 1 : 2
+    }
+    let sources = usable.sorted { rank($0) < rank($1) }
     return json(
       sources.map { ["id": $0.sourceIdentifier, "title": $0.title, "kind": sourceKind($0)] })
   }
 }
 
-/// `{id?, sourceId?}`: the saved calendar when it still exists. Given `sourceId`, else a
-/// calendar the user already named "Brief" that Brief can write to (Google accounts don't let
-/// apps make calendars, so one made in Google Calendar is used), else a new "Brief" calendar
-/// in `sourceId`. Answers `{id, title, source}`, `{missing: true}`, or `{error}`.
+/// `{id?, sourceId?}`: the saved calendar when it still exists and Brief can write to it.
+/// Given `sourceId`, else a calendar the user already named "Brief" in that account that Brief
+/// can write to (Google accounts don't let apps make calendars, so one made in Google Calendar
+/// is used), else a new "Brief" calendar in it. A "Brief" calendar in another account, perhaps one shared with
+/// someone, is never used. Answers `{id, title, source}`, `{missing: true}`, or `{error}`.
 @_cdecl("brief_calendar_ensure")
 public func briefCalendarEnsure(_ request: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
   queue.sync {
     let store = store()
     let request = input(request) ?? [:]
-    if let id = request["id"] as? String, let found = store.calendar(withIdentifier: id) {
+    if let id = request["id"] as? String, let found = store.calendar(withIdentifier: id),
+      found.allowsContentModifications
+    {
       return json(describe(found))
     }
     guard let sourceId = request["sourceId"] as? String else { return json(["missing": true]) }
@@ -133,7 +138,7 @@ public func briefCalendarEnsure(_ request: UnsafePointer<CChar>?) -> UnsafeMutab
       $0.title.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("Brief") == .orderedSame
         && $0.allowsContentModifications
     }
-    if let found = named.first(where: { $0.source.sourceIdentifier == sourceId }) ?? named.first {
+    if let found = named.first(where: { $0.source.sourceIdentifier == sourceId }) {
       return json(describe(found))
     }
     guard let source = store.sources.first(where: { $0.sourceIdentifier == sourceId }) else {
@@ -173,8 +178,9 @@ private func hex(_ found: EKCalendar) -> String? {
     format: "#%02X%02X%02X", Int(color[0] * 255), Int(color[1] * 255), Int(color[2] * 255))
 }
 
-/// `{start, end, calendarIds, notes?}`: events on those days in those calendars, leaving out
-/// events declined. Notes are read only when asked for, to match Brief's own events.
+/// `{start, end, calendarIds, notes?, attendees?, all?}`: events on those days in those
+/// calendars, leaving out events declined. Notes are read only when asked for, to match Brief's
+/// own events; `attendees: false` skips the Contacts lookups, and `all: true` lifts the cap.
 @_cdecl("brief_calendar_events")
 public func briefCalendarEvents(_ request: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
   queue.sync {
@@ -187,14 +193,17 @@ public func briefCalendarEvents(_ request: UnsafePointer<CChar>?) -> UnsafeMutab
       store.calendar(withIdentifier: $0)
     }
     if calendars.isEmpty { return json([]) }
+    let withAttendees = request["attendees"] as? Bool != false
+    let limit = request["all"] as? Bool == true ? Int.max : maxEvents
     let contacts =
-      CNContactStore.authorizationStatus(for: .contacts) == .authorized ? CNContactStore() : nil
+      withAttendees && CNContactStore.authorizationStatus(for: .contacts) == .authorized
+      ? CNContactStore() : nil
     var found = [[String: Any]]()
     // A predicate spans at most four years; the renderer asks for a month or a trip.
     for event in store.events(matching: store.predicateForEvents(
       withStart: start, end: end, calendars: calendars))
     {
-      if found.count >= maxEvents { break }
+      if found.count >= limit { break }
       let me = event.attendees?.first(where: \.isCurrentUser)
       if me?.participantStatus == .declined { continue }
       var row: [String: Any] = [
@@ -214,6 +223,10 @@ public func briefCalendarEvents(_ request: UnsafePointer<CChar>?) -> UnsafeMutab
       if let url = event.url?.absoluteString { row["url"] = url }
       if let notes = event.notes, request["notes"] as? Bool == true { row["notes"] = notes }
       if let location = event.location, !location.isEmpty { row["location"] = location }
+      if !withAttendees {
+        found.append(row)
+        continue
+      }
       let attendees = (event.attendees ?? []).filter { !$0.isCurrentUser }.map {
         participant -> [String: Any] in
         var attendee: [String: Any] = ["name": participant.name ?? ""]

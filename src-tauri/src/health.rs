@@ -5,7 +5,6 @@ use ts_rs::TS;
 use crate::{
     database::SyncRun,
     finance_contract::{Account, Holding, Snapshot},
-    insights::Insights,
     storage::change::{LogCheck, Outcome},
     transaction_policy::Kind,
 };
@@ -95,7 +94,6 @@ pub fn report(snapshot: &Snapshot, sync_runs: &[SyncRun], now: DateTime<Utc>) ->
     report_with(
         snapshot,
         sync_runs,
-        None,
         &SummaryHealth::default(),
         None,
         &[],
@@ -233,11 +231,10 @@ fn summary_issues(summary: &SummaryHealth, now: DateTime<Utc>) -> Vec<HealthIssu
     issues
 }
 
-/// The report, with checks that read the insights attached to the snapshot and the summary.
+/// The report, with checks that read the summary.
 pub fn report_with(
     snapshot: &Snapshot,
     sync_runs: &[SyncRun],
-    insights: Option<&Insights>,
     summary: &SummaryHealth,
     log: Option<&LogCheck>,
     panics: &[String],
@@ -246,7 +243,6 @@ pub fn report_with(
     let mut issues = summary_issues(summary, now);
     issues.extend(log_issues(log));
     issues.extend(panic_issues(panics, now));
-    issues.extend(recurring_issues(insights));
     issues.extend(valuation_issues(snapshot));
     issues.extend(freshness_issues(snapshot, now));
     issues.extend(coverage_issues(snapshot));
@@ -275,34 +271,6 @@ pub fn report_with(
         counts,
         issues,
     }
-}
-
-/// Plaid recurring streams Brief does not forecast.
-fn recurring_issues(insights: Option<&Insights>) -> Vec<HealthIssue> {
-    let mut issues = Vec::new();
-    let unforecast = insights.map_or(&[][..], |insights| &insights.recurring_check.unforecast);
-    if !unforecast.is_empty() {
-        let affected = unforecast
-            .iter()
-            .map(|stream| HealthItem {
-                id: stream.stream_id.clone(),
-                name: stream.name.clone(),
-            })
-            .collect::<Vec<_>>();
-        issues.push(
-            issue(
-                "recurring-unforecast",
-                Severity::Info,
-                Category::Classification,
-                "Plaid sees unexpected recurring activity",
-                "Brief forecasts once history shows the pattern",
-            )
-            .evidence(vec![count_of(affected.len(), "stream")])
-            .affecting(affected)
-            .action("Review activity", "/activities"),
-        );
-    }
-    issues
 }
 
 /// Recovery, totals that leave values out, and accounts that may be counted twice.
@@ -890,7 +858,7 @@ mod tests {
             crate::summary::SummaryRun::synthetic(period, error, partial)
         };
         let ids = |summary: &SummaryHealth| {
-            report_with(&snapshot, &[], None, summary, None, &[], now)
+            report_with(&snapshot, &[], summary, None, &[], now)
                 .issues
                 .into_iter()
                 .map(|issue| issue.id)
@@ -919,7 +887,7 @@ mod tests {
         let found = ids(&stale);
         assert_eq!(found[0], "news-stale");
         assert!(found[1].starts_with("summary-failed:"));
-        let report = report_with(&snapshot, &[], None, &stale, None, &[], now);
+        let report = report_with(&snapshot, &[], &stale, None, &[], now);
         let failed = report
             .issues
             .iter()

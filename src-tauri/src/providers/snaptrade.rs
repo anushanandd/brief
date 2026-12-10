@@ -136,15 +136,11 @@ impl Providers {
                 self.snaptrade_activities(credentials, &activities_path, &since)
                     .await
                     .map(|fresh| {
-                        if recent_only {
-                            merge_recent_activities(
-                                cached_activities.map(Vec::as_slice).unwrap_or(&[]),
-                                fresh,
-                                &since,
-                            )
-                        } else {
-                            fresh
-                        }
+                        merge_recent_activities(
+                            cached_activities.map(Vec::as_slice).unwrap_or(&[]),
+                            fresh,
+                            &since,
+                        )
                     })
             },
         );
@@ -329,7 +325,7 @@ impl Providers {
         parameters: Vec<(String, String)>,
         body: Option<Value>,
     ) -> Result<Value, String> {
-        let mut url = Url::parse(&format!("https://api.snaptrade.com{path}"))
+        let mut url = Url::parse(&format!("{}{path}", self.snaptrade_base))
             .map_err(|error| error.to_string())?;
         {
             let mut query = url.query_pairs_mut();
@@ -463,6 +459,7 @@ pub(super) fn snaptrade_link_status(
     ))
 }
 
+/// `fresh`, with the cached rows dated before `since`, which the fetch didn't cover.
 pub(super) fn merge_recent_activities(
     cached: &[Value],
     fresh: Vec<Value>,
@@ -539,6 +536,48 @@ impl SnapTradeData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_backfill_keeps_saved_activity_older_than_its_window() {
+        let (base, _) = crate::providers::tests::serve_locally(|path, _| match path {
+            "/accounts/brokerage/positions/all" => (200, json!({ "results": [] })),
+            "/accounts/brokerage/balances" => (200, json!([])),
+            "/accounts/brokerage/activities" => (
+                200,
+                json!({ "data": [{ "id": "recent", "type": "BUY", "trade_date": "2026-08-03T14:00:00Z" }] }),
+            ),
+            _ => (404, json!({})),
+        });
+        let mut providers = Providers::new().unwrap();
+        providers.snaptrade_base = base;
+        // A buy older than any backfill window, whose later sale needs its lot.
+        let older = json!({ "id": "older", "type": "BUY", "trade_date": "2020-01-02T14:00:00Z" });
+        let cached = SnapTradeData {
+            activities: BTreeMap::from([("brokerage".into(), vec![older])]),
+            balance_history: BTreeMap::from([("brokerage".into(), vec![])]),
+            ..SnapTradeData::default()
+        };
+        let credentials = SnapTradeCredentials {
+            client_id: "client-synthetic".into(),
+            consumer_key: "key-synthetic".into(),
+        };
+        let refresh = AccountRefresh {
+            credentials: &credentials,
+            cached: Some(&cached),
+            refresh_history: false,
+            backfill_activity: true,
+            balance_fetched_at: "2026-11-01T00:00:00Z".into(),
+        };
+        let data = providers
+            .sync_snaptrade_account(json!({ "id": "brokerage", "name": "Example" }), &refresh)
+            .await
+            .unwrap();
+        let ids = data.activities["brokerage"]
+            .iter()
+            .map(|activity| activity["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["older", "recent"]);
+    }
 
     #[test]
     fn snaptrade_link_detects_repairs_and_verifies_explicit_browser_completion() {

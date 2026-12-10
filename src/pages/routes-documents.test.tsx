@@ -59,8 +59,11 @@ it('lists a year’s documents beside what the year should bring', async () => {
           predictions: [],
           income: {
             wages: 26_800,
+            medicareWages: 26_800,
             wagesFrom: 'payStatements',
+            uncountedEmployers: [],
             selfEmployment: 1_500,
+            selfEmploymentLater: 0,
             selfEmploymentTax: 211.95,
           },
         },
@@ -70,6 +73,7 @@ it('lists a year’s documents beside what the year should bring', async () => {
       toReview: 1,
       outdated: [],
       evidence: [],
+      superseded: [],
     },
   }
   const html = (await renderRoute('/documents')).replaceAll('<!-- -->', '')
@@ -82,8 +86,9 @@ it('lists a year’s documents beside what the year should bring', async () => {
   expect(html).toContain('documents-badge is-attention')
   expect(html).toContain('aria-label="Search documents"')
   expect(html).not.toContain('data-command="documents.read-all"')
-  // Each year's mark counts its documents.
-  expect(html).toContain('aria-label="2 documents"')
+  // The year is picked in the header, as on Taxes, under Insights' strip of pages.
+  expect(html).toContain('data-command="documents.year.')
+  expect(html).toContain('<nav class="account-switcher" aria-label="Insights"')
   // Coverage marks the months each monthly kind arrived in.
   expect(html).toContain('aria-label="August: 1 pay statement"')
   expect(html).toContain('aria-label="August: 1 statement"')
@@ -101,15 +106,58 @@ it('lists a year’s documents beside what the year should bring', async () => {
   expect(opened).not.toContain('Wages<small>')
 })
 
+it('leaves self-employment tax unknown in a year without a wage base', async () => {
+  scenario.documents = [
+    document({ taxYear: 2026, summary: 'A pay statement from Example Services for August.' }),
+  ]
+  scenario.insights = {
+    documents: {
+      years: [
+        {
+          year: 2026,
+          predictions: [],
+          income: {
+            wages: 0,
+            medicareWages: 0,
+            wagesFrom: 'payStatements',
+            uncountedEmployers: [],
+            selfEmployment: 1_500,
+            selfEmploymentLater: 0,
+          },
+        },
+      ],
+      pay: [],
+      keep: [],
+      toReview: 0,
+      outdated: [],
+      evidence: [],
+      superseded: [],
+    },
+  }
+  const html = (await renderRoute('/documents')).replaceAll('<!-- -->', '')
+  expect(html).toContain('Self-employment tax<small>This year’s wage base isn’t published</small>')
+  expect(html).not.toContain('Nothing withheld')
+})
+
 it('shows a summary only with its source, and offers to read again what an older reader read', async () => {
   scenario.documents = [
     document({ taxYear: 2026, summary: 'A pay statement from Example Services for August.' }),
   ]
   scenario.insights = {
-    documents: { years: [], pay: [], keep: [], toReview: 0, outdated: [id('a')], evidence: [] },
+    documents: {
+      years: [],
+      pay: [],
+      keep: [],
+      toReview: 0,
+      outdated: [id('a')],
+      evidence: [],
+      superseded: [id('a')],
+    },
   }
   const opened = (await renderRoute(`/documents?document=${id('a')}`)).replaceAll('<!-- -->', '')
   expect(opened).toContain('A pay statement from Example Services for August.')
+  // A form another counts in place of says so.
+  expect(opened).toContain('A corrected form or another copy counts in its place')
   expect(opened).toContain('Apple Intelligence, on this Mac')
   const html = (await renderRoute('/documents')).replaceAll('<!-- -->', '')
   expect(html).toContain('data-command="documents.read-all"')

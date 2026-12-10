@@ -26,12 +26,10 @@ async fn empty_market_requests_match_frontend_shape_without_credentials() {
 #[test]
 fn parses_available_alpaca_daily_closes() {
     assert_eq!(
-        parse_alpaca_history(&json!({
-            "bars": [
-                { "t": "2026-08-28T04:00:00Z", "c": 211.82 },
-                { "t": "2026-08-29T04:00:00Z", "c": null }
-            ]
-        })),
+        parse_alpaca_history(&json!([
+            { "t": "2026-08-28T04:00:00Z", "c": 211.82 },
+            { "t": "2026-08-29T04:00:00Z", "c": null }
+        ])),
         vec![json!({ "date": "2026-08-28", "value": 211.82 })]
     );
 }
@@ -48,6 +46,56 @@ fn weekly_reference_is_seven_calendar_days_earlier() {
             "2026-09-01".into(),
             "2026-09-09".into()
         )
+    );
+}
+
+#[test]
+fn weekly_reference_uses_the_new_york_day() {
+    // 7:30 p.m. Tuesday in New York is already Wednesday in UTC.
+    let now = DateTime::parse_from_rfc3339("2026-12-09T00:30:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(weekly_reference_window(now).0, "2026-12-01");
+}
+
+#[test]
+fn previous_close_is_the_last_session_before_the_price() {
+    let snapshot = |trade: &str, daily: &str, previous: &str| {
+        parse_market_snapshots(
+            &json!({ "SPY": {
+                "latestTrade": { "p": 103.0, "t": trade },
+                "dailyBar": { "c": 102.0, "t": daily },
+                "prevDailyBar": { "c": 100.0, "t": previous }
+            }}),
+            "iex",
+        )
+        .remove("SPY")
+        .unwrap()
+    };
+    let (monday, friday) = ("2026-10-05T04:00:00Z", "2026-10-02T04:00:00Z");
+    // Tuesday's pre-market: Monday's bar is the last session, not the one before it.
+    let early = snapshot("2026-10-06T12:00:00Z", monday, friday);
+    assert_eq!(early.previous_close, 102.0);
+    assert_eq!(
+        early.previous_close_as_of.as_deref(),
+        Some("2026-10-05T20:00:00+00:00")
+    );
+    // During Monday's session, Monday's bar is today's.
+    let open = snapshot("2026-10-05T18:00:00Z", monday, friday);
+    assert_eq!(open.previous_close, 100.0);
+    assert_eq!(
+        open.previous_close_as_of.as_deref(),
+        Some("2026-10-02T20:00:00+00:00")
+    );
+    // A session that closed at 1 p.m. is stamped then.
+    let short = snapshot(
+        "2026-11-30T15:00:00Z",
+        "2026-11-30T05:00:00Z",
+        "2026-11-27T05:00:00Z",
+    );
+    assert_eq!(
+        short.previous_close_as_of.as_deref(),
+        Some("2026-11-27T18:00:00+00:00")
     );
 }
 
@@ -95,7 +143,7 @@ fn parses_alpaca_market_data_and_rejects_unsafe_symbols() {
                 "prevDailyBar": { "c": 225.0, "t": "2026-08-31T04:00:00Z" }
             }}
         }),
-        false,
+        "iex",
     );
     let snapshot = snapshots.get("AAPL").unwrap();
     assert_eq!(snapshot.price, 230.0);
@@ -161,10 +209,17 @@ fn selects_alpaca_feeds_from_the_authoritative_market_clock_and_parses_quotes() 
             "latestQuote": { "bp": 229.0, "ap": 231.0, "t": "2026-09-03T00:00:00Z" },
             "prevDailyBar": { "c": 224.0 }
         }}}),
-        true,
+        "overnight",
     );
     assert_eq!(snapshots["AAPL"].price, 230.0);
     assert_eq!(snapshots["AAPL"].as_of, "2026-09-03T00:00:00Z");
+
+    // No previous day's bar: the day's move is unknown, not flat.
+    let unknown = parse_market_snapshots(
+        &json!({ "AAPL": { "latestTrade": { "p": 225.0, "t": "2026-09-02T23:45:00Z" } } }),
+        "iex",
+    );
+    assert_eq!(unknown["AAPL"].day_change_pct(), None);
 }
 
 #[test]
@@ -210,21 +265,187 @@ fn groups_minute_bars_and_preserves_price_references() {
     let mut chart = ChartFrames::new(seed);
     let mut published = Vec::new();
     let mut publish = |tick: MarketStreamTick| {
-        published.push((tick.chart_as_of.unwrap(), tick.latest));
+        published.push(
+            tick.backfill
+                .into_iter()
+                .map(|frame| frame.as_of)
+                .collect::<Vec<_>>(),
+        );
         Ok(())
     };
     publish_market_backfill(&market, frames.clone(), &mut chart, &mut publish).unwrap();
     publish_market_backfill(&market, frames, &mut chart, &mut publish).unwrap();
-    // Only the run's last minute reads the changes, so they never step through the session.
+    // The run goes as one message, so its changes are read once; frames already sent aren't.
     assert_eq!(
         published,
-        [
-            ("2026-09-08T01:00:00Z".to_owned(), false),
-            ("2026-09-08T01:01:00Z".to_owned(), true)
-        ]
+        [["2026-09-08T01:00:00Z", "2026-09-08T01:01:00Z"]]
     );
     assert_eq!(AlpacaMarketSession::Overnight.history_feed(), "boats");
     assert_eq!(AlpacaMarketSession::Overnight.history_delay_minutes(), 15);
+}
+
+#[tokio::test]
+async fn closes_for_many_symbols_take_a_few_requests() {
+    let (base, asked) = crate::providers::tests::serve_locally(|path, _| match path {
+        "/v2/stocks/bars" => (
+            200,
+            json!({
+                "bars": { "TEST00": [{ "t": "2026-09-01T04:00:00Z", "c": 100.0 }] },
+                "next_page_token": null
+            }),
+        ),
+        _ => (200, json!({ "bars": [] })),
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.alpaca_base = base;
+    let symbols: Vec<String> = (0..12).map(|index| format!("TEST{index:02}")).collect();
+    let credentials = AlpacaCredentials {
+        key_id: "test".into(),
+        secret_key: "test".into(),
+    };
+    let histories = providers
+        .sync_security_history_from_alpaca(&credentials, &symbols, "split")
+        .await
+        .unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert_eq!(histories.len(), 12);
+    assert_eq!(
+        histories["TEST00"],
+        [json!({ "date": "2026-09-01", "value": 100.0 })]
+    );
+    // A symbol Alpaca has no closes for maps to none.
+    assert!(histories["TEST11"].is_empty());
+}
+
+#[tokio::test]
+async fn one_bad_symbol_costs_only_its_own_closes() {
+    // As Alpaca documents: one invalid symbol rejects the whole request with a 400.
+    let (base, asked) = crate::providers::tests::serve_queries(|_, query, _| {
+        let symbols = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("symbols="))
+            .unwrap_or_default()
+            .replace("%2C", ",");
+        if symbols.split(',').any(|symbol| symbol == "BAD") {
+            return (400, json!({ "message": "invalid symbol: BAD" }));
+        }
+        let bars: serde_json::Map<String, Value> = symbols
+            .split(',')
+            .map(|symbol| {
+                (
+                    symbol.to_owned(),
+                    json!([{ "t": "2026-09-01T04:00:00Z", "c": 100.0 }]),
+                )
+            })
+            .collect();
+        (200, json!({ "bars": bars, "next_page_token": null }))
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.alpaca_base = base;
+    let mut symbols: Vec<String> = (0..4).map(|index| format!("TEST{index:02}")).collect();
+    symbols.push("BAD".into());
+    let credentials = AlpacaCredentials {
+        key_id: "test".into(),
+        secret_key: "test".into(),
+    };
+    let histories = providers
+        .sync_security_history_from_alpaca(&credentials, &symbols, "split")
+        .await
+        .unwrap();
+    // The rejected group is asked again one symbol at a time.
+    assert_eq!(asked.lock().unwrap().len(), 1 + symbols.len());
+    assert_eq!(histories.len(), 4);
+    assert!(!histories.contains_key("BAD"));
+    assert_eq!(histories["TEST03"].len(), 1);
+}
+
+#[tokio::test]
+async fn one_bad_symbol_costs_only_its_own_quote() {
+    let (base, asked) = crate::providers::tests::serve_queries(|path, query, _| {
+        assert_eq!(path, "/v2/stocks/snapshots");
+        let symbols = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("symbols="))
+            .unwrap_or_default()
+            .replace("%2C", ",");
+        if symbols.split(',').any(|symbol| symbol == "BAD") {
+            return (400, json!({ "message": "invalid symbol: BAD" }));
+        }
+        let snapshots: serde_json::Map<String, Value> = symbols
+            .split(',')
+            .map(|symbol| {
+                (
+                    symbol.to_owned(),
+                    json!({ "latestTrade": { "p": 100.0, "t": "2026-09-01T15:00:00Z" } }),
+                )
+            })
+            .collect();
+        (200, Value::Object(snapshots))
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.alpaca_base = base;
+    let mut symbols: Vec<String> = (0..4).map(|index| format!("TEST{index:02}")).collect();
+    symbols.push("BAD".into());
+    let credentials = AlpacaCredentials {
+        key_id: "test".into(),
+        secret_key: "test".into(),
+    };
+    let snapshots = providers
+        .snapshots_for(&credentials, &symbols, "iex")
+        .await
+        .unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 1 + symbols.len());
+    assert_eq!(snapshots.len(), 4);
+    assert_eq!(snapshots["TEST03"].price, 100.0);
+    assert!(!snapshots.contains_key("BAD"));
+}
+
+#[tokio::test]
+async fn a_rejected_first_symbol_does_not_end_live_quotes() {
+    // BAD comes first alphabetically, so the feed check asks about it first.
+    let (base, asked) = crate::providers::tests::serve_queries(|path, query, _| {
+        let symbols = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("symbols="))
+            .unwrap_or_default()
+            .replace("%2C", ",");
+        match path {
+            "/v2/stocks/BAD/bars" => (400, json!({ "message": "invalid symbol: BAD" })),
+            "/v2/stocks/snapshots" if symbols.split(',').any(|symbol| symbol == "BAD") => {
+                (400, json!({ "message": "invalid symbol: BAD" }))
+            }
+            "/v2/stocks/snapshots" => (
+                200,
+                json!({ symbols: { "latestTrade": { "p": 100.0, "t": "2026-09-01T15:00:00Z" } } }),
+            ),
+            _ => (200, json!({ "bars": {}, "next_page_token": null })),
+        }
+    });
+    let mut providers = Providers::new().unwrap();
+    providers.alpaca_base = base;
+    *providers.alpaca_cache.lock().unwrap() = Some((
+        0,
+        AlpacaCredentials {
+            key_id: "test".into(),
+            secret_key: "test".into(),
+        },
+    ));
+    *providers.market_schedule.lock().unwrap() = Some(AlpacaMarketSchedule {
+        session: AlpacaMarketSession::Closed,
+        next_transition_at: Utc::now() + Duration::hours(6),
+    });
+    let quotes = providers
+        .market_snapshots(vec!["BAD".into(), "TEST00".into()])
+        .await
+        .unwrap();
+    assert_eq!(quotes.snapshots["TEST00"].price, 100.0);
+    assert!(!quotes.snapshots.contains_key("BAD"));
+    // The feed check went on to the next symbol.
+    assert!(asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path == "/v2/stocks/TEST00/bars"));
 }
 
 #[test]

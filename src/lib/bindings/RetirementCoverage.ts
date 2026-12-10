@@ -10,10 +10,14 @@ invested: number, complete: boolean,
  */
 spending: number, 
 /**
- * The planned monthly costs, yours and those of planned chapters not yet over, for a year.
+ * The monthly costs you planned, for a year.
  */
 planned: number, 
 /**
- * `invested` over a year of `spending` and `planned`.
+ * `spending` and `planned` together.
+ */
+annual: number, 
+/**
+ * `invested` over `annual`, to a tenth of a year.
  */
 years: number, };

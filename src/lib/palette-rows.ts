@@ -119,12 +119,6 @@ export function heldSecurities(
   )
 }
 
-/** The question after a leading `?`, or `null` for a search. */
-export function paletteQuestion(query: string) {
-  const trimmed = query.trim()
-  return trimmed.startsWith('?') ? trimmed.slice(1).trim() : null
-}
-
 /** What ranking reads besides the rows: the query and how results have been used. */
 export type RankingContext = {
   query: string

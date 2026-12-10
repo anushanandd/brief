@@ -1,7 +1,7 @@
 //! Documents in storage: what Brief read is finance state, committed like any edit; the
 //! encrypted originals go to `documents.sqlite3` first, so a document never names a file that
 //! isn't there.
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{collections::BTreeSet, path::PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -13,8 +13,9 @@ use crate::documents::{
     Document, Field, Kind,
 };
 
-/// A change to one document. Fields replace the document's own, carrying `edited` for values
-/// the user typed.
+/// A change to one document. `field` replaces the document's field with its key, carrying
+/// `edited` for values the user typed; one field at a time, so two quick edits can't undo
+/// each other.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct DocumentChange {
@@ -28,7 +29,7 @@ pub struct DocumentChange {
     pub person: Option<String>,
     pub corrected: Option<bool>,
     pub reviewed: Option<bool>,
-    pub fields: Option<Vec<Field>>,
+    pub field: Option<Field>,
 }
 
 impl Storage {
@@ -49,30 +50,31 @@ impl Storage {
         self.record(super::change::Change::Documents(documents))
     }
 
-    /// Saves new documents and their sealed originals. A document already saved is left as it
-    /// is.
+    /// Saves new documents and their sealed originals, the originals in one transaction. A
+    /// document already saved is left as it is.
     pub fn add_documents(
         &mut self,
         added: Vec<(Document, Vec<u8>)>,
         key: &DocumentKey,
-    ) -> Result<Value, String> {
+    ) -> Result<(), String> {
         self.ensure_writable()?;
-        let files = self.document_files()?;
         let mut next = self.data.documents.clone();
+        let mut originals = Vec::new();
         for (document, sealed) in added {
             if next.iter().any(|known| known.id == document.id) {
                 continue;
             }
-            files.put(&document.id, &key.fingerprint(), &sealed)?;
+            originals.push((document.id.clone(), sealed));
             next.push(document);
         }
+        self.document_files()?
+            .put_all(&key.fingerprint(), &originals)?;
         next.sort_by(|left, right| {
             left.imported_at
                 .cmp(&right.imported_at)
                 .then(left.id.cmp(&right.id))
         });
-        self.commit_documents(next)?;
-        self.snapshot()
+        self.commit_documents(next)
     }
 
     pub fn update_document(&mut self, id: &str, change: DocumentChange) -> Result<Value, String> {
@@ -130,8 +132,15 @@ impl Storage {
         if let Some(reviewed) = change.reviewed {
             document.reviewed = reviewed;
         }
-        if let Some(fields) = change.fields {
-            document.fields = fields;
+        if let Some(field) = change.field {
+            match document
+                .fields
+                .iter_mut()
+                .find(|saved| saved.key == field.key)
+            {
+                Some(saved) => *saved = field,
+                None => document.fields.push(field),
+            }
         }
         self.commit_documents(next)?;
         self.snapshot()
@@ -151,6 +160,22 @@ impl Storage {
         self.commit_documents(next)?;
         self.prune_document_files()?;
         self.snapshot()
+    }
+
+    /// A database an older build restored still holds the backup's originals and key. Its
+    /// originals move to `documents.sqlite3` as they are, unless one is there already, since
+    /// those locked to another Mac exist nowhere else; then the tables go. A drop that fails is
+    /// tried again at the next launch.
+    pub(super) fn move_restored_originals(&mut self) -> Result<(), String> {
+        if !self.database.has_document_tables()? {
+            return Ok(());
+        }
+        let store = self.document_files()?;
+        DocumentFiles::each_in(&self.path, |id, fingerprint, sealed| {
+            store.put_missing(&id, &fingerprint, &sealed)
+        })?;
+        let _ = self.database.drop_document_tables();
+        Ok(())
     }
 
     /// Drops originals no document names, such as one deleted or one a restore left out.
@@ -189,33 +214,15 @@ impl Storage {
             .find(|document| document.id == id)
             .ok_or("That document was removed")?;
         let contents = self.document_contents(id, key)?;
-        let directory = self.opened_directory()?;
-        if directory.exists() {
-            fs::remove_dir_all(&directory).map_err(|_| "Could not clear the previous document")?;
-        }
-        fs::create_dir_all(&directory).map_err(|_| "Could not prepare the document")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
-                .map_err(|_| "Could not prepare the document")?;
-        }
-        let name = document
-            .file_name
-            .chars()
-            .filter(|c| !matches!(c, '/' | ':' | '\\') && !c.is_control())
-            .collect::<String>();
-        let path = directory.join(if name.trim().is_empty() {
-            "Document".into()
-        } else {
-            name
-        });
-        crate::files::write_private(&path, &contents, "Could not prepare the document")?;
-        Ok(path)
+        self.write_opened(
+            &document.copy_name(),
+            &contents,
+            "Could not prepare the document",
+        )
     }
 
-    /// Replaces a document's reading with a new one, keeping every value the user typed and
-    /// whatever they set by hand.
+    /// Replaces a document's reading with a new one, keeping every value the user typed, the
+    /// account and person, and the kind, form, issuer, and tax year already saved.
     pub fn replace_reading(&mut self, read: Document) -> Result<Value, String> {
         self.ensure_writable()?;
         let mut next = self.data.documents.clone();
@@ -233,6 +240,15 @@ impl Storage {
             .and_then(|(file_id, csv)| self.reread_statement(file_id, csv.into_bytes()));
         *document = Document {
             fields,
+            // Nothing records which of these the user set, so a value already saved wins and
+            // a new reading only fills what was missing.
+            kind: match document.kind {
+                Kind::Other => read.kind,
+                kind => kind,
+            },
+            form: document.form.clone().or(read.form),
+            issuer: document.issuer.clone().or(read.issuer),
+            tax_year: document.tax_year.or(read.tax_year),
             account_id: document.account_id.clone().or(read.account_id),
             person: document.person.clone(),
             reviewed: document.reviewed,

@@ -1,16 +1,24 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { useMemo, useRef } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { AccountMark } from '../components/account-mark'
-import { GroupedActivityList } from '../components/activity-list'
+import { ActivityList, GroupedActivityList } from '../components/activity-list'
 import { BenefitGrid, type BenefitInspection } from '../components/benefit-grid'
 import { CashFlowSankey } from '../components/cash-flow-sankey'
+import {
+  ChartSpan,
+  ExpandableChart,
+  expandOnClick,
+  expandOnEnter,
+  useWheelSteps,
+} from '../components/charts'
 import { PageError, PageLoading } from '../components/data-state'
 import { ExpectedActivity } from '../components/expected-activity'
 import { ChevronRight, X } from '../components/icons'
 import { RankedBars } from '../components/ranked-bars'
 import { MoneyStrip } from '../components/report-links'
 import { SettingsLink } from '../components/settings-dialog'
+import { TransactionDialog } from '../components/transaction-dialog'
 import {
   AnimatedCurrency,
   Button,
@@ -37,7 +45,6 @@ import {
   type AnalyticsChart,
 } from '../lib/analytics'
 import {
-  countOf,
   formatCalendarDate,
   formatCompactCurrency,
   formatCurrency,
@@ -46,7 +53,14 @@ import {
   formatActivityName,
   formatDay,
 } from '../lib/format'
-import { graphWindows } from '../lib/graph-preferences'
+import {
+  graphWindows,
+  scrollPeriodDays,
+  setGraphEnd,
+  shiftedGraphEnd,
+  useGraphEnd,
+  useGraphWindow,
+} from '../lib/graph-preferences'
 import { briefMerchant } from '../lib/insights'
 import type { FinanceSnapshot, Report } from '../lib/schema'
 import { useAnalyticsReport } from './analytics-report'
@@ -90,7 +104,28 @@ function AnalyticsWorkspace({ data }: { data: FinanceSnapshot }) {
     expectedRecurringIds,
     activitySearch,
     flow,
+    setWindow,
+    scroll,
+    custom,
   } = useAnalyticsReport(data)
+  const [graphWindow] = useGraphWindow()
+  const [graphEnd] = useGraphEnd()
+  // Scrolling over the bars moves the report a period through time, as [ and ] do; the cash
+  // flow scrolls its own rows, so it keeps the wheel.
+  const [bars, setBars] = useState<HTMLDivElement | null>(null)
+  const [expandedBars, setExpandedBars] = useState<HTMLDivElement | null>(null)
+  // The activity open in the details dialog, from either of the report's lists.
+  const [opened, setOpened] = useState<string>()
+  const openActivity = (activity: ActivityItem) => setOpened(activity.id)
+  const stepPeriod = (direction: -1 | 1) => {
+    const days = scrollPeriodDays(graphWindow)
+    if (scroll && days)
+      setGraphEnd(
+        shiftedGraphEnd(graphEnd, direction * days, graphWindow, scroll.today, scroll.first),
+      )
+  }
+  useWheelSteps(flow ? null : bars, stepPeriod)
+  useWheelSteps(flow ? null : expandedBars, stepPeriod)
   const home =
     group === 'money'
       ? ({ label: 'Money', to: '/spending' } as const)
@@ -150,6 +185,8 @@ function AnalyticsWorkspace({ data }: { data: FinanceSnapshot }) {
             .toSorted((left, right) => right.date.localeCompare(left.date))}
           referenceIso={data.updatedAt}
           emptyMessage="No posted activity in this period."
+          onOpen={openActivity}
+          selectedId={opened}
         />
       </div>
     </ScrollCueCard>
@@ -211,96 +248,120 @@ function AnalyticsWorkspace({ data }: { data: FinanceSnapshot }) {
               <ScrollCueCard
                 className="account-overview-chart-card analytics-chart-card"
                 scrollSelector=".cash-flow-sankey-scroll"
-                role="region"
-                aria-label={`${report.label} chart`}
-                tabIndex={0}
-                data-range-focus-region
               >
-                <header className="home-balance-header">
-                  <div className="home-balance-main">
-                    <h2 className="balance-label">{definition.heading ?? report.label}</h2>
-                    <div className="home-balance-value">
-                      <AnimatedCurrency
-                        className="hero-number"
-                        value={unavailable ? null : report.total}
-                      />
-                    </div>
-                  </div>
-                  <ChartRangeSelect<string>
-                    label="Analytics period"
-                    command="graph.range."
-                    value={reportWindow.custom ? '' : reportWindow.range}
-                    options={
-                      reportWindow.custom
-                        ? [{ value: '', label: 'Custom', accessibleLabel: 'Custom' }, ...ranges]
-                        : ranges
-                    }
-                    onValueChange={(value) => {
-                      const range = ranges.find((option) => option.value === value)
-                      if (range) setRange(range.value)
-                    }}
-                  />
-                  <div className="chart-summary-row">
-                    <ChartChange
-                      amount={periodChange}
-                      percent={unavailable ? null : report.percent}
-                      favorable={definition.lowerIsBetter ? 'decrease' : 'increase'}
-                      ariaLabel="Change versus previous period"
-                    />
-                  </div>
-                </header>
-                {unavailable ? (
-                  <EmptyState>
-                    {needsSpendingAccount ? (
-                      <>
-                        Choose a spending account in{' '}
-                        <SettingsLink target="spending-account">Settings</SettingsLink> to chart
-                        card credits.
-                      </>
-                    ) : incompatibleBenefitAccount ? (
-                      <>
-                        Card credits use the saved spending account.{' '}
-                        <Button
-                          size="compact"
-                          variant="ghost"
-                          onClick={() =>
-                            void navigate({ search: { ...search, account: undefined } })
-                          }
-                        >
-                          Clear account filter
-                        </Button>
-                      </>
-                    ) : missingAccount ? (
-                      'This account is unavailable. Select another account.'
-                    ) : !reportWindow.valid ? (
-                      'The start date must be on or before the end date.'
-                    ) : (
-                      'This report is unavailable for these dates.'
-                    )}
-                  </EmptyState>
-                ) : !report.entries.length ? (
-                  <EmptyState>No posted activity in this period.</EmptyState>
-                ) : flow ? (
-                  <CashFlowSankey values={flow} />
-                ) : (
-                  <AnalyticsBars
-                    groupColors={groupColors}
-                    report={report}
-                    search={activitySearch}
-                    activities={activities}
-                  />
-                )}
+                <ExpandableChart
+                  title={definition.heading ?? report.label}
+                  seconds={graphWindow}
+                  setSeconds={setWindow}
+                  scroll={scroll}
+                >
+                  {(expanded, expand) => (
+                    <>
+                      <header className="home-balance-header">
+                        <div className="home-balance-main">
+                          <h2 className="balance-label">{definition.heading ?? report.label}</h2>
+                          <div className="home-balance-value">
+                            <AnimatedCurrency
+                              className="hero-number"
+                              value={unavailable ? null : report.total}
+                            />
+                          </div>
+                        </div>
+                        <div className="chart-header-aside">
+                          <ChartSpan seconds={scroll ? graphWindow : 0}>
+                            <ChartRangeSelect<string>
+                              label="Analytics period"
+                              command="graph.range."
+                              value={custom ? '' : reportWindow.range}
+                              options={
+                                custom
+                                  ? [
+                                      { value: '', label: 'Custom', accessibleLabel: 'Custom' },
+                                      ...ranges,
+                                    ]
+                                  : ranges
+                              }
+                              onValueChange={(value) => {
+                                const range = ranges.find((option) => option.value === value)
+                                if (range) setRange(range.value)
+                              }}
+                            />
+                          </ChartSpan>
+                        </div>
+                        <div className="chart-summary-row">
+                          <ChartChange
+                            amount={periodChange}
+                            percent={unavailable ? null : report.percent}
+                            favorable={definition.lowerIsBetter ? 'decrease' : 'increase'}
+                            ariaLabel="Change versus previous period"
+                          />
+                        </div>
+                      </header>
+                      <div
+                        ref={expanded ? setExpandedBars : setBars}
+                        className={`brokerage-chart-viewport${expand ? ' expands-on-click' : ''}`}
+                        role="region"
+                        aria-label={`${report.label} chart`}
+                        aria-keyshortcuts={expand ? 'Enter' : undefined}
+                        tabIndex={0}
+                        data-range-focus-region
+                        onClick={expandOnClick(expand)}
+                        onKeyDown={expandOnEnter(expand)}
+                      >
+                        {unavailable ? (
+                          <EmptyState>
+                            {needsSpendingAccount ? (
+                              <>
+                                Choose a spending account in{' '}
+                                <SettingsLink target="spending-account">Settings</SettingsLink> to
+                                chart card credits.
+                              </>
+                            ) : incompatibleBenefitAccount ? (
+                              <>
+                                Card credits use the saved spending account.{' '}
+                                <Button
+                                  size="compact"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    void navigate({ search: { ...search, account: undefined } })
+                                  }
+                                >
+                                  Clear account filter
+                                </Button>
+                              </>
+                            ) : missingAccount ? (
+                              'This account is unavailable. Select another account.'
+                            ) : !reportWindow.valid ? (
+                              'The start date must be on or before the end date.'
+                            ) : (
+                              'This report is unavailable for these dates.'
+                            )}
+                          </EmptyState>
+                        ) : !report.entries.length ? (
+                          <EmptyState>No posted activity in this period.</EmptyState>
+                        ) : flow ? (
+                          <CashFlowSankey values={flow} />
+                        ) : (
+                          <AnalyticsBars
+                            groupColors={groupColors}
+                            report={report}
+                            search={activitySearch}
+                            activities={activities}
+                          />
+                        )}
+                      </div>
+                    </>
+                  )}
+                </ExpandableChart>
               </ScrollCueCard>
               {definition.benefits ? null : (
                 <ReportBreakdown
                   view={search.view ?? 'breakdown'}
-                  group={search.view ? search.group : undefined}
-                  onChange={(nextView, nextGroup) =>
+                  onChange={(nextView) =>
                     void navigate({
                       search: (current) => ({
                         ...current,
                         view: nextView === 'transactions' ? nextView : undefined,
-                        group: nextView === 'transactions' ? nextGroup : undefined,
                       }),
                       replace: true,
                     })
@@ -312,6 +373,8 @@ function AnalyticsWorkspace({ data }: { data: FinanceSnapshot }) {
                   referenceIso={data.updatedAt}
                   activitySearch={activitySearch}
                   briefTitles={Boolean(definition.briefTitles)}
+                  onOpen={openActivity}
+                  openedId={opened}
                 />
               )}
             </div>
@@ -350,6 +413,11 @@ function AnalyticsWorkspace({ data }: { data: FinanceSnapshot }) {
           </div>
         </div>
       )}
+      <TransactionDialog
+        activity={opened ? activities.get(opened) : undefined}
+        data={data}
+        onClose={() => setOpened(undefined)}
+      />
     </div>
   )
 }
@@ -645,13 +713,11 @@ const reportViews: Array<{ value: ReportView; label: string; accessibleLabel: st
 ]
 
 /**
- * The report's lower card: its groups largest first, or the transactions behind them. Choosing
- * a group switches to its transactions, so the activity is listed once rather than under every
- * expanded row.
+ * The report's lower card: its groups largest first, each opening in place to the transactions
+ * behind it, or every transaction, whose heading opens them in Activity.
  */
 function ReportBreakdown({
   view,
-  group: focusGroup,
   onChange,
   report,
   colors,
@@ -660,11 +726,15 @@ function ReportBreakdown({
   referenceIso,
   activitySearch,
   briefTitles,
+  onOpen,
+  openedId,
 }: {
   view: ReportView
-  group?: string
-  /** The view and group live in the URL, so a report reopens, and links, as it was left. */
-  onChange: (view: ReportView, group?: string) => void
+  /** Opens a transaction's details; `openedId` is the one open. */
+  onOpen: (activity: ActivityItem) => void
+  openedId?: string
+  /** The view lives in the URL, so a report reopens, and links, as it was left. */
+  onChange: (view: ReportView) => void
   report: Report & { label: string }
   colors: ReadonlyMap<string, string>
   activities: ReadonlyMap<string, ActivityItem>
@@ -674,119 +744,115 @@ function ReportBreakdown({
   /** Income lists its payers by a short name, as its chart does. */
   briefTitles: boolean
 }) {
-  const latest = useRef({ onChange, focusGroup })
-  latest.current = { onChange, focusGroup }
+  const latest = useRef(onChange)
+  latest.current = onChange
   useRegisterActions(
     useMemo<AppAction[]>(
-      () => [
-        ...reportViews.map(({ value, accessibleLabel }) => ({
+      () =>
+        reportViews.map(({ value, accessibleLabel }) => ({
           id: `report.view.${value}`,
           title: `Show report ${accessibleLabel.toLowerCase()}`,
           search: 'report breakdown transactions activity groups',
           group: 'View',
           scope: 'page' as const,
-          run: () => latest.current.onChange(value, latest.current.focusGroup),
+          run: () => latest.current(value),
         })),
-        {
-          id: 'report.group.clear',
-          title: 'Show every group’s transactions',
-          search: 'report clear group filter transactions',
-          group: 'View',
-          scope: 'page',
-          run: () => latest.current.onChange('transactions'),
-        },
-      ],
       [],
     ),
   )
-  const transactions = report.entries
-    .filter(({ group }) => !focusGroup || group === focusGroup)
+  const transactions = (unavailable ? [] : report.entries)
     .flatMap((entry) => {
       const activity = activities.get(entry.id)
       return activity
         ? [
             {
-              ...activity,
-              title: briefTitles ? briefMerchant(activity.title) : activity.title,
-              date: entry.date,
+              group: entry.group,
+              activity: {
+                ...activity,
+                title: briefTitles ? briefMerchant(activity.title) : activity.title,
+                date: entry.date,
+              },
             },
           ]
         : []
     })
-    .toSorted((left, right) => right.date.localeCompare(left.date))
+    .toSorted((left, right) => right.activity.date.localeCompare(left.activity.date))
 
   return (
     <Card className="account-overview-summary-card analytics-breakdown-card">
       <SectionHeading
-        title={view === 'breakdown' ? 'Breakdown' : 'Transactions'}
+        title={
+          view === 'breakdown' ? (
+            'Breakdown'
+          ) : (
+            <Link
+              to="/activities"
+              search={activitySearch}
+              className="section-heading-link"
+              data-command="navigation.open./activities"
+            >
+              Transactions <ChevronRight size={14} aria-hidden="true" />
+            </Link>
+          )
+        }
         action={
           <ChartRangeSelect<ReportView>
             label={`Report view: ${view}`}
             command="report.view."
             value={view}
             options={reportViews}
-            onValueChange={(next) =>
-              onChange(next, next === 'transactions' ? focusGroup : undefined)
-            }
+            onValueChange={onChange}
           />
         }
       />
       {view === 'breakdown' ? (
         <RankedBars
-          items={report.breakdown.map(({ label, value }) => ({
-            name: label,
-            value: unavailable ? 0 : (value ?? 0),
-            color: colors.get(label) ?? 'var(--text-tertiary)',
-          }))}
+          // A group whose total is unknown draws no bar rather than a zero one.
+          items={(unavailable ? [] : report.breakdown).flatMap(({ label, value }) => {
+            const listed = transactions.flatMap(({ group, activity }) =>
+              group === label ? [activity] : [],
+            )
+            return value == null
+              ? []
+              : [
+                  {
+                    name: label,
+                    value,
+                    color: colors.get(label) ?? 'var(--text-tertiary)',
+                    details: listed.length ? (
+                      <ActivityList
+                        activities={listed}
+                        referenceIso={referenceIso}
+                        onOpen={onOpen}
+                        selectedId={openedId}
+                      />
+                    ) : undefined,
+                  },
+                ]
+          })}
           label={`${report.label} by group`}
-          emptyMessage="No posted activity in this period."
-          selected={null}
-          onSelect={(name) => {
-            if (name) onChange('transactions', name)
-          }}
+          emptyMessage={
+            unavailable
+              ? 'This report is unavailable for these dates.'
+              : 'No posted activity in this period.'
+          }
         />
       ) : (
-        <>
-          {focusGroup ? (
-            <div className="report-group-scope">
-              <button
-                type="button"
-                className="query-chip"
-                aria-label={`Remove group filter: ${focusGroup}`}
-                data-command="report.group.clear"
-                onClick={() => onChange('transactions')}
-              >
-                <span>Group</span>
-                {focusGroup}
-                <X size={12} aria-hidden="true" />
-              </button>
-              <span className="report-group-count">
-                {countOf(transactions.length, 'transaction')}
-              </span>
-            </div>
-          ) : null}
-          <div
-            className="analytics-activity-scroll report-transactions-scroll"
-            role="region"
-            aria-label={`${report.label} transactions`}
-            tabIndex={0}
-            data-keyboard-region
-          >
-            <GroupedActivityList
-              activities={unavailable ? [] : transactions}
-              referenceIso={referenceIso}
-              emptyMessage="No posted activity in this period."
-            />
-          </div>
-          <Link
-            className="ranked-bars-details-more report-open-activity"
-            to="/activities"
-            search={activitySearch}
-            data-command="navigation.open./activities"
-          >
-            Open in Activity <ChevronRight size={14} aria-hidden="true" />
-          </Link>
-        </>
+        <div
+          className="analytics-activity-scroll report-transactions-scroll"
+          role="region"
+          aria-label={`${report.label} transactions`}
+          tabIndex={0}
+          data-keyboard-region
+        >
+          <GroupedActivityList
+            activities={transactions.map(({ activity }) => activity)}
+            referenceIso={referenceIso}
+            emptyMessage="No posted activity in this period."
+            onOpen={onOpen}
+            selectedId={openedId}
+          />
+        </div>
       )}
     </Card>
   )

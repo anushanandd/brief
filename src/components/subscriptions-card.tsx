@@ -1,9 +1,12 @@
-import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 
-import { daysBetween, localDateKey } from '../lib/dates'
+import { snapshotToday } from '../lib/dates'
 import { formatActivityName, formatCurrency, formatShortDay } from '../lib/format'
+import { useExternalLogosEnabled } from '../lib/logos'
 import type { FinanceSnapshot } from '../lib/schema'
+import { BenefitBadge } from './activity-list'
 import { expectedActivityDateLabel, RecurringMark, recurringActivities } from './expected-activity'
+import { TransactionDialog } from './transaction-dialog'
 import { Card, EmptyState, SectionHeading } from './ui'
 
 /** Every active subscription: what it costs, how often, when it charges next, and price changes. */
@@ -14,14 +17,17 @@ export function SubscriptionsCard({
   data: FinanceSnapshot
   className?: string
 }) {
-  const today = data.insights?.today ?? localDateKey(Date.now() / 1000)
+  const today = snapshotToday(data)
   const subscriptions = data.insights?.subscriptions
   const items = subscriptions?.items ?? []
   const activities = recurringActivities(
     data,
     items.map(({ sourceTransactionId }) => sourceTransactionId),
+    useExternalLogosEnabled(),
   )
-  const stale = daysBetween(data.updatedAt.slice(0, 10), today) > 3
+  // Without insights, as with data too old to forecast from, the list is unknown.
+  const stale = data.insights?.forecastStale ?? true
+  const [opened, setOpened] = useState<string>()
 
   return (
     <Card
@@ -33,33 +39,49 @@ export function SubscriptionsCard({
           items.length && subscriptions ? (
             <span className="expected-horizon">
               <span className="sensitive-value">
-                {formatCurrency(Math.abs(subscriptions.monthly))}
+                {formatCurrency(Math.abs(subscriptions.netMonthly))}
               </span>
               /mo
+              {subscriptions.creditedMonthly ? (
+                <>
+                  {' ('}
+                  <span className="sensitive-value">
+                    {formatCurrency(subscriptions.creditedMonthly)}
+                  </span>
+                  {' credited)'}
+                </>
+              ) : null}
             </span>
           ) : undefined
         }
       />
       {items.length ? (
-        <ul className="expected-activity-list" aria-label="Active subscriptions" tabIndex={0}>
+        <ul
+          className="expected-activity-list"
+          aria-label="Active subscriptions"
+          tabIndex={0}
+          data-keyboard-region
+        >
           {items.map((item) => {
             const activity = activities.get(`spending:${item.sourceTransactionId}`)
             const name = formatActivityName(item.title)
             return (
-              <li className="expected-activity-item" key={item.recurringId}>
+              // The row opens its latest charge, whose details list the rest of them.
+              <li
+                className="list-row expected-activity-item"
+                key={item.recurringId}
+                data-keyboard-row={activity ? true : undefined}
+                data-keyboard-open={activity ? true : undefined}
+                tabIndex={activity ? -1 : undefined}
+                onClick={activity ? () => setOpened(activity.id) : undefined}
+              >
                 <RecurringMark activity={activity} />
                 <div className="expected-activity-content">
                   <span className="financial-activity-copy">
                     <span className="expected-activity-title">
-                      <Link
-                        className="expected-activity-merchant"
-                        to="/activities"
-                        search={{ account: item.accountId, q: `description:${item.title}` }}
-                        aria-label={`View ${name} charges`}
-                        title={item.title}
-                      >
-                        {name}
-                      </Link>
+                      <span className="expected-activity-merchant">{name}</span>
+                      {/* The latest charge's credit says whether a card benefit pays for it. */}
+                      <BenefitBadge benefit={activity?.benefit} />
                     </span>
                     <small>
                       {item.frequency}
@@ -100,9 +122,14 @@ export function SubscriptionsCard({
         </ul>
       ) : (
         <EmptyState>
-          {stale || !data.insights ? 'Refresh to see subscriptions.' : 'No subscriptions found.'}
+          {stale ? 'Refresh to see subscriptions.' : 'No subscriptions found.'}
         </EmptyState>
       )}
+      <TransactionDialog
+        activity={opened ? activities.get(opened) : undefined}
+        data={data}
+        onClose={() => setOpened(undefined)}
+      />
     </Card>
   )
 }

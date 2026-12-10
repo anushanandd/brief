@@ -6,6 +6,7 @@ use crate::{
     finance_contract::{
         AmountDifference, ContributionYear, MissingStatementRow, StatementReconciliation,
     },
+    insights::calendar,
     providers::{PlaidData, SnapTradeData},
     statements::{self, Activity, IssuerDetail, ProviderActivity, StatementFile, StatementRow},
 };
@@ -15,10 +16,16 @@ pub(crate) fn reconciles(account: &Account) -> bool {
     account.id.starts_with("plaid:") && matches!(account.r#type.as_str(), "cash" | "credit")
 }
 
+/// A Plaid card, whose statement's direction is settled or asked, never assumed.
+pub(crate) fn card(account: &Account) -> bool {
+    reconciles(account) && account.r#type == "credit"
+}
+
 pub(super) struct Imported {
     pub(super) plaid_transactions: Vec<PlaidTransaction>,
-    /// The earliest imported day per Plaid account, where its balance history now begins.
-    pub(super) history_starts: BTreeMap<String, NaiveDate>,
+    /// Each statement's first and last posted day, per Plaid cash or card account, which its
+    /// balance history may extend back through (`chained_start`).
+    pub(super) statement_spans: BTreeMap<String, Vec<(NaiveDate, NaiveDate)>>,
     pub(super) transactions: Vec<Transaction>,
     pub(super) trades: Vec<Trade>,
     /// Per Plaid cash or card account whose statements reach Plaid's days.
@@ -34,6 +41,7 @@ pub(super) struct Imported {
 /// Activity each provider already reports, by projected account id.
 fn activity_from(
     plaid_transactions: &[PlaidTransaction],
+    plaid_investments: &[PlaidInvestmentTransaction],
     snap_activities: &BTreeMap<String, Vec<SnapActivity>>,
 ) -> BTreeMap<String, Vec<ProviderActivity>> {
     let mut activity = BTreeMap::<String, Vec<ProviderActivity>>::new();
@@ -41,8 +49,8 @@ fn activity_from(
         .iter()
         .filter(|transaction| !transaction.pending)
     {
-        let Some(date) = plaid_posted_date(transaction)
-            .and_then(|date| NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok())
+        let Some(date) =
+            plaid_posted_date(transaction).and_then(|date| calendar::parse_date(&date))
         else {
             continue;
         };
@@ -60,12 +68,24 @@ fn activity_from(
                     .unwrap_or_default(),
             });
     }
+    for record in plaid_investments {
+        let Some(date) = calendar::parse_date(&record.date) else {
+            continue;
+        };
+        activity
+            .entry(format!("plaid:{}", record.account_id))
+            .or_default()
+            .push(ProviderActivity {
+                id: format!("plaid-investment:{}", record.investment_transaction_id),
+                date,
+                // Plaid's amount is positive when cash leaves the account.
+                amount: -record.amount,
+                description: record.name.clone().unwrap_or_default(),
+            });
+    }
     for (account, activities) in snap_activities {
         for item in activities {
-            let Some(date) = item
-                .date()
-                .and_then(|date| NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok())
-            else {
+            let Some(date) = item.date().and_then(|date| calendar::parse_date(&date)) else {
                 continue;
             };
             activity
@@ -90,6 +110,7 @@ pub(crate) fn provider_activity(
     let mut ignored = Vec::new();
     let transactions =
         parse_records::<PlaidTransaction>(&plaid.transactions, "Plaid transaction", &mut ignored);
+    let investments = plaid_investment_transactions(&plaid.investment_transactions, &mut ignored);
     let activities = snaptrade
         .activities
         .iter()
@@ -100,7 +121,7 @@ pub(crate) fn provider_activity(
             )
         })
         .collect();
-    activity_from(&transactions, &activities)
+    activity_from(&transactions, &investments, &activities)
 }
 
 /// Plaid's category for an activity type that names its meaning outright. Other rows have
@@ -170,6 +191,7 @@ fn plaid_record(
         account_owner: None,
         iso_currency_code: Some("USD".into()),
         unofficial_currency_code: None,
+        payment_meta: None,
     }
 }
 
@@ -310,12 +332,13 @@ pub(super) fn project_imported(
     files: &[StatementFile],
     accounts: &[Account],
     plaid_transactions: &[PlaidTransaction],
+    plaid_investments: &[PlaidInvestmentTransaction],
     snap_activities: &BTreeMap<String, Vec<SnapActivity>>,
     warnings: &mut Vec<String>,
 ) -> Imported {
     let mut imported = Imported {
         plaid_transactions: Vec::new(),
-        history_starts: BTreeMap::new(),
+        statement_spans: BTreeMap::new(),
         transactions: Vec::new(),
         trades: Vec::new(),
         reconciliation: Vec::new(),
@@ -326,14 +349,19 @@ pub(super) fn project_imported(
     if files.is_empty() {
         return imported;
     }
-    let activity = activity_from(plaid_transactions, snap_activities);
+    let activity = activity_from(plaid_transactions, plaid_investments, snap_activities);
     let mut by_account = BTreeMap::<&str, Vec<(&StatementFile, statements::Parsed)>>::new();
     for file in files {
-        match statements::parse(&file.contents) {
-            Ok(parsed) => by_account
-                .entry(file.account_id.as_str())
-                .or_default()
-                .push((file, parsed)),
+        match file.parse() {
+            Ok(mut parsed) => {
+                if parsed.keep_until_imported(&file.imported_at) {
+                    warnings.push("Statement rows dated after their import are left out".into());
+                }
+                by_account
+                    .entry(file.account_id.as_str())
+                    .or_default()
+                    .push((file, parsed))
+            }
             Err(_) => warnings.push("Statement file can no longer be read".into()),
         }
     }
@@ -369,10 +397,7 @@ pub(super) fn project_imported(
             (left.0.imported_at.as_str(), left.0.id.as_str())
                 .cmp(&(right.0.imported_at.as_str(), right.0.id.as_str()))
         });
-        let rows = saved
-            .iter()
-            .map(|(_, parsed)| parsed.rows.as_slice())
-            .collect::<Vec<_>>();
+        let parsed = saved.iter().map(|(_, parsed)| parsed).collect::<Vec<_>>();
         for memo in saved.iter().flat_map(|(_, parsed)| &parsed.memos) {
             let year = ContributionYear {
                 account_id: account_id.to_owned(),
@@ -390,13 +415,19 @@ pub(super) fn project_imported(
             .collect();
         let plan = statements::plan(
             account_id,
-            &rows,
+            &parsed,
             activity
                 .get(account_id)
                 .map(Vec::as_slice)
                 .unwrap_or_default(),
             plaid_cash.map(|_| &confirmed),
+            card(account),
         );
+        if plan.amounts.contains(&None) {
+            warnings.push(format!(
+                "A statement for {name} is left out until you say which way its amounts run"
+            ));
+        }
         if let Some(checked) = plan.reconciliation {
             imported.reconciliation.push(StatementReconciliation {
                 account_id: account_id.to_owned(),
@@ -426,7 +457,23 @@ pub(super) fn project_imported(
                 extra: checked.extra,
             });
         }
-        if plaid_cash.is_some() {
+        if let Some(raw) = plaid_cash {
+            imported.statement_spans.insert(
+                raw.to_owned(),
+                parsed
+                    .iter()
+                    .zip(&plan.amounts)
+                    .filter(|(_, amounts)| amounts.is_some())
+                    .filter_map(|(parsed, _)| {
+                        let days = parsed
+                            .rows
+                            .iter()
+                            .filter(|row| !row.pending)
+                            .map(|row| row.posted_on);
+                        Some((days.clone().min()?, days.max()?))
+                    })
+                    .collect(),
+            );
             // A bank types an ATM withdrawal outright, even when its descriptor names only the
             // store whose machine it was.
             imported.cash_withdrawals.extend(
@@ -449,11 +496,6 @@ pub(super) fn project_imported(
         for planned in plan.rows {
             match plaid_cash {
                 Some(raw) => {
-                    let start = imported
-                        .history_starts
-                        .entry(raw.to_owned())
-                        .or_insert(planned.row.posted_on);
-                    *start = (*start).min(planned.row.posted_on);
                     imported.plaid_transactions.push(plaid_record(
                         planned.id,
                         raw,

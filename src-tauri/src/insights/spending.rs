@@ -3,7 +3,9 @@
 //! month, quarter, or year, or all of it, counting your spending, someone else's, or both. This
 //! module sums each period and its categories beside the period before, and decides what a
 //! statement opened at, where the current period is heading, and what is usual by this point.
-//! The renderer only draws the period's activity.
+//! A statement counts purchases by the day they posted, as the issuer does; every other period
+//! by the day they were made, as the ledger and calendar date them. The renderer only draws the
+//! period's activity.
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, Duration, NaiveDate};
@@ -13,7 +15,7 @@ use ts_rs::TS;
 use super::calendar::{self, Zone};
 use super::statement::StatementCycle;
 use crate::finance_contract::{Account, Transaction};
-use crate::numeric::{from_minor, js_round, minor_units, round2};
+use crate::numeric::{from_minor, minor_units, round2};
 
 mod detail;
 pub use detail::PeriodDetail;
@@ -190,15 +192,11 @@ struct Activity<'a> {
 }
 
 impl<'a> Activity<'a> {
-    fn new(transactions: Vec<&'a Transaction>, owner: Owner) -> Self {
+    /// The transactions, each on its day by `basis`.
+    fn new(transactions: Vec<&'a Transaction>, owner: Owner, basis: calendar::Basis) -> Self {
         let dated: Vec<_> = transactions
             .into_iter()
-            .filter_map(|transaction| {
-                Some((
-                    calendar::transaction_date(transaction.posted_date())?,
-                    transaction,
-                ))
-            })
+            .filter_map(|transaction| Some((basis.day(transaction)?, transaction)))
             .collect();
         let first = dated.iter().map(|(date, _)| *date).min();
         Self {
@@ -380,7 +378,7 @@ fn typical(
             .map(|(category, cents)| {
                 (
                     category,
-                    js_round(cents as f64 / windows.len() as f64) / 100.0,
+                    (cents as f64 / windows.len() as f64).round() / 100.0,
                 )
             })
             .collect()
@@ -464,11 +462,15 @@ fn balances(
         .map(|(close, balance)| (close, minor_units(balance)))
         .or(live.map(|live| (today, live)));
     let Some((anchor, anchored)) = anchor else {
-        let opening = statement
+        // With no balance and no autopay, where the cycle opened is unknown, not zero.
+        let Some(opening) = statement
             .autopays
             .iter()
             .find(|autopay| autopay.date >= start && autopay.date <= end)
-            .map_or(0, |autopay| minor_units(autopay.amount));
+            .map(|autopay| minor_units(autopay.amount))
+        else {
+            return (None, None);
+        };
         return (
             Some(from_minor(opening)),
             Some(from_minor(opening + net(activity, start, end, false))),
@@ -628,7 +630,10 @@ fn places_spent(transactions: &[&Transaction], total: i64) -> Vec<PlaceSpent> {
 pub struct Scope<'a> {
     pub id: &'a str,
     pub owner: Owner,
+    /// By the day of purchase, as the ledger and calendar date it: weeks, months, and the rest.
     activity: Activity<'a>,
+    /// By the day each posted, as the issuer's statement counts it: statement cycles.
+    posted: Activity<'a>,
     card: Option<&'a Account>,
     statement: Option<&'a StatementCycle>,
     today: NaiveDate,
@@ -649,6 +654,16 @@ impl Scope<'_> {
                 PeriodKind::All,
             ])
             .collect()
+    }
+
+    /// A kind's activity: a statement cycle by the day each purchase posted, every other
+    /// period by the day it was made.
+    fn activity(&self, kind: PeriodKind) -> &Activity<'_> {
+        if self.calendar(kind).kind == PeriodKind::Statement {
+            &self.posted
+        } else {
+            &self.activity
+        }
     }
 
     /// A kind's calendar; statements without closing dates are calendar months.
@@ -681,14 +696,20 @@ impl Scope<'_> {
     /// The period `offset` periods before the current one of `kind`, summed and judged, with
     /// whether the saved history reaches a period before it. All time has only one.
     pub fn period(&self, kind: PeriodKind, offset: usize) -> Option<(SpendingPeriod, bool)> {
-        let activity = &self.activity;
         if kind == PeriodKind::All {
             return (offset == 0).then(|| {
-                let period = summed(activity, PeriodKind::All, self.first(), self.today, None);
+                let period = summed(
+                    &self.activity,
+                    PeriodKind::All,
+                    self.first(),
+                    self.today,
+                    None,
+                );
                 (period, false)
             });
         }
         let calendar = self.calendar(kind);
+        let activity = self.activity(kind);
         let ends = calendar.ends(self.today, activity.first.unwrap_or(self.today));
         let end = *ends.get(offset)?;
         let start = calendar.start(end)?;
@@ -809,7 +830,16 @@ pub fn scope_list<'a>(
             Scope {
                 id: scope,
                 owner,
-                activity: Activity::new(transactions.iter().filter(in_scope).collect(), owner),
+                activity: Activity::new(
+                    transactions.iter().filter(in_scope).collect(),
+                    owner,
+                    calendar::Basis::Made,
+                ),
+                posted: Activity::new(
+                    transactions.iter().filter(in_scope).collect(),
+                    owner,
+                    calendar::Basis::Posted,
+                ),
                 card: on_card,
                 statement: statement.filter(|_| on_card.is_some()),
                 today,
@@ -1001,6 +1031,71 @@ mod tests {
         // Other kinds of period have no statement.
         let month = period(&known, "card", PeriodKind::Month, "2026-09-01");
         assert_eq!(month.opening, None);
+        // With no balance and no autopay, the opening is unknown rather than zero.
+        let mut bare = statement.clone();
+        bare.autopays.clear();
+        let unpaid = super::scopes(
+            &transactions,
+            std::slice::from_ref(&unknown_card),
+            Some(&unknown_card),
+            Some(&bare),
+            at,
+            &NamedZone::Utc,
+        );
+        let current = period(&unpaid, "card", PeriodKind::Statement, "2026-08-24");
+        assert_eq!((current.opening, current.balance), (None, None));
+    }
+
+    #[test]
+    fn a_statement_lists_what_it_totals() {
+        let mut straddle = transaction("straddle", "2026-08-23", -40.0, "Shopping");
+        straddle.posted_on = Some("2026-08-25".into());
+        let transactions = [
+            transaction("august", "2026-08-10", -60.0, "Shopping"),
+            straddle,
+            transaction("september", "2026-09-10", -25.0, "Shopping"),
+        ];
+        let card = card(None);
+        let statement = statement();
+        let list = scope_list(
+            &transactions,
+            std::slice::from_ref(&card),
+            Some(&card),
+            Some(&statement),
+            day("2026-09-14"),
+        );
+        let scope = list
+            .iter()
+            .find(|scope| scope.id == "card" && scope.owner == Owner::Me)
+            .unwrap();
+        let read = |offset: usize| {
+            let detail = scope.detail(PeriodKind::Statement, offset).unwrap();
+            (
+                detail.period.start,
+                detail.period.spent.total,
+                detail.view.pace.current.last().copied(),
+                detail.view.transaction_ids,
+            )
+        };
+        // It closed Aug 23 but posted Aug 25, so the issuer counts it in the open cycle.
+        assert_eq!(
+            read(1),
+            (
+                day("2026-07-24"),
+                60.0,
+                Some(60.0),
+                vec!["august".to_owned()]
+            )
+        );
+        assert_eq!(
+            read(0),
+            (
+                day("2026-08-24"),
+                65.0,
+                Some(65.0),
+                vec!["september".to_owned(), "straddle".to_owned()]
+            )
+        );
     }
 
     #[test]
@@ -1174,7 +1269,7 @@ mod tests {
         let mut again = transaction("b", "2026-09-03", -10.0, "Dining");
         again.place = Some(at("Austin", "TX", "US"));
         let mut abroad = transaction("c", "2026-09-04", -50.0, "Dining");
-        abroad.place = Some(at("Sevilla", "51", "ES"));
+        abroad.place = Some(at("Lyon", "84", "FR"));
         let unplaced = transaction("d", "2026-09-05", -10.0, "Dining");
         let places = places_spent(&[&austin, &again, &abroad, &unplaced], 10_000);
         let shown = places
@@ -1183,7 +1278,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             shown,
-            [("Sevilla, ES", 50.0, 50.0), ("Austin, TX", 40.0, 40.0)]
+            [("Lyon, FR", 50.0, 50.0), ("Austin, TX", 40.0, 40.0)]
         );
     }
 
@@ -1194,7 +1289,11 @@ mod tests {
         pending.pending = true;
         let mut wallet = transaction("wallet:c", "2026-09-03", -9.0, "Dining");
         wallet.pending = true;
-        let activity = Activity::new(vec![&posted, &pending, &wallet], Owner::Me);
+        let activity = Activity::new(
+            vec![&posted, &pending, &wallet],
+            Owner::Me,
+            calendar::Basis::Posted,
+        );
         let (start, end) = (day("2026-09-01"), day("2026-09-30"));
         assert_eq!(net(&activity, start, end, false), 3_000);
         assert_eq!(net(&activity, start, end, true), 500);
@@ -1216,6 +1315,34 @@ mod tests {
         // The quarter is well past a week in, with days left, so it is.
         let quarter = period(&scopes, "card", PeriodKind::Quarter, "2026-07-01");
         assert!(quarter.projected.is_some());
+    }
+
+    #[test]
+    fn a_month_counts_purchases_by_the_day_they_were_made() {
+        let mut late = transaction("late", "2026-08-31", -40.0, "Dining");
+        late.posted_on = Some("2026-09-02".into());
+        let card = card(None);
+        let scopes = scopes(
+            &[late],
+            std::slice::from_ref(&card),
+            None,
+            None,
+            "2026-09-10T12:00:00Z",
+            &NamedZone::Utc,
+        );
+        let every = scopes
+            .iter()
+            .find(|scope| scope.scope == "card" && scope.owner == Owner::Me)
+            .unwrap();
+        let month = |month: &str| {
+            every
+                .months
+                .iter()
+                .find(|m| m.month == month)
+                .unwrap()
+                .total
+        };
+        assert_eq!((month("2026-08"), month("2026-09")), (40.0, 0.0));
     }
 
     #[test]
@@ -1439,17 +1566,51 @@ mod tests {
                 ),
             ]
         );
-        // Everything dated in the month is listed, newest first, and netted by merchant.
-        assert_eq!(
-            month.view.transaction_ids,
-            ["payment", "pending", "transfer", "current"]
-        );
-        assert_eq!(month.view.merchants[0].name, "transfer");
-        assert_eq!(month.view.merchants.last().unwrap().total, 40.0);
+        // Spending dated in the month is listed newest first, and payments are left out.
+        assert_eq!(month.view.transaction_ids, ["pending", "current"]);
+        assert_eq!(month.view.merchants[0].name, "current");
+        assert_eq!(month.view.merchants.last().unwrap().total, -25.0);
         // August has nothing before it, so the history reaches no earlier month.
         let august = scope.detail(PeriodKind::Month, 1).unwrap();
         assert_eq!((august.period.spent.total, august.earlier), (950.0, false));
         assert!(scope.detail(PeriodKind::Month, 2).is_none());
+    }
+
+    #[test]
+    fn refunds_and_linked_paybacks_net_against_their_merchant_and_income_is_not_listed() {
+        let transactions = [
+            transaction("shop", "2026-09-01", -100.0, "Shopping"),
+            with(
+                transaction("refund", "2026-09-02", 30.0, "Shopping"),
+                json!({ "merchant": "shop", "classification": {
+                    "mark": "refund", "kind": "reimbursement", "spending": false, "zelle": false,
+                } }),
+            ),
+            with(
+                transaction("payback", "2026-09-03", 20.0, "Shopping"),
+                json!({ "merchant": "Zelle from a friend", "refundOf": "shop", "classification": {
+                    "mark": "refund", "kind": "reimbursement", "spending": false, "zelle": true,
+                } }),
+            ),
+            with(
+                transaction("pay", "2026-09-03", 500.0, "Income"),
+                json!({ "classification": {
+                    "mark": "income", "kind": "income", "spending": false, "zelle": false,
+                } }),
+            ),
+        ];
+        let accounts = [card(None)];
+        let scope = card_scope(&transactions, &accounts, None, Owner::Me, "2026-09-03");
+        let view = scope.detail(PeriodKind::Month, 0).unwrap().view;
+        assert_eq!(view.transaction_ids, ["payback", "refund", "shop"]);
+        // A payback linked to the purchase nets under its merchant, whatever it's called.
+        assert_eq!(
+            view.merchants
+                .iter()
+                .map(|merchant| (merchant.key.as_str(), merchant.total))
+                .collect::<Vec<_>>(),
+            [("shop", -50.0)]
+        );
     }
 
     #[test]

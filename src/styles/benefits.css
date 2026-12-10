@@ -3,7 +3,6 @@
 /* Spaced like the chart section it replaces: a gap above its rule, the section padding below. */
 .benefit-grid-card {
   margin-top: 16px;
-  padding-top: var(--card-padding);
 }
 
 .benefit-grid-top {
@@ -163,7 +162,7 @@
 
 .benefit-row-name:hover,
 .benefit-cell:hover,
-.benefit-grid tr:focus-within .benefit-row-name {
+.benefit-grid tr:focus-within:not([data-pointer] *) .benefit-row-name {
   background: var(--hover-wash);
 }
 
@@ -328,9 +327,8 @@
 
 .benefit-period-row {
   display: grid;
-  width: 100%;
   min-height: 34px;
-  padding: 0;
+  padding-block: 0;
   grid-template-columns: 12px 72px minmax(0, 1fr) 92px;
   align-items: center;
   gap: 8px;
@@ -340,12 +338,6 @@
   font: inherit;
   font-variant-numeric: tabular-nums;
   text-align: left;
-  cursor: pointer;
-}
-
-.benefit-period-row:hover,
-.benefit-periods li:focus > .benefit-period-row {
-  background: var(--hover-wash);
 }
 
 .benefit-period-row > small {

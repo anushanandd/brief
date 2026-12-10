@@ -62,12 +62,29 @@ it('lays out a month of dated items and the picked day', async () => {
   expect(html).toContain('title="Your calendars show in the app."')
 })
 
+const zero = (period: string) => ({ period, spent: 0, income: 0, net: 0 })
+
+it('shows a quiet day inside the history as $0, as Rust sends it', async () => {
+  scenario.insights = { activityDays: [zero('2026-09-01')], activityMonths: [zero('2026-09')] }
+  const html = (await renderRoute('/calendar?day=2026-09-01')).replaceAll('<!-- -->', '')
+  expect(html).toMatch(/<span>Spent<\/span><strong[^>]*><span class="sensitive-value">\$0\.00</)
+  expect(html).toMatch(/<strong class="muted">\$0\.00<\/strong> spent/)
+})
+
+it('leaves a day and month Rust sent no totals for unknown, not $0', async () => {
+  scenario.insights = { activityDays: [], activityMonths: [] }
+  const html = (await renderRoute('/calendar?day=2026-09-01')).replaceAll('<!-- -->', '')
+  expect(html).toMatch(/<span>Spent<\/span><strong[^>]*><span class="sensitive-value">—</)
+  expect(html).toMatch(/<strong class="muted">—<\/strong> spent/)
+  expect(html).not.toContain('$0.00')
+})
+
 it('shows each day’s activity by default, in the month and the day’s list', async () => {
   const html = await renderRoute('/calendar?day=2026-09-01')
   // Purchases wear their category's color in the month.
   expect(html).toMatch(/calendar-chip is-activity" style="--chip-color:var\(--/)
   expect(html).toMatch(/Example Tables dining credit \d/)
   // The day's activity uses the shared rows, which open the activity's details.
-  expect(html).toContain('financial-activity-row is-openable')
+  expect(html).toMatch(/class="list-row financial-activity-row"[^>]*data-keyboard-open/)
   expect(html).toContain('href="/activities?from=2026-09-01&amp;to=2026-09-01"')
 })

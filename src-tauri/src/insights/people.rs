@@ -42,6 +42,8 @@ pub struct People {
     pub people: Vec<PersonSummary>,
     /// Everything sent to people through payment apps, positive.
     pub sent: f64,
+    /// Everything received from them through payment apps.
+    pub received: f64,
     /// Names Zelle descriptors carry that match nobody.
     pub suggestions: Vec<NameSuggestion>,
 }
@@ -153,7 +155,18 @@ pub fn assign(transactions: &mut [Transaction], people: &[Person]) {
         if !person_to_person(t) {
             continue;
         }
-        if let Some(id) = best_match(&t.descriptors(), people) {
+        // The bank's payment record can name the person when the descriptor doesn't.
+        let payment = t.payment_meta.as_ref();
+        let text = [
+            Some(t.descriptors()),
+            payment.and_then(|meta| meta.payer.clone()),
+            payment.and_then(|meta| meta.payee.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+        if let Some(id) = best_match(&text, people) {
             t.people.push(id.to_owned());
             t.people_source = Some(PeopleSource::Matched);
         }
@@ -337,7 +350,7 @@ pub fn people(transactions: &[Transaction], people: &[Person], trips: &[Trip]) -
         .flat_map(|person| &person.match_names)
         .collect::<BTreeSet<_>>();
     for t in transactions {
-        let date = NaiveDate::parse_from_str(t.posted_date(), "%Y-%m-%d").ok();
+        let date = super::calendar::parse_date(t.posted_date());
         let paid = person_to_person(t);
         for id in &t.people {
             let Some(tally) = tallies.get_mut(id.as_str()) else {
@@ -419,6 +432,12 @@ pub fn people(transactions: &[Transaction], people: &[Person], trips: &[Trip]) -
             summaries
                 .iter()
                 .map(|person| minor_units(person.sent.abs()))
+                .sum(),
+        ),
+        received: from_minor(
+            summaries
+                .iter()
+                .map(|person| minor_units(person.received))
                 .sum(),
         ),
         people: summaries,

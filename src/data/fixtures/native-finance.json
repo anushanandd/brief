@@ -271,7 +271,7 @@
       ]
     }
   ],
-  "calculationVersion": 44,
+  "calculationVersion": 48,
   "calendarDate": "2026-09-09",
   "dividendHistory": [
     {
@@ -409,34 +409,7 @@
       "updatedAt": "2026-09-09T12:00:00+00:00"
     }
   },
-  "recurringStreams": [
-    {
-      "accountId": "plaid:cash",
-      "averageAmount": 5.13,
-      "description": "Coffee",
-      "direction": "out",
-      "frequency": "WEEKLY",
-      "isActive": true,
-      "lastDate": "2026-09-08",
-      "merchantName": "Coffee",
-      "predictedNextDate": "2026-09-15",
-      "status": "MATURE",
-      "streamId": "stream-coffee",
-      "transactionIds": ["coffee"]
-    }
-  ],
   "revision": 2,
-  "spending": {
-    "categories": [
-      {
-        "color": "#c9684b",
-        "name": "Dining",
-        "percent": 100.0,
-        "value": 5.13
-      }
-    ],
-    "monthTotal": 5.13
-  },
   "syncWarnings": [],
   "trades": [
     {
@@ -538,6 +511,7 @@
       "logoUrl": "https://plaid-merchant-logos.plaid.com/coffee.png",
       "merchant": "Coffee",
       "merchantEntityId": "entity-coffee",
+      "occurredAt": "2026-09-07T15:42:00Z",
       "occurredOn": "2026-09-07",
       "originalDescription": "SQ *COFFEE 0412 PORTLAND OR",
       "paymentChannel": "in store",

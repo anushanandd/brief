@@ -1,8 +1,11 @@
 // Tests compare computed amounts with the exact values they expect; the app's code may not.
 #![cfg_attr(test, allow(clippy::float_cmp))]
+mod app_update;
 mod authentication;
 mod background;
 mod bank_statements;
+#[cfg(target_os = "macos")]
+mod bridge;
 mod card_drafts;
 mod close;
 mod commands;
@@ -12,7 +15,6 @@ mod database;
 mod document_summaries;
 mod documents;
 mod event_calendar;
-mod evidence;
 mod files;
 mod finance_contract;
 mod financial_engine;
@@ -22,9 +24,11 @@ mod foundation_model;
 mod health;
 mod insights;
 mod inventory;
+mod keychain;
 mod market;
 mod merchants;
 mod native_menu;
+mod news_job;
 mod notify;
 mod numeric;
 mod objects;
@@ -34,7 +38,6 @@ mod providers;
 mod quality;
 mod reading_job;
 mod refresh;
-mod research;
 mod search;
 mod session;
 mod settings;
@@ -85,11 +88,33 @@ struct AppState {
 }
 
 impl AppState {
-    /// The finance store, or an error once a panic has poisoned its lock.
+    /// The app's state over the data folder `directory`, as launch builds it.
+    #[cfg(test)]
+    fn for_tests(directory: &std::path::Path) -> Self {
+        Self {
+            startup_market: startup_market::StartupMarket::new(
+                directory.join("startup-market.sqlite3"),
+            ),
+            storage: Mutex::new(Storage::new(directory.to_owned()).unwrap()),
+            providers: Providers::new()
+                .unwrap()
+                .with_news_cache(&directory.join("news.sqlite3")),
+            refresh: tokio::sync::Mutex::new(()),
+            notified: Mutex::new(Default::default()),
+            market_owner: Mutex::new(None),
+            holding_owner: Mutex::new(None),
+            holding_selection: Mutex::new(None),
+            statement_draft: Mutex::new(None),
+            places: tokio::sync::Mutex::new(()),
+            search: Mutex::new(None),
+            written: Mutex::default(),
+            summary_runs: summary::SummaryRuns::default(),
+        }
+    }
+
+    /// The finance store; a panic in one command doesn't lock every later one out.
     pub(crate) fn storage(&self) -> Result<std::sync::MutexGuard<'_, Storage>, String> {
-        self.storage
-            .lock()
-            .map_err(|_| "The local data store is unavailable".to_string())
+        Ok(Storage::unpoisoned(&self.storage))
     }
 
     fn written(&self) -> Result<std::sync::MutexGuard<'_, commands::data_folder::Written>, String> {
@@ -118,6 +143,8 @@ impl AppState {
     /// Stops the portfolio stream and the Holdings chart, as erasing data or removing the
     /// Alpaca keys requires.
     fn stop_market_streams(&self) -> Result<(), String> {
+        // Closes the authenticated sockets themselves, not just the windows' subscriptions.
+        self.providers.market_streams.stop();
         for owner in [&self.market_owner, &self.holding_owner] {
             market::cancel_stream(
                 &mut *owner.lock().map_err(|_| "Market stream unavailable")?,
@@ -187,6 +214,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -214,6 +242,7 @@ pub fn run() {
             )?;
             let directory = app.path().app_data_dir()?;
             panic_log::install(&directory);
+            Storage::clear_opened_copies(&directory);
             app.manage(AppState {
                 startup_market: startup_market::StartupMarket::new(
                     directory.join("startup-market.sqlite3"),
@@ -247,6 +276,7 @@ pub fn run() {
             document_summaries::start(app.handle().clone());
             event_calendar::start(app.handle().clone());
             close::start(app.handle().clone());
+            news_job::start(app.handle().clone());
             reading_job::start(app.handle().clone());
             check_log_in_background(app.handle().clone());
             commands::card_rules::apply_in_background(app.handle().clone());
@@ -262,13 +292,15 @@ pub fn run() {
                 summary_jobs::resume(window.app_handle());
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" && background::enabled(window.app_handle()) {
+                if window.label() == "main" && notify::background_enabled() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            app_update::check_app_update,
+            app_update::install_app_update,
             window::reveal_main_window,
             window::take_opened_view,
             market::get_saved_market,
@@ -278,6 +310,7 @@ pub fn run() {
             market::stop_holding_chart,
             finance::get_finance_snapshot,
             finance::get_spending_period,
+            finance::get_period_as_of,
             finance::get_reports,
             finance::get_activity_totals,
             finance::get_sync_runs,
@@ -299,6 +332,7 @@ pub fn run() {
             finance::get_statement_imports,
             finance::remove_statement_import,
             finance::confirm_statement_row,
+            finance::answer_statement_import,
             document_commands::import_documents,
             document_commands::update_document,
             document_commands::delete_documents,
@@ -308,17 +342,11 @@ pub fn run() {
             document_commands::add_document_history,
             finance::export_finance_csv,
             place_commands::find_places,
-            commands::research::get_research,
-            commands::research::research_gap,
-            commands::research::recheck_program_sources,
-            commands::research::acknowledge_program_source,
-            commands::research::draft_program,
             commands::card_rules::search_card_catalog,
             commands::card_rules::catalog_brands,
             commands::card_rules::draft_card_rules,
             commands::card_rules::recheck_card_rules,
             commands::card_rules::choose_catalog_card,
-            commands::card_rules::prefill_program_draft,
             refresh::refresh_finance_snapshot,
             refresh::save_account_link,
             backups::recover_finance_state,
@@ -326,8 +354,6 @@ pub fn run() {
             backups::inspect_finance_backup,
             backups::restore_finance_backup,
             backups::erase_finance_state,
-            backups::export_settings_file,
-            backups::read_settings_file,
             integrations::get_integration_status,
             integrations::get_provider_connections,
             integrations::get_snaptrade_connections,
@@ -348,15 +374,12 @@ pub fn run() {
             assistant::cancel_foundation_explanation,
             assistant::ledger_query,
             investments::get_market_news,
-            investments::get_portfolio_today,
             investments::get_portfolio_sectors,
             investments::get_investment_summary,
             investments::warm_investment_summaries,
-            investments::refresh_portfolio_news,
             investments::get_earnings_calendar,
             investments::get_calibration,
             investments::get_summary_runs,
-            commands::documents::get_local_models,
             background::get_login_item,
             background::set_login_item,
             native_menu::set_command_menu,
@@ -377,6 +400,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Brief")
         .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Ok(directory) = app.path().app_data_dir() {
+                    Storage::clear_opened_copies(&directory);
+                }
+            }
             // Clicking the Dock icon brings back a window hidden by background refresh.
             #[cfg(target_os = "macos")]
             match &event {

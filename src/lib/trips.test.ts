@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { Trip } from './schema'
 import {
   monthLengths,
+  tripBaseLabels,
   tripColors,
   tripDayCount,
   tripDaysInYear,
@@ -21,10 +22,14 @@ const trip = (id: string, start: string, end: string, extra: Partial<Trip> = {})
   destination: id,
   abroad: false,
   total: -100,
+  gettingThere: 0,
+  staying: 0,
+  onTheGround: -100,
   categories: [],
   rest: 0,
   restShare: 0,
   transactionIds: [],
+  bookings: [],
   ongoing: false,
   flew: false,
   stops: [],
@@ -53,7 +58,7 @@ describe('trip days', () => {
 })
 
 describe('trip year', () => {
-  it("reads Rust's year totals and its longest trip, nothing for a year without trips", () => {
+  it("reads Rust's year totals and its longest trip, and none for a year Rust didn't sum", () => {
     const longest = trip('a', '2026-03-01', '2026-03-04')
     const trips = {
       trips: [trip('b', '2026-05-01', '2026-05-02'), longest],
@@ -67,8 +72,23 @@ describe('trip year', () => {
       flown: 1,
       longest,
     })
-    expect(tripYearTotals(trips, 2025)).toMatchObject({ count: 0, spent: 0, longest: undefined })
-    expect(tripYearTotals(undefined, 2026).count).toBe(0)
+    expect(tripYearTotals(trips, 2025)).toBeUndefined()
+    expect(tripYearTotals(undefined, 2026)).toBeUndefined()
+  })
+
+  it('reads a year inside the history with no trips as zero, as Rust sends it', () => {
+    const quiet = {
+      trips: [],
+      years: [{ year: 2026, count: 0, days: 0, spent: 0, abroad: 0, flown: 0 }],
+    }
+    expect(tripYearTotals(quiet, 2026)).toEqual({
+      count: 0,
+      days: 0,
+      spent: 0,
+      abroad: 0,
+      flown: 0,
+      longest: undefined,
+    })
   })
 
   it('colors trips in date order so neighbours differ', () => {
@@ -133,5 +153,28 @@ describe('trip places', () => {
       ['Austin, TX', 1, 5],
     ])
     expect(places[0]?.abroad).toBe(true)
+  })
+})
+
+const base = (city: string, start: string, end: string) => ({
+  city,
+  region: 'CO',
+  country: 'US',
+  lat: 0,
+  lon: 0,
+  start,
+  end,
+})
+
+describe('trip bases', () => {
+  it('names the bases a year was spent at, once each', () => {
+    const bases = [
+      base('Pueblo', '2022-09-01', '2024-05-10'),
+      base('Boulder', '2023-06-01', '2023-08-30'),
+      base('Pueblo', '2025-01-04', '2026-06-14'),
+    ]
+    expect(tripBaseLabels({ bases }, 2024)).toEqual(['Pueblo, CO'])
+    expect(tripBaseLabels({ bases }, 2023)).toEqual(['Pueblo, CO', 'Boulder, CO'])
+    expect(tripBaseLabels({ bases }, 2027)).toEqual([])
   })
 })

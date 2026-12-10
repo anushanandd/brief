@@ -622,41 +622,6 @@
       "value": 284581.56
     }
   ],
-  "spending": {
-    "categories": [
-      {
-        "color": "#232424",
-        "name": "Housing",
-        "percent": 41.65,
-        "value": 2850.0
-      },
-      {
-        "color": "#b87543",
-        "name": "Travel",
-        "percent": 18.77,
-        "value": 1284.2
-      },
-      {
-        "color": "#c9684b",
-        "name": "Dining",
-        "percent": 13.66,
-        "value": 934.71
-      },
-      {
-        "color": "#9d9588",
-        "name": "Shopping",
-        "percent": 10.55,
-        "value": 721.86
-      },
-      {
-        "color": "#d5d1c8",
-        "name": "Other",
-        "percent": 15.37,
-        "value": 1051.56
-      }
-    ],
-    "monthTotal": 6842.33
-  },
   "trades": [
     {
       "account": "Individual brokerage",
@@ -716,6 +681,28 @@
       "realizedGainMethod": "estimated-fifo",
       "ticker": "MSFT",
       "type": "SELL",
+      "units": 4
+    },
+    {
+      "account": "Individual brokerage",
+      "accountId": "fidelity",
+      "amount": -2703.7,
+      "date": "2026-05-01",
+      "id": "trade-5",
+      "price": 270.37,
+      "ticker": "AAPL",
+      "type": "BUY",
+      "units": 10
+    },
+    {
+      "account": "Individual brokerage",
+      "accountId": "fidelity",
+      "amount": -1528.0,
+      "date": "2025-05-01",
+      "id": "trade-6",
+      "price": 382.0,
+      "ticker": "MSFT",
+      "type": "BUY",
       "units": 4
     }
   ],

@@ -245,6 +245,7 @@ pub(crate) fn summary() -> Value {
         }),
         sector: None,
         kind: None,
+        typical_pct: None,
         positions,
         sectors: Vec::new(),
     });
@@ -295,7 +296,7 @@ pub(crate) fn summary() -> Value {
         corporate_actions: &actions,
         evidence: &evidence,
         market_news: &[],
-        closes: &closes,
+        prices: &closes,
         volumes: &volumes,
         shares: &shares,
         held: &tickers,

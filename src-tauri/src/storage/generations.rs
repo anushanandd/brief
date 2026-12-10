@@ -5,18 +5,24 @@
 //! copied at its own version before it is migrated (the newest `PRE_MIGRATION_KEPT` versions
 //! stay), so the build that wrote it can still open it.
 //!
+//! A restore keeps the database it replaces here too, named by the UTC time it was kept (the
+//! newest `RETAINED_KEPT` stay).
+//!
 //! Each copy is written under a scratch name through SQLite's Backup API, validated, and only
 //! then renamed into place, so a half-written copy never carries a real name and no file a
-//! connection holds is renamed. Names carry the date or the version, so retention reads neither
-//! the clock nor file times. Recovery reads every copy here, the rolling backup, and the copies
-//! a release kept (`releases/`), each through a scratch copy so reading never migrates one.
+//! connection holds is renamed. Names carry the date, the version, or the time, so retention
+//! reads no file times. Recovery reads every copy here, the rolling backup, and the copies a
+//! release kept (`releases/`), each through a scratch copy so reading never migrates one.
+//!
+//! This module names every file the finance database has: the live one, its lock, the rolling
+//! backup, the copies above, and scratch files, which launch sweeps away.
 use std::{
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 
 use super::backup::Scratch;
 use crate::database::{Database, DATABASE_SCHEMA_VERSION};
@@ -25,10 +31,42 @@ use crate::database::{Database, DATABASE_SCHEMA_VERSION};
 pub(crate) const DIRECTORY: &str = "backups";
 /// The folder `scripts/release.sh` keeps database copies in before installing a build.
 pub(crate) const RELEASES: &str = "releases";
+/// The finance database, its process lock, and the copy saved before each change.
+pub(crate) const LIVE: &str = "finance-state.sqlite3";
+pub(crate) const LOCK: &str = "finance-state.lock";
+pub(crate) const ROLLING: &str = "finance-state.backup.sqlite3";
 const DAILY_KEPT: usize = 7;
 const PRE_MIGRATION_KEPT: usize = 3;
+const RETAINED_KEPT: usize = 3;
 const PREFIX: &str = "finance-state.";
 const SUFFIX: &str = ".sqlite3";
+const SCRATCH: &str = "finance-state.scratch-";
+/// Scratch names an earlier build used, swept for one release.
+const OLD_SCRATCH: [&str; 3] = [".candidate", ".import", ".tmp"];
+
+/// A scratch file in `folder`, removed when dropped unless kept, and at the next launch.
+pub(super) fn scratch(folder: &Path) -> Scratch {
+    Scratch::new(folder.join(format!("{SCRATCH}{}", uuid::Uuid::new_v4())))
+}
+
+/// Whether `name` is a scratch file, or a scratch file's journal.
+fn is_scratch(name: &str) -> bool {
+    let name = name.strip_suffix("-journal").unwrap_or(name);
+    name.starts_with(SCRATCH)
+        || (name.starts_with(PREFIX) && OLD_SCRATCH.iter().any(|suffix| name.ends_with(suffix)))
+}
+
+/// Removes scratch files a crash left in the data folder and in `backups/`. Called while the
+/// process lock is held, so none belongs to a running Brief.
+pub(super) fn sweep(data: &Path) {
+    for folder in [data.to_owned(), data.join(DIRECTORY)] {
+        for (name, path) in entries(&folder) {
+            if is_scratch(&name) && path.is_file() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
 
 /// The backups folder, made private to this user.
 fn directory(data: &Path) -> Result<PathBuf, String> {
@@ -85,19 +123,55 @@ fn entries(directory: &Path) -> Vec<(String, PathBuf)> {
         .unwrap_or_default()
 }
 
+fn retained_name(at: DateTime<Utc>) -> String {
+    format!(
+        "{PREFIX}retained-{}{SUFFIX}",
+        at.format("%Y%m%dT%H%M%S%9fZ")
+    )
+}
+
+/// The time a retained copy's name holds, as its sortable text.
+fn retained(name: &str) -> Option<String> {
+    let at = name
+        .strip_prefix(PREFIX)?
+        .strip_prefix("retained-")?
+        .strip_suffix(SUFFIX)?;
+    chrono::NaiveDateTime::parse_from_str(at, "%Y%m%dT%H%M%S%9fZ")
+        .is_ok()
+        .then(|| at.to_owned())
+}
+
 /// Writes a copy with `write` under a scratch name, validates it, then gives it `destination`'s
 /// name, replacing a closed earlier copy of that name.
 fn install(
     destination: &Path,
     write: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    let scratch = Scratch::new(destination.with_extension(format!("{}.tmp", uuid::Uuid::new_v4())));
+    let scratch = scratch(destination.parent().ok_or("Backups folder unavailable")?);
     write(scratch.path())?;
     Database::validate_backup(scratch.path())?;
     fs::rename(scratch.path(), destination)
         .map_err(|_| "Could not keep a copy of the finance database")?;
     scratch.keep();
     crate::database::secure_file(destination)
+}
+
+/// Keeps the finance database a restore or recovery is about to replace, as `write` copies it,
+/// then only the newest `RETAINED_KEPT`. It isn't validated: it may be unreadable, which is
+/// why it is kept.
+pub(super) fn retain(
+    data: &Path,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let directory = directory(data)?;
+    let scratch = scratch(&directory);
+    write(scratch.path())?;
+    let destination = directory.join(retained_name(Utc::now()));
+    fs::rename(scratch.path(), &destination)
+        .map_err(|_| "Could not retain the finance database")?;
+    scratch.keep();
+    crate::database::secure_file(&destination)?;
+    prune(&directory, retained, RETAINED_KEPT)
 }
 
 /// Removes all but the `kept` copies whose `key` is greatest.
@@ -183,12 +257,17 @@ pub(super) fn candidates(data: &Path) -> Vec<Candidate> {
         }
     };
     add(
-        data.join("finance-state.backup.sqlite3"),
+        data.join(ROLLING),
         "the copy saved before the latest change".into(),
     );
     for (name, path) in entries(&data.join(DIRECTORY)) {
         if let Some(day) = daily(&name) {
             add(path, format!("the daily copy from {day}"));
+        } else if retained(&name).is_some() {
+            add(
+                path,
+                "the copy kept when a restore replaced the database".into(),
+            );
         } else if let Some(version) = pre_migration(&name) {
             add(
                 path,
@@ -198,7 +277,7 @@ pub(super) fn candidates(data: &Path) -> Vec<Candidate> {
     }
     for (name, folder) in entries(&data.join(RELEASES)) {
         if name.starts_with("pre-release-") {
-            for file in ["finance-state.sqlite3", "finance-state.backup.sqlite3"] {
+            for file in [LIVE, ROLLING] {
                 add(
                     folder.join(file),
                     format!("the copy a release kept in {name}"),
@@ -211,7 +290,8 @@ pub(super) fn candidates(data: &Path) -> Vec<Candidate> {
 }
 
 /// Removes every copy in `backups/` and `releases/`, and each folder once empty. Only files
-/// named as finance database copies (and their scratch files) go; anything else stays.
+/// named as finance database copies (and their scratch files) go; anything else stays. The
+/// copies beside the database go by `inventory::KNOWN`.
 pub(super) fn erase(data: &Path) -> Result<(), String> {
     let remove = |folder: &Path| -> Result<(), String> {
         for (name, path) in entries(folder) {

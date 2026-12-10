@@ -1,7 +1,8 @@
 //! One refresh of every Plaid Item. Connections sync concurrently and independently; each
 //! Item's rows merge by account, so a connection that fails keeps the accounts it synced
-//! last time while the others update. Billed products (live balances, Liabilities, Recurring,
-//! Investments Transactions) are requested only when `PlaidSyncOptions` asks for them.
+//! last time while the others update. The optional products, Liabilities and Investments
+//! Transactions, are requested only when `PlaidSyncOptions` asks for them: they are free on
+//! Plaid's Trial plan, and a paid plan bills each monthly per connection.
 
 use super::*;
 
@@ -14,23 +15,17 @@ const SYNC_PAGES: usize = 100;
 const SYNC_ATTEMPTS: usize = 3;
 const MUTATED_DURING_PAGINATION: &str = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION";
 
-/// Cached balances, free with Transactions.
-pub(super) const CACHED_BALANCES: &str = "/accounts/get";
-/// Real-time balances, billed per call.
-pub(super) const LIVE_BALANCES: &str = "/accounts/balance/get";
-/// Recurring Transactions, a subscription per Item.
-pub(super) const RECURRING: &str = "/transactions/recurring/get";
-/// Liabilities, billed per Item.
+/// Balances as of Plaid's last bank sync, part of Transactions.
+pub(super) const BALANCES: &str = "/accounts/get";
+/// Liabilities, billed monthly per Item on a paid plan.
 pub(super) const LIABILITIES: &str = "/liabilities/get";
-/// Investments Transactions, a subscription per investment Item.
+/// Investments Transactions, billed monthly per investment Item on a paid plan.
 pub(super) const INVESTMENT_TRANSACTIONS: &str = "/investments/transactions/get";
 
-/// The billed endpoints a refresh with `options` may call; a refresh calls no other. Every
-/// billed request below is gated on this set, so it is the one place that decides.
+/// The endpoints a paid plan bills that a refresh with `options` may call; a refresh calls no
+/// other. Every such request below is gated on this set, so it is the one place that decides.
 pub(super) fn billed_endpoints(options: PlaidSyncOptions) -> BTreeSet<&'static str> {
     [
-        (options.live_balances, LIVE_BALANCES),
-        (options.recurring, RECURRING),
         (options.liabilities, LIABILITIES),
         (options.investment_transactions, INVESTMENT_TRANSACTIONS),
     ]
@@ -39,20 +34,10 @@ pub(super) fn billed_endpoints(options: PlaidSyncOptions) -> BTreeSet<&'static s
     .collect()
 }
 
-/// Where a refresh with `options` reads balances.
-pub(super) fn balance_endpoint(options: PlaidSyncOptions) -> &'static str {
-    if billed_endpoints(options).contains(LIVE_BALANCES) {
-        LIVE_BALANCES
-    } else {
-        CACHED_BALANCES
-    }
-}
-
 impl Providers {
     pub async fn sync_plaid(
         &self,
         cache: &mut PlaidCache,
-        previous: Option<&PlaidData>,
         options: PlaidSyncOptions,
         progress: &(dyn Fn(PlaidRefreshProgress) + Sync),
     ) -> Result<PlaidData, ProviderError> {
@@ -69,17 +54,25 @@ impl Providers {
         cache
             .items
             .retain(|id, _| items.iter().any(|item| &item.item_id == id));
+        let results = self
+            .sync_items(&credentials, items, cache, options, progress)
+            .await;
+        absorb(cache, results)
+    }
+
+    /// Refreshes every Item concurrently, each from a copy of its saved cache, and returns
+    /// their results in the order given.
+    pub(super) async fn sync_items(
+        &self,
+        credentials: &PlaidCredentials,
+        items: Vec<PlaidItem>,
+        cache: &PlaidCache,
+        options: PlaidSyncOptions,
+        progress: &(dyn Fn(PlaidRefreshProgress) + Sync),
+    ) -> Vec<ItemResult> {
         let count = items.len();
-        let work = items
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let staged = cache.items.get(&item.item_id).cloned().unwrap_or_default();
-                (index, item, staged)
-            })
-            .collect::<Vec<_>>();
-        let mut results = stream::iter(work.into_iter().map(|(index, item, mut staged)| {
-            let credentials = &credentials;
+        let mut results = stream::iter(items.into_iter().enumerate().map(|(index, item)| {
+            let mut staged = cache.items.get(&item.item_id).cloned().unwrap_or_default();
             async move {
                 let sync = ItemSync {
                     providers: self,
@@ -91,78 +84,98 @@ impl Providers {
                     progress,
                 };
                 let result = sync.run(&mut staged).await;
-                (index, item, staged, result)
+                (index, (item, staged, result))
             }
         }))
         .buffer_unordered(PLAID_ITEM_CONCURRENCY)
         .collect::<Vec<_>>()
         .await;
-        results.sort_by_key(|(index, _, _, _)| *index);
-
-        let mut data = PlaidData::default();
-        let mut legacy_failure = false;
-        let mut first_error = None;
-        for (_, item, mut staged, result) in results {
-            match result {
-                Ok(mut fresh) => {
-                    // Notices belong to this refresh only, never to the reusable item cache.
-                    data.warnings.append(&mut fresh.warnings);
-                    data.refreshed_account_ids.extend(
-                        account_ids(fresh.accounts.iter().chain(&fresh.investment_accounts))
-                            .into_iter()
-                            .map(|id| format!("plaid:{id}")),
-                    );
-                    staged.data = Some(fresh.clone());
-                    staged.error = None;
-                    cache.items.insert(item.item_id.clone(), staged);
-                    merge_plaid_data(&mut data, fresh);
-                }
-                Err(error) => {
-                    let message = error.to_string();
-                    data.diagnostics.push(error.diagnostic());
-                    first_error.get_or_insert(error);
-                    let cached = cache.items.entry(item.item_id.clone()).or_default();
-                    cached.error = Some(message.clone());
-                    let institution = item
-                        .institution_name
-                        .as_deref()
-                        .unwrap_or("Plaid connection");
-                    data.warnings.push(format!("{institution}: {message}"));
-                    match &cached.data {
-                        Some(saved) => merge_plaid_data(&mut data, saved.clone()),
-                        None => legacy_failure = true,
-                    }
-                }
-            }
-        }
-        // Older caches have no Item/account mapping. Preserve their aggregate until each
-        // connection has been refreshed once; overlay only identified successful accounts.
-        if legacy_failure {
-            if let Some(previous) = previous {
-                let mut retained = previous.clone();
-                retained.warnings = data.warnings.clone();
-                retained.refreshed_account_ids = data.refreshed_account_ids.clone();
-                merge_plaid_data(&mut retained, data);
-                return Ok(retained);
-            }
-            return Err(first_error
-                .unwrap_or_else(|| ProviderError::invalid_response("Plaid", "/refresh", 1)));
-        }
-        Ok(data)
+        results.sort_by_key(|(index, _)| *index);
+        results.into_iter().map(|(_, result)| result).collect()
     }
+}
 
-    /// Every investment transaction Plaid holds for an Item (up to 24 months), with the
-    /// securities they reference. Pages are bounded so a refresh can't run away.
+/// One Item's refresh: the Item, its staged cache, and what it fetched.
+pub(super) type ItemResult = (PlaidItem, PlaidItemCache, Result<PlaidData, ProviderError>);
+
+/// Saves each Item's result in `cache` and merges the refresh's data: a succeeded Item's
+/// staged cache replaces its saved one, and a failed Item keeps its saved rows with a notice.
+/// It fails only when every Item failed and none had rows saved.
+pub(super) fn absorb(
+    cache: &mut PlaidCache,
+    results: Vec<ItemResult>,
+) -> Result<PlaidData, ProviderError> {
+    let mut data = PlaidData::default();
+    let mut first_error = None;
+    let mut kept_any = false;
+    for (item, mut staged, result) in results {
+        match result {
+            Ok(mut fresh) => {
+                kept_any = true;
+                // Notices belong to this refresh only, never to the reusable item cache.
+                data.warnings.append(&mut fresh.warnings);
+                data.refreshed_account_ids.extend(
+                    account_ids(fresh.accounts.iter().chain(&fresh.investment_accounts))
+                        .into_iter()
+                        .map(|id| format!("plaid:{id}")),
+                );
+                let merged = with_ledger(fresh.clone(), &staged);
+                staged.data = Some(fresh);
+                staged.error = None;
+                cache.items.insert(item.item_id.clone(), staged);
+                merge_plaid_data(&mut data, merged);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                data.diagnostics.push(error.diagnostic());
+                first_error.get_or_insert(error);
+                let cached = cache.items.entry(item.item_id.clone()).or_default();
+                cached.error = Some(message.clone());
+                let institution = item
+                    .institution_name
+                    .as_deref()
+                    .unwrap_or("Plaid connection");
+                data.warnings.push(format!("{institution}: {message}"));
+                if let Some(saved) = &cached.data {
+                    kept_any = true;
+                    merge_plaid_data(&mut data, with_ledger(saved.clone(), cached));
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(error) if !kept_any => Err(error),
+        _ => Ok(data),
+    }
+}
+
+/// An Item's data with its cursor's ledger rows for the accounts it lists, the one place a
+/// cached row reaches the refresh. A cache saved before the ledger was kept once still holds
+/// a copy in `data`; it is replaced, not added to.
+fn with_ledger(mut data: PlaidData, cache: &PlaidItemCache) -> PlaidData {
+    let ids = account_ids(data.accounts.iter());
+    data.transactions = cache
+        .transactions
+        .iter()
+        .filter(|transaction| account_id(transaction).is_some_and(|id| ids.contains(&id)))
+        .cloned()
+        .collect();
+    data
+}
+
+impl Providers {
+    /// Every investment transaction Plaid holds for an Item from `start` (up to 24 months),
+    /// with the securities they reference. Pages are bounded so a refresh can't run away.
     pub(super) async fn plaid_investment_transactions(
         &self,
         credentials: &PlaidCredentials,
         access_token: &str,
+        start: NaiveDate,
     ) -> Result<(Vec<Value>, Vec<Value>), ProviderError> {
         const ENDPOINT: &str = INVESTMENT_TRANSACTIONS;
         const PAGE: usize = 500;
         let invalid = || ProviderError::invalid_response("Plaid", ENDPOINT, 1);
         let today = Utc::now().date_naive();
-        let start = today - Duration::days(INVESTMENT_HISTORY_DAYS);
         let (mut transactions, mut securities) = (Vec::new(), Vec::new());
         for page in 0..INVESTMENT_HISTORY_PAGES {
             let (response, _) = self
@@ -263,29 +276,23 @@ struct CashAccounts {
 impl ItemSync<'_> {
     /// Everything this Item contributes to the refresh. An investments Item carries holdings;
     /// a transactions Item carries cash and card accounts with their ledger and, when asked,
-    /// recurring streams and card statement details.
+    /// card statement details.
     async fn run(&self, cache: &mut PlaidItemCache) -> Result<PlaidData, ProviderError> {
         self.providers
             .ensure_institution_url(self.credentials, self.item, cache)
             .await;
         let website = cache.institution_url.clone();
         if self.item.investments {
-            return self.sync_investments(website.as_deref()).await;
+            return self
+                .sync_investments(website.as_deref(), cache.data.as_ref())
+                .await;
         }
         let ((), (balances, fetched_at)) =
             tokio::try_join!(self.sync_transactions(cache), self.fetch_balances())?;
-        let accounts = required_array(&balances, "accounts")
-            .map_err(|_| self.invalid(self.balance_endpoint()))?;
+        let accounts = required_array(&balances, "accounts").map_err(|_| self.invalid(BALANCES))?;
         let cash = self.cash_accounts(accounts, website.as_deref(), &fetched_at);
+        // The ledger stays in `cache.transactions`; `absorb` joins it to the accounts.
         let mut data = PlaidData {
-            transactions: cache
-                .transactions
-                .iter()
-                .filter(|transaction| {
-                    account_id(transaction).is_some_and(|id| cash.ids.contains(&id))
-                })
-                .cloned()
-                .collect(),
             accounts: cash.accounts,
             ..PlaidData::default()
         };
@@ -299,18 +306,21 @@ impl ItemSync<'_> {
             data.transaction_history_start
                 .extend(cash.ids.iter().map(|id| (id.clone(), start.clone())));
         }
-        if self.billed(RECURRING) && !cash.ids.is_empty() {
-            self.sync_recurring(&mut data).await;
-        }
         if self.billed(LIABILITIES) && !cash.credit_ids.is_empty() {
-            self.sync_liabilities(&mut data, &cash.credit_ids).await;
+            self.sync_liabilities(&mut data, &cash.credit_ids, cache.data.as_ref())
+                .await;
         }
         Ok(data)
     }
 
-    /// Holdings, their securities, and the accounts that hold them. Investment activity is a
-    /// billed product that fails on its own: holdings still commit without it.
-    async fn sync_investments(&self, website: Option<&str>) -> Result<PlaidData, ProviderError> {
+    /// Holdings, their securities, and the accounts that hold them. Investment activity is an
+    /// optional product that fails on its own: holdings still commit without it, and the
+    /// activity saved last time stays.
+    async fn sync_investments(
+        &self,
+        website: Option<&str>,
+        saved: Option<&PlaidData>,
+    ) -> Result<PlaidData, ProviderError> {
         const ENDPOINT: &str = "/investments/holdings/get";
         let investments = self
             .measured(
@@ -323,24 +333,37 @@ impl ItemSync<'_> {
         let invalid = || self.invalid(ENDPOINT);
         let mut data = PlaidData::default();
         for mut account in required_array(&investments, "accounts").map_err(|_| invalid())? {
-            self.describe_account(&mut account, website, &fetched_at, None);
+            self.describe_account(&mut account, website, &fetched_at);
             data.investment_accounts.push(account);
         }
         data.holdings = required_array(&investments, "holdings").map_err(|_| invalid())?;
         data.securities = required_array(&investments, "securities").map_err(|_| invalid())?;
         if self.billed(INVESTMENT_TRANSACTIONS) {
+            let start = Utc::now().date_naive() - Duration::days(INVESTMENT_HISTORY_DAYS);
             match self
                 .providers
-                .plaid_investment_transactions(self.credentials, &self.item.access_token)
+                .plaid_investment_transactions(self.credentials, &self.item.access_token, start)
                 .await
             {
                 Ok((transactions, securities)) => {
                     data.investment_history_accounts = account_ids(data.investment_accounts.iter());
-                    data.investment_transactions = transactions;
+                    data.investment_transactions = with_older_activity(
+                        saved.map_or(&[][..], |saved| &saved.investment_transactions),
+                        transactions,
+                        start,
+                    );
                     data.securities.extend(securities);
                 }
-                Err(error) => self.warn(&mut data, "investment activity not updated", error),
+                Err(error) => {
+                    if let Some(saved) = saved {
+                        data.investment_transactions = saved.investment_transactions.clone();
+                        data.investment_history_accounts =
+                            saved.investment_history_accounts.clone();
+                    }
+                    self.warn(&mut data, "investment activity not updated", error);
+                }
             }
+            keep_traded_securities(&mut data, saved);
         }
         Ok(data)
     }
@@ -399,27 +422,14 @@ impl ItemSync<'_> {
         .await
     }
 
-    /// Cached balances come free with Transactions and update when Plaid syncs the bank; a
-    /// real-time Balance request is billed per call and only made when asked for. Returns the
-    /// response with the time it was fetched.
+    /// Balances as of Plaid's last bank sync, with the time they were fetched.
     async fn fetch_balances(&self) -> Result<(Value, String), ProviderError> {
-        let mut request = json!({ "access_token": self.item.access_token });
-        if self.balance_endpoint() == LIVE_BALANCES {
-            request["options"] = json!({
-                "min_last_updated_datetime": (Utc::now() - Duration::minutes(15)).to_rfc3339()
-            });
-        }
-        let balances = self
-            .measured("balances", self.balance_endpoint(), request)
-            .await?;
+        let request = json!({ "access_token": self.item.access_token });
+        let balances = self.measured("balances", BALANCES, request).await?;
         Ok((balances, Utc::now().to_rfc3339()))
     }
 
-    fn balance_endpoint(&self) -> &'static str {
-        balance_endpoint(self.options)
-    }
-
-    /// Whether this refresh may call the billed `endpoint`.
+    /// Whether this refresh may call `endpoint`, which a paid plan bills.
     fn billed(&self, endpoint: &str) -> bool {
         billed_endpoints(self.options).contains(endpoint)
     }
@@ -431,17 +441,12 @@ impl ItemSync<'_> {
         website: Option<&str>,
         fetched_at: &str,
     ) -> CashAccounts {
-        let balance_mode = if self.options.live_balances {
-            "live"
-        } else {
-            "cached"
-        };
         let mut cash = CashAccounts::default();
         for mut account in accounts {
             if !allowed_plaid_account(&account) {
                 continue;
             }
-            self.describe_account(&mut account, website, fetched_at, Some(balance_mode));
+            self.describe_account(&mut account, website, fetched_at);
             if let Some(id) = account_id(&account) {
                 if account.get("type").and_then(Value::as_str) == Some("credit") {
                     cash.credit_ids.push(id.clone());
@@ -453,32 +458,14 @@ impl ItemSync<'_> {
         cash
     }
 
-    /// Recurring Transactions, a billed product: a failure warns and the rest still commits.
-    async fn sync_recurring(&self, data: &mut PlaidData) {
-        match self
-            .read(
-                RECURRING,
-                json!({ "access_token": &self.item.access_token }),
-            )
-            .await
-        {
-            Ok((response, _)) => {
-                for (key, direction) in [("inflow_streams", "in"), ("outflow_streams", "out")] {
-                    for mut stream in array(&response, key) {
-                        if let Some(object) = stream.as_object_mut() {
-                            object.insert("direction".into(), direction.into());
-                        }
-                        data.recurring_streams.push(stream);
-                    }
-                }
-            }
-            Err(error) => self.warn(data, "recurring streams not updated", error),
-        }
-    }
-
-    /// Liabilities, a billed product: card statement details are optional, so balances and
-    /// transactions still commit when it fails.
-    async fn sync_liabilities(&self, data: &mut PlaidData, credit_ids: &[String]) {
+    /// Liabilities, an optional product: card statement details are optional, so balances and
+    /// transactions still commit when it fails, with the cards' details saved last time.
+    async fn sync_liabilities(
+        &self,
+        data: &mut PlaidData,
+        credit_ids: &[String],
+        saved: Option<&PlaidData>,
+    ) {
         match self
             .read(
                 LIABILITIES,
@@ -506,19 +493,20 @@ impl ItemSync<'_> {
                     }
                     _ => "statement details not updated",
                 };
+                data.liabilities.extend(
+                    saved
+                        .into_iter()
+                        .flat_map(|saved| &saved.liabilities)
+                        .filter(|row| account_id(row).is_some_and(|id| credit_ids.contains(&id)))
+                        .cloned(),
+                );
                 self.warn(data, what, error);
             }
         }
     }
 
-    /// Names the institution on an account and stamps when its balance was fetched and how.
-    fn describe_account(
-        &self,
-        account: &mut Value,
-        website: Option<&str>,
-        fetched_at: &str,
-        balance_mode: Option<&str>,
-    ) {
+    /// Names the institution on an account and stamps when its balance was fetched.
+    fn describe_account(&self, account: &mut Value, website: Option<&str>, fetched_at: &str) {
         let Some(object) = account.as_object_mut() else {
             return;
         };
@@ -530,9 +518,6 @@ impl ItemSync<'_> {
             object.insert("institution_url".into(), website.into());
         }
         object.insert("balance_fetched_at".into(), fetched_at.into());
-        if let Some(mode) = balance_mode {
-            object.insert("balance_mode".into(), mode.into());
-        }
     }
 
     fn institution(&self, fallback: &'static str) -> &str {
@@ -610,6 +595,63 @@ fn account_id(value: &Value) -> Option<String> {
 
 fn account_ids<'a>(values: impl Iterator<Item = &'a Value>) -> Vec<String> {
     values.filter_map(account_id).collect()
+}
+
+/// `fresh` investment transactions, with the saved ones dated before `start`, which Plaid no
+/// longer sends.
+fn with_older_activity(saved: &[Value], fresh: Vec<Value>, start: NaiveDate) -> Vec<Value> {
+    let id = |row: &Value| {
+        row.get("investment_transaction_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let start = start.to_string();
+    let fresh_ids = fresh.iter().filter_map(id).collect::<BTreeSet<_>>();
+    let mut rows = saved
+        .iter()
+        .filter(|row| {
+            row.get("date")
+                .and_then(Value::as_str)
+                .is_some_and(|date| date < start.as_str())
+                && !id(row).is_some_and(|id| fresh_ids.contains(&id))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    rows.extend(fresh);
+    rows
+}
+
+/// Adds the saved securities that `data`'s investment transactions name and it lacks, since
+/// kept rows may predate what Plaid sent this time.
+fn keep_traded_securities(data: &mut PlaidData, saved: Option<&PlaidData>) {
+    let Some(saved) = saved else {
+        return;
+    };
+    let id = |value: &Value| {
+        value
+            .get("security_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let have = data
+        .securities
+        .iter()
+        .filter_map(id)
+        .collect::<BTreeSet<_>>();
+    let traded = data
+        .investment_transactions
+        .iter()
+        .filter_map(id)
+        .collect::<BTreeSet<_>>();
+    data.securities.extend(
+        saved
+            .securities
+            .iter()
+            .filter(|security| {
+                id(security).is_some_and(|id| traded.contains(&id) && !have.contains(&id))
+            })
+            .cloned(),
+    );
 }
 
 fn transaction_id(transaction: &Value) -> Option<String> {
@@ -799,7 +841,6 @@ pub(super) fn merge_plaid_data(target: &mut PlaidData, mut fresh: PlaidData) {
     target.holdings.retain(retained);
     target.liabilities.retain(retained);
     target.investment_transactions.retain(retained);
-    target.recurring_streams.retain(retained);
     target
         .investment_history_accounts
         .retain(|id| !ids.contains(id));
@@ -820,7 +861,6 @@ pub(super) fn merge_plaid_data(target: &mut PlaidData, mut fresh: PlaidData) {
     target
         .investment_history_accounts
         .extend(fresh.investment_history_accounts);
-    target.recurring_streams.extend(fresh.recurring_streams);
     let securities: BTreeMap<String, Value> = target
         .securities
         .drain(..)

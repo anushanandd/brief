@@ -148,7 +148,8 @@ pub struct Workplace {
     pub unlabeled: f64,
     /// Matching and other employer money, which doesn't count against the limit.
     pub employer: f64,
-    /// The last day an export shows a contribution this year.
+    /// The last day `deferred` covers: the export's last contribution this year, or the
+    /// latest pay statement's date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub through: Option<NaiveDate>,
@@ -174,6 +175,10 @@ pub struct IraYear {
     #[ts(optional)]
     pub limit: Option<f64>,
     pub contributed: f64,
+    /// What the limit leaves; none while the limit is unknown or contributions passed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remaining: Option<f64>,
     pub deadline: NaiveDate,
 }
 
@@ -260,9 +265,11 @@ pub struct Coverage {
     pub complete: bool,
     /// The last 365 days.
     pub spending: f64,
-    /// The planned monthly costs, yours and those of planned chapters not yet over, for a year.
+    /// The monthly costs you planned, for a year.
     pub planned: f64,
-    /// `invested` over a year of `spending` and `planned`.
+    /// `spending` and `planned` together.
+    pub annual: f64,
+    /// `invested` over `annual`, to a tenth of a year.
     pub years: f64,
 }
 
@@ -431,9 +438,9 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
     }
 
     // Pay statements: by year, what each period took for the 401(k) and for stock purchases,
-    // and each employer's latest year-to-date deferrals.
+    // and each employer's latest year-to-date and period deferrals.
     let mut pay_periods = BTreeMap::<i32, (i64, i64)>::new();
-    let mut latest_pay = BTreeMap::<String, (NaiveDate, i64)>::new();
+    let mut latest_pay = BTreeMap::<String, (NaiveDate, i64, i64)>::new();
     for document in documents
         .iter()
         .filter(|document| document.kind == DocumentKind::Payslip)
@@ -454,23 +461,29 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
             };
             minor_units(value.unwrap_or_default())
         };
+        let deferral = cents("pretax401k", false) + cents("roth401k", false);
         let period = pay_periods.entry(date.year()).or_default();
-        period.0 += cents("pretax401k", false) + cents("roth401k", false);
+        period.0 += deferral;
         period.1 += cents("espp", false);
         if date.year() == year {
             let employer = document.issuer.clone().unwrap_or_default();
+            let employer = latest_pay
+                .keys()
+                .find(|known| super::documents::same_payer(known, &employer))
+                .cloned()
+                .unwrap_or(employer);
             let deferred = cents("pretax401k", true) + cents("roth401k", true);
             if latest_pay
                 .get(&employer)
-                .is_none_or(|(known, _)| *known < date)
+                .is_none_or(|(known, ..)| *known < date)
             {
-                latest_pay.insert(employer, (date, deferred));
+                latest_pay.insert(employer, (date, deferred, deferral));
             }
         }
     }
     let paid_this_year = latest_pay
         .values()
-        .map(|(_, deferred)| deferred)
+        .map(|(_, deferred, _)| deferred)
         .sum::<i64>();
     let workplace = (plans.values().any(|plan| *plan == Plan::Workplace) || paid_this_year > 0)
         .then(|| {
@@ -483,20 +496,32 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
                     }
             });
             // Pay statements' year-to-date figure covers paychecks the plan export hasn't yet.
+            // Whichever source is ahead gives the total, the day it runs through, and the
+            // paycheck that repeats, so none is counted twice.
             let exported = deferrals.values().sum::<i64>();
-            let deferred = exported.max(paid_this_year);
             let dates = deferrals.keys().copied().collect::<Vec<_>>();
+            let from_pay_statements = paid_this_year > exported;
+            let (deferred, through, last) = if from_pay_statements {
+                let (date, _, period) = latest_pay
+                    .values()
+                    .max_by_key(|(date, ..)| *date)
+                    .copied()
+                    .unwrap_or_default();
+                (paid_this_year, Some(date), Some(period))
+            } else {
+                let last = dates.last().and_then(|date| deferrals.get(date)).copied();
+                (exported, latest, last)
+            };
             let year_end = NaiveDate::from_ymd_opt(year, 12, 31).expect("valid date");
-            let paychecks_left = cadence(&dates).zip(dates.last()).map(|(gap, last)| {
+            let paychecks_left = cadence(&dates).zip(through).map(|(gap, through)| {
                 let mut count = 0;
-                let mut next = *last + Duration::days(gap);
+                let mut next = through + Duration::days(gap);
                 while next <= year_end {
                     count += 1;
                     next += Duration::days(gap);
                 }
                 count
             });
-            let last = dates.last().and_then(|date| deferrals.get(date)).copied();
             let projected = paychecks_left
                 .zip(last)
                 .map(|(left, last)| deferred + i64::from(left) * last);
@@ -512,10 +537,10 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
                     .collect(),
                 limit,
                 deferred: from_minor(deferred),
-                from_pay_statements: paid_this_year > exported,
+                from_pay_statements,
                 unlabeled: from_minor(unlabeled),
                 employer: from_minor(employer),
-                through: latest,
+                through,
                 paychecks_left,
                 projected: projected.map(from_minor),
                 per_paycheck_to_max: per_paycheck_to_max.map(from_minor),
@@ -524,18 +549,26 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
 
     let ira_years = if plans.values().any(|plan| *plan == Plan::Ira) {
         (first_ira_year..=year)
-            .map(|tax_year| IraYear {
-                tax_year,
-                limit: limits(tax_year).map(|limits| {
+            .map(|tax_year| {
+                let limit = limits(tax_year).map(|limits| {
                     limits.ira
                         + if age(tax_year).is_some_and(|age| age >= 50) {
                             limits.ira_catch_up50
                         } else {
                             0.0
                         }
-                }),
-                contributed: from_minor(ira.get(&tax_year).copied().unwrap_or_default()),
-                deadline: ira_deadline(tax_year),
+                });
+                let contributed = ira.get(&tax_year).copied().unwrap_or_default();
+                IraYear {
+                    tax_year,
+                    limit,
+                    contributed: from_minor(contributed),
+                    remaining: limit
+                        .map(|limit| minor_units(limit) - contributed)
+                        .filter(|left| *left >= 0)
+                        .map(from_minor),
+                    deadline: ira_deadline(tax_year),
+                }
             })
             .collect()
     } else {
@@ -594,7 +627,9 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
         })
         .collect();
 
-    let savings = match posted.first() {
+    // A year's spending and pay count each purchase on the day it was made, as Spending does.
+    let made = calendar::made_through(transactions, today);
+    let savings = match made.first() {
         Some((first, _)) => [year, year - 1]
             .into_iter()
             .filter_map(|savings_year| {
@@ -605,7 +640,7 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
                     return None;
                 }
                 let from = start.max(*first);
-                let (spending, earned) = recap::spent_and_earned(&posted, from, end);
+                let (spending, earned) = recap::spent_and_earned(&made, from, end);
                 let (paid_deferred, espp) =
                     pay_periods.get(&savings_year).copied().unwrap_or_default();
                 // The plan's export and the pay statements report the same deferrals; whichever
@@ -633,16 +668,8 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
         None => Vec::new(),
     };
 
-    // The monthly costs you entered here, and those of planned chapters that haven't ended,
-    // such as rent after moving out.
-    let chapters = settings
-        .planned_chapters
-        .iter()
-        .filter(|chapter| chapter.end.is_none_or(|end| end >= today))
-        .flat_map(|chapter| &chapter.costs)
-        .map(|cost| minor_units(cost.monthly))
-        .sum::<i64>();
-    let planned = (profile.planned_monthly.map(minor_units).unwrap_or_default() + chapters) * 12;
+    // The monthly costs you entered here, such as a new rent.
+    let planned = profile.planned_monthly.map(minor_units).unwrap_or_default() * 12;
     let coverage = recap
         .iter()
         .find(|period| period.window == Window::Year && !period.partial)
@@ -653,7 +680,8 @@ pub fn retirement(inputs: Inputs<'_>, today: NaiveDate) -> Retirement {
             complete: buckets.complete,
             spending: from_minor(annual - planned),
             planned: from_minor(planned),
-            years: round2(invested as f64 / annual as f64),
+            annual: from_minor(annual),
+            years: (invested as f64 * 10.0 / annual as f64).round() / 10.0,
         });
 
     let uncounted = accounts

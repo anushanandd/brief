@@ -5,6 +5,11 @@ import type { PlannedCredit } from "./PlannedCredit";
 
 export type BenefitPeriod = { start: string, end: string, 
 /**
+ * The month columns it spans in its start year's row, January as 0; one that ends in a
+ * later year runs through December.
+ */
+firstMonth: number, lastMonth: number, 
+/**
  * "Jan", "Q3", "Jul – Dec", "2026", or the dates of a period cut short.
  */
 label: string, cap: number, 
