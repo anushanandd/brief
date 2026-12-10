@@ -41,7 +41,3 @@ The plain number keys 1–9 and 0 are the user's own bookmarks: each does nothin
 ## Color and type
 
 Green and red appear only beside a signed value. Data colors identify series, never judge them. Financial values use tabular figures and come from `src/lib/format.ts`, whose formatters mask every personal amount while screen privacy (⌘H) is on; public market prices use `formatPublicCurrency`. `routes-privacy.test.tsx` fails if any page shows an amount while values are hidden. Dates and times come from there too: a calendar day reads the same in every time zone, an instant reads in the user's, and a market session time is Eastern and says so.
-
-## References
-
-[Linear's 2026 refresh](https://linear.app/now/behind-the-latest-design-refresh), [Emil Kowalski on animation](https://emilkowal.ski/ui/great-animations), Superlogical, and Shopify's 2026 admin.
